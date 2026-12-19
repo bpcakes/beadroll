@@ -1,13 +1,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_test_support::{
-    Json, executable, git, git_on_path, json_find, parse_json, shell_quoted,
+    Json, executable, git, git_on_path, json_find, parse_json, prepend_path, shell_quoted,
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
@@ -15,11 +14,6 @@ use super::super::board_fixture::interrupt_board_during_git;
 use super::io_bounds::{run_hook_with_stdio, setup_hook_board};
 use super::{backdate_last_sync, init_board, init_git_checkout, make_bare_remote, store_dir_for};
 use crate::commands::fixtures::make_pty_pair;
-
-fn prepend_path(dir: &Path) -> String {
-    let existing = std::env::var("PATH").unwrap_or_default();
-    format!("{}:{existing}", dir.display())
-}
 
 #[test]
 fn board_hook_matches_inbox_and_whoami_identity_under_bead_agent_and_bead_thread() {

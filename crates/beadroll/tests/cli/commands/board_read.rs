@@ -1,57 +1,20 @@
 mod edge_cases;
 
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::ffi::OsStr;
+use std::path::Path;
 
 use beadroll_core::board::{
-    ActorMeta, BoardEvent, BoardOp, DEFAULT_BOARD_REF, RetractState, ThreadStatus,
-    encode_board_event, short_id_digest,
+    ActorMeta, BoardEvent, BoardOp, RetractState, ThreadStatus, encode_board_event, short_id_digest,
 };
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::{Deadline, Env};
-use beadroll_store::{BoardStore, Settings, append_board_events_locked, uuid7_at_millis};
-use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
+use beadroll_git::Deadline;
+use beadroll_store::{BoardStore, append_board_events_locked, uuid7_at_millis};
+use beadroll_test_support::{Json, Sandbox, json_find, path_text, prepend_path};
 
-use super::board_fixture::make_bare_remote;
-
-fn make_ps_stub(root: &Path) -> PathBuf {
-    let bin = root.join("ps-stub");
-    std::fs::create_dir_all(&bin).unwrap();
-    let ps = bin.join("ps");
-    std::fs::write(&ps, "#!/bin/sh\nprintf '0 /bin/zsh\\n'\n").unwrap();
-    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
-    bin
-}
-
-fn prepend_path(bin: &Path) -> String {
-    let existing = std::env::var("PATH").unwrap_or_default();
-    format!("{}:{existing}", bin.display())
-}
-
-fn board_settings(home: &Path, cwd: &Path) -> Arc<Settings> {
-    let mut vars = std::collections::BTreeMap::new();
-    vars.insert("BEAD_HOME".into(), home.as_os_str().to_os_string());
-    if let Some(path) = std::env::var_os("PATH") {
-        vars.insert("PATH".into(), path);
-    }
-    let tmp = cwd.join("tmp");
-    std::fs::create_dir_all(&tmp).unwrap();
-    vars.insert("TMPDIR".into(), tmp.as_os_str().to_os_string());
-    let mut settings = Settings::from_process(
-        vars,
-        Some(cwd.to_path_buf()),
-        home.as_os_str().to_os_string(),
-        home.to_path_buf(),
-        &|_| None,
-    )
-    .unwrap();
-    settings.git = Env::new(settings.git.vars().clone(), Some(cwd.to_path_buf()), tmp).unwrap();
-    Arc::new(settings.detached().unwrap())
-}
+use super::board_fixture::{detached_settings, make_bare_remote, make_ps_stub, remote_ref_oid};
 
 fn append_events(home: &Path, cwd: &Path, alias: &str, events: &[BoardEvent]) {
-    let settings = board_settings(home, cwd);
+    let settings = detached_settings(home, cwd);
     let store = BoardStore::open_alias(settings, alias).unwrap();
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let lines: Vec<Vec<u8>> = events
@@ -61,17 +24,11 @@ fn append_events(home: &Path, cwd: &Path, alias: &str, events: &[BoardEvent]) {
     let _ = append_board_events_locked(&lock, &lines).unwrap();
 }
 
-fn remote_ref_oid(remote: &Path) -> String {
-    git(["rev-parse", DEFAULT_BOARD_REF], Some(remote))
-        .trim()
-        .to_owned()
-}
-
 fn run_human_cmd(
     sandbox: &Sandbox,
     work: &Path,
     home: &Path,
-    path_env: &str,
+    path_env: &OsStr,
     args: &[&str],
 ) -> beadroll_test_support::Run {
     sandbox

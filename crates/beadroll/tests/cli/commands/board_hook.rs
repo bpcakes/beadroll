@@ -4,14 +4,12 @@ mod onboard_and_prime;
 mod pull_and_locks;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use beadroll_core::json::Value;
-use beadroll_git::Env;
-use beadroll_store::{BoardRegistry, Settings, layout};
+use beadroll_store::{BoardRegistry, layout};
 use beadroll_test_support::{Json, Sandbox, git, path_text};
 
-use super::board_fixture::make_bare_remote;
+use super::board_fixture::{detached_settings, make_bare_remote};
 
 pub(super) fn init_board(
     sandbox: &Sandbox,
@@ -45,27 +43,6 @@ pub(super) fn join_board(
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json()
-}
-
-pub(super) fn detached_settings(home: &Path, cwd: &Path) -> Arc<Settings> {
-    let mut vars = std::collections::BTreeMap::new();
-    vars.insert("BEAD_HOME".into(), home.as_os_str().to_os_string());
-    if let Some(path) = std::env::var_os("PATH") {
-        vars.insert("PATH".into(), path);
-    }
-    let tmp = cwd.join("tmp");
-    std::fs::create_dir_all(&tmp).unwrap();
-    vars.insert("TMPDIR".into(), tmp.as_os_str().to_os_string());
-    let mut settings = Settings::from_process(
-        vars,
-        Some(cwd.to_path_buf()),
-        home.as_os_str().to_os_string(),
-        home.to_path_buf(),
-        &|_| None,
-    )
-    .unwrap();
-    settings.git = Env::new(settings.git.vars().clone(), Some(cwd.to_path_buf()), tmp).unwrap();
-    Arc::new(settings.detached().unwrap())
 }
 
 pub(super) fn store_dir_for(home: &Path, alias: &str) -> PathBuf {

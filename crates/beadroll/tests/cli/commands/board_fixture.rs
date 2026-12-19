@@ -1,12 +1,15 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_git::ObjectFormat;
+use beadroll_core::board::DEFAULT_BOARD_REF;
+use beadroll_git::{Env, ObjectFormat};
+use beadroll_store::Settings;
 use beadroll_test_support::{
-    Invocation, Machine, ProcessGroup, Run, Sandbox, SandboxInvocation, Spawned, git, git_on_path,
-    path_text, shell_quoted,
+    Invocation, Machine, ProcessGroup, Run, Sandbox, SandboxInvocation, Spawned, executable, git,
+    git_on_path, path_text, shell_quoted,
 };
 use rustix::process::{Pid, Signal};
 
@@ -77,6 +80,40 @@ pub(super) fn pinned_board<'m>(
         .env("BEAD_HOME", home)
         .env_remove("BEAD_AGENT")
         .env_remove("BEAD_THREAD")
+}
+
+pub(super) fn detached_settings(home: &Path, cwd: &Path) -> Arc<Settings> {
+    let mut vars = std::collections::BTreeMap::new();
+    vars.insert("BEAD_HOME".into(), home.as_os_str().to_os_string());
+    if let Some(path) = std::env::var_os("PATH") {
+        vars.insert("PATH".into(), path);
+    }
+    let tmp = cwd.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    vars.insert("TMPDIR".into(), tmp.as_os_str().to_os_string());
+    let mut settings = Settings::from_process(
+        vars,
+        Some(cwd.to_path_buf()),
+        home.as_os_str().to_os_string(),
+        home.to_path_buf(),
+        &|_| None,
+    )
+    .unwrap();
+    settings.git = Env::new(settings.git.vars().clone(), Some(cwd.to_path_buf()), tmp).unwrap();
+    Arc::new(settings.detached().unwrap())
+}
+
+pub(super) fn remote_ref_oid(remote: &Path) -> String {
+    git(["rev-parse", DEFAULT_BOARD_REF], Some(remote))
+        .trim()
+        .to_owned()
+}
+
+pub(super) fn make_ps_stub(root: &Path) -> PathBuf {
+    let bin = root.join("ps-stub");
+    std::fs::create_dir_all(&bin).unwrap();
+    executable(bin.join("ps"), "#!/bin/sh\nprintf '0 /bin/zsh\\n'\n");
+    bin
 }
 
 pub(super) fn make_bare_remote(root: &Path, name: &str) -> PathBuf {

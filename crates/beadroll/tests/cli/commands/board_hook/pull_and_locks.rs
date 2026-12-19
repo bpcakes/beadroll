@@ -1,30 +1,18 @@
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::Deadline;
 use beadroll_store::{
     BoardStore, ColdReplayPolicy, board_projection_path, layout,
     load_board_snapshot_readonly_with_policy,
 };
-use beadroll_test_support::{executable, git, git_on_path, shell_quoted};
+use beadroll_test_support::{executable, git_on_path, prepend_path, shell_quoted};
 
+use super::super::board_fixture::remote_ref_oid;
 use super::{
     backdate_last_sync, cursor_entries, detached_settings, init_board, init_git_checkout,
     join_board, make_bare_remote, store_dir_for,
 };
-
-fn prepend_path(dir: &Path) -> String {
-    let existing = std::env::var("PATH").unwrap_or_default();
-    format!("{}:{existing}", dir.display())
-}
-
-fn remote_ref_oid(remote: &Path) -> String {
-    git(["rev-parse", DEFAULT_BOARD_REF], Some(remote))
-        .trim()
-        .to_owned()
-}
 
 #[test]
 fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_without_hanging() {

@@ -2,59 +2,18 @@ mod config_sync;
 mod config_updates;
 mod doctor;
 
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::Path;
 
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
-use beadroll_git::{Deadline, Env, ObjectFormat};
-use beadroll_store::{BoardStore, Settings, append_board_events_locked, uuid7_at_millis};
-use beadroll_test_support::{Json, Sandbox, git, path_text};
+use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_store::{BoardStore, append_board_events_locked, uuid7_at_millis};
+use beadroll_test_support::{Json, Sandbox, git, path_text, prepend_path};
 
-use super::board_fixture::make_bare_remote_with_format as make_bare_remote;
-
-fn make_stub_bin(root: &Path, ssh_log: Option<&Path>) -> PathBuf {
-    let bin = root.join("stub-bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let ps_path = bin.join("ps");
-    std::fs::write(&ps_path, "#!/bin/sh\nprintf '0 /bin/zsh\\n'\n").unwrap();
-    std::fs::set_permissions(&ps_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if let Some(log) = ssh_log {
-        let ssh_path = bin.join("ssh");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nprintf 'hostname resolved.example.test\\nuser git\\nport 2222\\nidentityfile /keys/board_ed25519\\nproxycommand none\\n'\n",
-            log.display()
-        );
-        std::fs::write(&ssh_path, script).unwrap();
-        std::fs::set_permissions(&ssh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    bin
-}
-
-fn prepend_path(bin: &Path) -> String {
-    let existing = std::env::var("PATH").unwrap_or_default();
-    format!("{}:{existing}", bin.display())
-}
-
-fn board_settings(home: &Path, cwd: &Path) -> std::sync::Arc<Settings> {
-    let mut vars = std::collections::BTreeMap::new();
-    vars.insert("BEAD_HOME".into(), home.as_os_str().to_os_string());
-    if let Some(path) = std::env::var_os("PATH") {
-        vars.insert("PATH".into(), path);
-    }
-    let tmp = cwd.join("tmp");
-    std::fs::create_dir_all(&tmp).unwrap();
-    vars.insert("TMPDIR".into(), tmp.as_os_str().to_os_string());
-    let mut settings = Settings::from_process(
-        vars,
-        Some(cwd.to_path_buf()),
-        home.as_os_str().to_os_string(),
-        home.to_path_buf(),
-        &|_| None,
-    )
-    .unwrap();
-    settings.git = Env::new(settings.git.vars().clone(), Some(cwd.to_path_buf()), tmp).unwrap();
-    std::sync::Arc::new(settings.detached().unwrap())
-}
+use super::board_fixture::{
+    detached_settings as board_settings, make_bare_remote_with_format as make_bare_remote,
+    make_ps_stub,
+};
 
 fn append_local_thread_at(
     home: &Path,
@@ -285,7 +244,7 @@ fn board_config_handle_ignores_bead_board_without_flag_and_ssh_command_is_single
     std::fs::create_dir_all(&work).unwrap();
     let remote = make_bare_remote(&root, "cfg-board.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
-    let path_env = prepend_path(&make_stub_bin(&root, None));
+    let path_env = prepend_path(&make_ps_stub(&root));
 
     let init = sandbox
         .cmd(["board", "init", "--remote", remote_str, "--alias", "alpha"])
@@ -348,7 +307,7 @@ fn board_config_handle_ignores_bead_board_without_flag_and_ssh_command_is_single
     verify_whoami_identities(&sandbox, &work, &home, &path_env);
 }
 
-fn verify_whoami_identities(sandbox: &Sandbox, work: &Path, home: &Path, path_env: &str) {
+fn verify_whoami_identities(sandbox: &Sandbox, work: &Path, home: &Path, path_env: &OsStr) {
     let who_human = sandbox
         .cmd(["board", "whoami"])
         .cwd(work)

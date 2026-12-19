@@ -1,19 +1,19 @@
-use std::os::unix::fs::PermissionsExt as _;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::ObjectFormat;
 use beadroll_store::BoardRegistry;
-use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
-
-use super::{
-    append_local_thread_at, board_settings, make_bare_remote, make_stub_bin, prepend_path,
+use beadroll_test_support::{
+    Json, Sandbox, executable, git, json_find, path_text, prepend_path, shell_quoted,
 };
+
+use super::{append_local_thread_at, board_settings, make_bare_remote, make_ps_stub};
 
 fn setup_doctor_fixture(
     sandbox: &Sandbox,
     root: &Path,
     endpoint: &str,
-) -> (PathBuf, PathBuf, PathBuf, String) {
+) -> (PathBuf, PathBuf, PathBuf, OsString) {
     let checkout = root.join("checkout");
     let home = root.join("home");
     std::fs::create_dir_all(&checkout).unwrap();
@@ -39,14 +39,12 @@ fn setup_doctor_fixture(
 
     let remote = make_bare_remote(root, "doc-board.git", ObjectFormat::Sha1);
     let ssh_log = root.join("ssh-args.log");
-    let stub_bin = make_stub_bin(root, Some(&ssh_log));
-    let ssh_path = stub_bin.join("ssh");
+    let stub_bin = make_ps_stub(root);
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nprintf 'hostname resolved.example.test\\nuser git\\nport 2222\\nidentityfile /keys/board_ed25519\\nproxycommand /bin/proxy --token SECRET_PROXY_888\\n'\n",
-        ssh_log.display()
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > {}\nprintf 'hostname resolved.example.test\\nuser git\\nport 2222\\nidentityfile /keys/board_ed25519\\nproxycommand /bin/proxy --token SECRET_PROXY_888\\n'\n",
+        shell_quoted(&ssh_log)
     );
-    std::fs::write(&ssh_path, script).unwrap();
-    std::fs::set_permissions(&ssh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(stub_bin.join("ssh"), script);
     let path_env = prepend_path(&stub_bin);
 
     let remote_text = path_text(&remote);
@@ -210,14 +208,12 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
 
     // Stub `ssh` writes >128 KiB to both stdout and stderr to ensure zero pipe deadlock.
     let ssh_log = root.join("ssh-v6.log");
-    let stub_bin = make_stub_bin(&root, Some(&ssh_log));
-    let ssh_path = stub_bin.join("ssh");
+    let stub_bin = make_ps_stub(&root);
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nprintf 'hostname ::1\\nuser git\\nport 22\\n'\nhead -c 131072 /dev/zero | tr '\\0' 'x'\nhead -c 131072 /dev/zero | tr '\\0' 'e' >&2\n",
-        ssh_log.display()
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > {}\nprintf 'hostname ::1\\nuser git\\nport 22\\n'\nhead -c 131072 /dev/zero | tr '\\0' 'x'\nhead -c 131072 /dev/zero | tr '\\0' 'e' >&2\n",
+        shell_quoted(&ssh_log)
     );
-    std::fs::write(&ssh_path, script).unwrap();
-    std::fs::set_permissions(&ssh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(stub_bin.join("ssh"), script);
     let path_env = prepend_path(&stub_bin);
 
     let doc = sandbox

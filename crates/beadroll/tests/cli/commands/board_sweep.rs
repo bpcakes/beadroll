@@ -10,7 +10,7 @@ use beadroll_test_support::{
     InputMode, Json, Machine, git, git_command, json_find, output_with_input, path_text,
 };
 
-use super::board_fixture::make_bare_remote_with_format as make_bare_remote;
+use super::board_fixture::{make_bare_remote_with_format as make_bare_remote, remote_ref_oid};
 
 pub(super) fn make_checkout(root: &Path, name: &str, format: ObjectFormat) -> PathBuf {
     let checkout = root.join(name);
@@ -24,12 +24,6 @@ pub(super) fn make_checkout(root: &Path, name: &str, format: ObjectFormat) -> Pa
         }
     }
     checkout
-}
-
-pub(super) fn remote_ref_oid(remote: &Path) -> String {
-    git(["rev-parse", DEFAULT_BOARD_REF], Some(remote))
-        .trim()
-        .to_owned()
 }
 
 pub(super) fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>) -> String {
