@@ -8,7 +8,7 @@ use std::time::Duration;
 use beadroll_core::board::BoardCaller;
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::Deadline;
+use beadroll_git::{Deadline, Env};
 use beadroll_store::{BoardIdentityMode, BoardStore, Settings, load_board_snapshot_readonly};
 
 use super::cursor_codec::{
@@ -179,13 +179,14 @@ impl BoundCursorFile {
         }
         let bytes = encode_wait_cursor_file(&file)?;
         self.dir
-            .write_atomic_locked(&bytes, &self.detached.failpoints)
+            .write_atomic_locked(&bytes, &self.detached.failpoints, None)
     }
 
     pub(super) fn persist_advances(
         &self,
         now_ms: u64,
         commits: &[BoardAdvanceCommit],
+        batch_limits: Option<&Env>,
     ) -> Result<(), Failure> {
         if commits.is_empty() {
             return Ok(());
@@ -244,7 +245,7 @@ impl BoundCursorFile {
 
         let bytes = encode_wait_cursor_file(&file)?;
         self.dir
-            .write_atomic_locked(&bytes, &self.detached.failpoints)
+            .write_atomic_locked(&bytes, &self.detached.failpoints, batch_limits)
     }
 
     fn read_validated_locked(&self) -> Result<Option<WaitCursorFile>, Failure> {

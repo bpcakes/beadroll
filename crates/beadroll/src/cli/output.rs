@@ -28,6 +28,9 @@ pub(super) fn deliver(printed: Printed, limits: Option<&beadroll_git::Env>) -> R
     if let Some(delivered) = printed.delivered {
         delivered.done()?;
     }
+    if let Some(limits) = limits {
+        limits.check().map_err(beadroll_store::Error::from)?;
+    }
     if let Some(warning) = printed.stderr_warning {
         let _ = emit(&warning, Stream::Stderr);
     }

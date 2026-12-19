@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use beadroll_core::code::Code;
-use beadroll_git::{Cancel, Deadline, IoError, realpath};
+use beadroll_git::{Cancel, Deadline, Env, IoError, realpath};
 use beadroll_store::Failpoints;
 use rustix::fs::{
     AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, fsync, openat, renameat,
@@ -261,6 +261,7 @@ impl PinnedCursorDir {
         &self,
         bytes: &[u8],
         failpoints: &Failpoints,
+        batch_limits: Option<&Env>,
     ) -> Result<(), Failure> {
         check_regular_or_absent(
             &self.dir_fd,
@@ -292,6 +293,9 @@ impl PinnedCursorDir {
         drop(tmp_file);
 
         failpoints.hit("wait.cursor.before-rename");
+        if let Some(limits) = batch_limits {
+            limits.check().map_err(beadroll_store::Error::from)?;
+        }
         renameat(
             &self.dir_fd,
             cleanup.name.as_os_str(),

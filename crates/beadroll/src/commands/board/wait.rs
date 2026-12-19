@@ -349,8 +349,12 @@ fn run_single_batch(
             });
             if let Some(bound) = session.cursor_file.take() {
                 let commits = build_batch_commits(session, collected);
+                let limits = session
+                    .detached
+                    .git
+                    .tighten_limits(session.overall_deadline, None);
                 reply = reply.once_delivered(Some(Delivered::new(move || {
-                    bound.persist_advances(now, &commits)
+                    bound.persist_advances(now, &commits, Some(&limits))
                 })));
             }
             let mut output = BoardCommandOutput::ok(reply);

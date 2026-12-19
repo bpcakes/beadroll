@@ -37,6 +37,24 @@ fn start_writing(cmd: &mut Command) -> ReapOnDrop {
     child
 }
 
+fn assert_batch_timeout(mut child: ReapOnDrop) {
+    let status = exited_within(child.as_mut(), Duration::from_secs(6))
+        .expect("stalled batch delivery must time out");
+    let mut stderr = String::new();
+    child
+        .as_mut()
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        parse_json(stderr.trim()).unwrap()["error"]["code"].as_str(),
+        Some("TIMEOUT")
+    );
+}
+
 #[test]
 fn batch_timeout_or_closed_pipe_preserves_undelivered_cursor() {
     let sandbox = crate::sandbox();
@@ -52,36 +70,15 @@ fn batch_timeout_or_closed_pipe_preserves_undelivered_cursor() {
         "--timeout",
         "1500ms",
     ]);
-    let mut child = start_writing(&mut cmd);
-    let status = exited_within(child.as_mut(), Duration::from_secs(6))
-        .expect("stalled batch stdout must time out");
-    let mut stderr = String::new();
-    child
-        .as_mut()
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
-    assert_eq!(status.code(), Some(1), "{stderr}");
-    assert_eq!(
-        parse_json(stderr.trim()).unwrap()["error"]["code"].as_str(),
-        Some("TIMEOUT")
-    );
+    let child = start_writing(&mut cmd);
+    assert_batch_timeout(child);
 
     let mut child = start_writing(&mut cmd);
     drop(child.as_mut().stdout.take());
     let status = exited_within(child.as_mut(), Duration::from_secs(6)).unwrap();
     assert_eq!(status.code(), Some(0));
 
-    let resumed = cmd.output().unwrap();
-    assert!(
-        resumed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&resumed.stderr)
-    );
-    let doc = parse_json(std::str::from_utf8(&resumed.stdout).unwrap()).unwrap();
-    assert_eq!(doc["events"].as_array().unwrap().len(), 9);
+    assert_eq!(resume(cmd)["events"].as_array().unwrap().len(), 9);
 }
 
 #[test]
@@ -110,10 +107,13 @@ fn structured_wait_and_read_honor_signals_on_stalled_stdout() {
     }
 }
 
-#[test]
-fn batch_cancellation_after_flush_is_observed_during_cursor_commit() {
-    let sandbox = crate::sandbox();
-    let env = init_board(&sandbox.root().join("batch-delivery"), "alpha", "alp");
+fn paused_delivery(
+    sandbox: &Sandbox,
+    command: &str,
+    point: &str,
+    extra_args: &[&str],
+) -> (Command, ReapOnDrop, Gate) {
+    let env = init_board(&sandbox.root().join("delivery"), "alpha", "alp");
     post_msg(
         &env.work,
         &env.home,
@@ -122,38 +122,99 @@ fn batch_cancellation_after_flush_is_observed_during_cursor_commit() {
         "still unread",
         "alice",
     );
-    let cursor = sandbox.root().join("batch.json");
-    let gate = Gate::new(&sandbox, "persist");
-    let mut cmd = crate::this_build(&sandbox, "delivery")
-        .cmd(board_args("wait"))
+    let gate = Gate::new(sandbox, "persist");
+    let mut cmd = crate::this_build(sandbox, "delivery")
+        .cmd(board_args(command))
         .cwd(&env.work)
         .env("BEAD_HOME", &env.home)
-        .failpoints(&gate.at("wait.cursor.before-persist"))
+        .failpoints(&gate.at(point))
         .command();
-    cmd.args([
-        "--json",
-        "--inbox",
-        "--cursor-file",
-        path_text(&cursor),
-        "--timeout",
-        "8s",
-    ]);
-    let mut child = start_writing(&mut cmd);
+    cmd.arg("--json").args(extra_args);
+    let child = start_writing(&mut cmd);
     wait_until("cursor persistence", Duration::from_secs(5), || {
         gate.ready().exists()
     });
-    let lock = File::open(sandbox.root().join(".batch.json.lock")).unwrap();
-    flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+    (cmd, child, gate)
+}
+
+fn paused_batch(sandbox: &Sandbox, point: &str, timeout: &str) -> (Command, ReapOnDrop, Gate) {
+    let cursor = sandbox.root().join("batch.json");
+    paused_delivery(
+        sandbox,
+        "wait",
+        point,
+        &[
+            "--inbox",
+            "--cursor-file",
+            path_text(&cursor),
+            "--timeout",
+            timeout,
+        ],
+    )
+}
+
+fn interrupt_delivery(mut child: ReapOnDrop, gate: Gate) {
     kill_process(child.pid(), Signal::TERM).unwrap();
     gate.open();
     let status = exited_within(child.as_mut(), Duration::from_secs(6)).unwrap();
     assert_eq!(status.code(), Some(130));
-    drop(lock);
+}
+
+fn resume(mut cmd: Command) -> beadroll_test_support::Json {
     cmd.env_remove("BEAD_FAILPOINTS");
     let run = cmd.output().unwrap();
-    assert!(run.status.success());
-    let doc = parse_json(std::str::from_utf8(&run.stdout).unwrap()).unwrap();
-    assert_eq!(doc["events"].as_array().unwrap().len(), 1);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    parse_json(std::str::from_utf8(&run.stdout).unwrap()).unwrap()
+}
+
+#[test]
+fn batch_cancellation_after_flush_is_observed_during_cursor_commit() {
+    let sandbox = crate::sandbox();
+    let (cmd, child, gate) = paused_batch(&sandbox, "wait.cursor.before-persist", "8s");
+    let lock = File::open(sandbox.root().join(".batch.json.lock")).unwrap();
+    flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+    interrupt_delivery(child, gate);
+    drop(lock);
+    assert_eq!(resume(cmd)["events"].as_array().unwrap().len(), 1);
+}
+
+// The first rename seeds the baseline. The second acknowledges the flushed batch.
+const BATCH_RENAME: &str = "wait.cursor.before-rename@nth(2)";
+
+#[test]
+fn batch_cancellation_before_cursor_rename_preserves_the_prior_cursor() {
+    let sandbox = crate::sandbox();
+    let (cmd, child, gate) = paused_batch(&sandbox, BATCH_RENAME, "8s");
+    let cursor = sandbox.root().join("batch.json");
+    let prior = std::fs::read(&cursor).unwrap();
+    interrupt_delivery(child, gate);
+    assert_eq!(std::fs::read(&cursor).unwrap(), prior);
+    assert_eq!(resume(cmd)["events"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn batch_deadline_before_cursor_rename_preserves_the_prior_cursor() {
+    let sandbox = crate::sandbox();
+    let (cmd, mut child, gate) = paused_batch(&sandbox, BATCH_RENAME, "1500ms");
+    let cursor = sandbox.root().join("batch.json");
+    let prior = std::fs::read(&cursor).unwrap();
+    assert!(exited_within(child.as_mut(), Duration::from_millis(1500)).is_none());
+    gate.open();
+    assert_batch_timeout(child);
+    assert_eq!(std::fs::read(&cursor).unwrap(), prior);
+    assert_eq!(resume(cmd)["events"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn inbox_cancellation_after_cursor_rename_keeps_the_delivered_cursor() {
+    let sandbox = crate::sandbox();
+    let (cmd, child, gate) = paused_delivery(&sandbox, "inbox", "atomic-written:/cursors/", &[]);
+    interrupt_delivery(child, gate);
+    assert_eq!(resume(cmd)["delivered"].as_i64(), Some(0));
 }
 
 #[test]
@@ -178,10 +239,7 @@ fn inbox_cancellation_after_flush_interrupts_workspace_lock_wait() {
     let status = exited_within(child.as_mut(), Duration::from_secs(6)).unwrap();
     assert_eq!(status.code(), Some(130));
     drop(lock);
-    let run = cmd.output().unwrap();
-    assert!(run.status.success());
-    let doc = parse_json(std::str::from_utf8(&run.stdout).unwrap()).unwrap();
-    assert_eq!(doc["delivered"].as_i64(), Some(1));
+    assert_eq!(resume(cmd)["delivered"].as_i64(), Some(1));
 }
 
 #[test]

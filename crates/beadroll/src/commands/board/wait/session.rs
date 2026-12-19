@@ -293,7 +293,7 @@ pub(super) fn apply_silent_updates(
         }
     }
     if let Some(bound) = &session.cursor_file {
-        bound.persist_advances(now, &disk_commits)?;
+        bound.persist_advances(now, &disk_commits, None)?;
     }
     Ok(())
 }
@@ -318,7 +318,7 @@ pub(super) fn commit_flushed_event(
     );
     if let Some(bound) = &session.cursor_file {
         update.advances.push(event.advance);
-        bound.persist_advances(now, &[board.commit(update)])?;
+        bound.persist_advances(now, &[board.commit(update)], None)?;
     }
     Ok(())
 }
