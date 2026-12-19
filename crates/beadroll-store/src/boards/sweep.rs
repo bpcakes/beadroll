@@ -1,12 +1,72 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use super::io::{is_hex16, remove_children_except};
+use beadroll_core::published::is_segment_file;
+
+use super::io::{is_hex16, open_existing_dir_nofollow, remove_children_except};
 use super::registry::{BoardRegistry, parse_store_dir_name};
 use crate::failpoint::Failpoints;
-use crate::fs::{LockedFile, OwnerLock, dir_entries, flush_parent};
+use crate::fs::{LockedFile, OwnerLock, abandoned, dir_entries, flush_parent};
+use crate::journal::MAX_TORN_SUFFIX_TRIES;
 use crate::layout;
+
+pub(super) fn remove_store_temp(dir: &OwnedFd, name: &str) {
+    abandoned::remove_at(dir, name, |target| {
+        matches!(
+            target,
+            layout::BOARD_BINDING
+                | layout::META
+                | layout::BOARD_UNCERTAIN_PUSH
+                | layout::BOARD_PUBLICATION_DIRTY
+                | layout::BOARD_HOOK_PULL_ATTEMPT
+                | layout::BOARD_PROJECTION
+        )
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SegmentTemps {
+    Keep,
+    Sweep,
+}
+
+impl SegmentTemps {
+    pub(super) fn remove_at(self, dir: &OwnedFd, name: &str) -> bool {
+        self == Self::Sweep
+            && abandoned::remove_at(dir, name, |target| {
+                target.len() <= 192
+                    && (is_segment_file(target)
+                        || target.strip_prefix("tmp-").is_some_and(is_hex16)
+                        || is_segment_archive(target))
+            })
+    }
+}
+
+fn is_segment_archive(target: &str) -> bool {
+    let fork = target.split_once(".fork-");
+    let Some((base, tail)) = fork.or_else(|| target.split_once(".torn-")) else {
+        return false;
+    };
+    if !is_segment_file(base) && !base.strip_prefix("seg-").is_some_and(is_hex16) {
+        return false;
+    }
+    let valid_stamp = |text: &str| {
+        let stamp = if fork.is_some() {
+            text.strip_suffix("-suffix").unwrap_or(text)
+        } else {
+            text
+        };
+        stamp.parse::<i128>().is_ok_and(|n| n.to_string() == stamp)
+    };
+    valid_stamp(tail)
+        || tail.rsplit_once('-').is_some_and(|(stamp, suffix)| {
+            valid_stamp(stamp)
+                && abandoned::sequence(suffix)
+                    .is_some_and(|seq| fork.is_some() || seq < u64::from(MAX_TORN_SUFFIX_TRIES))
+        })
+}
 
 fn retired_store_dir_name(name: &OsStr) -> Option<&str> {
     let orig = name.to_str()?.strip_prefix(layout::BOARD_RETIRED_PREFIX)?;
@@ -43,9 +103,15 @@ pub(super) fn sweep_retired_dirs(boards_dir: &Path, failpoints: &Failpoints) {
     let Ok(entries) = dir_entries(boards_dir) else {
         return;
     };
+    let boards_fd = open_existing_dir_nofollow(boards_dir).ok();
     let mut retired_paths = Vec::new();
     let mut retired_dirs = BTreeSet::new();
     for path in entries {
+        if let Some(fd) = &boards_fd
+            && let Some(name) = path.file_name().and_then(OsStr::to_str)
+        {
+            abandoned::remove_at(fd, name, |target| target == layout::BOARD_REGISTRY);
+        }
         let Some(orig) = path.file_name().and_then(retired_store_dir_name) else {
             continue;
         };

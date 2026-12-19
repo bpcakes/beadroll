@@ -24,10 +24,10 @@ use rustix::fs::{AtFlags, FileType};
 pub(super) use codec::encode_forged_cache_for_test;
 
 use super::io::{
-    dir_entry_names_at, open_existing_dir_if_present, open_existing_dir_nofollow,
-    open_existing_subdir_at, open_pinned_regular_at, open_verified_subdir_at,
-    write_existing_cache_parts,
+    dir_entry_names_at, open_existing_dir_if_present, open_existing_subdir_at,
+    open_pinned_regular_at, open_verified_subdir_at, write_existing_cache_parts,
 };
+use super::sweep::SegmentTemps;
 use super::{BoardStore, BoardWsLock};
 use crate::error::Error;
 use crate::fs::content_sum;
@@ -72,6 +72,10 @@ pub fn board_segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
 /// Enumerate board segments holding strictly O(1) open FDs (one pinned `events/` fd plus at most
 /// one replica fd at a time), recording each replica's `(dev, ino)` so reads detect replacement.
 pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Error> {
+    pin_events(ws, SegmentTemps::Keep)
+}
+
+fn pin_events(ws: &Workspace, temps: SegmentTemps) -> Result<PinnedBoardEvents, Error> {
     let Some(events_fd) = open_existing_dir_if_present(&ws.events_dir)? else {
         return Ok(PinnedBoardEvents {
             events_fd: None,
@@ -92,7 +96,7 @@ pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Erro
         };
         let dir_stat = rustix::fs::fstat(&replica_fd)
             .map_err(|err| IoError::at(&io::Error::from(err), &folder))?;
-        let files = segment_names_at(&replica_fd, &folder)?;
+        let files = segment_names_at(&replica_fd, &folder, temps)?;
         if !files.is_empty() {
             segment_count += files.len();
             replicas.push(ReplicaSegments {
@@ -112,10 +116,15 @@ pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Erro
     })
 }
 
-fn segment_names_at(replica_fd: &OwnedFd, folder: &Path) -> Result<Vec<String>, Error> {
+fn segment_names_at(
+    replica_fd: &OwnedFd,
+    folder: &Path,
+    temps: SegmentTemps,
+) -> Result<Vec<String>, Error> {
     let mut files = Vec::new();
     for file_name in dir_entry_names_at(replica_fd, folder)? {
         if !is_segment_file(&file_name) {
+            temps.remove_at(replica_fd, &file_name);
             continue;
         }
         let path = folder.join(&file_name);
@@ -149,7 +158,7 @@ pub fn read_board_segments_with_repair_nofollow_into(
     ws: &Workspace,
     out: &mut BTreeMap<ReplicaId, Vec<SegmentData>>,
 ) -> Result<(), Error> {
-    let events = pin_board_events(ws)?;
+    let events = pin_events(ws, SegmentTemps::Sweep)?;
     let Some(events_fd) = events.events_fd.as_ref() else {
         return Ok(());
     };
@@ -184,7 +193,7 @@ pub fn read_board_replica_segments_with_repair_nofollow_into(
     else {
         return Ok(());
     };
-    let files = segment_names_at(&replica_fd, &folder)?;
+    let files = segment_names_at(&replica_fd, &folder, SegmentTemps::Sweep)?;
     append_repaired_segments(ws, &replica_fd, &folder, files, segments)
 }
 
@@ -272,7 +281,7 @@ pub fn load_board_projection_locked_into(
     }
     let store = lock.store();
     let ws = lock.workspace();
-    let events = pin_board_events(ws)?;
+    let events = pin_events(ws, SegmentTemps::Sweep)?;
     let build = ws.settings.build.as_deref();
     if let Some(build) = build
         && let Some(hit) = try_read_cache(store, ws, &events, build)
@@ -433,32 +442,11 @@ fn file_key_of(file: &File) -> Option<FileKey> {
         .and_then(|meta| FileKey::of_meta(&meta))
 }
 
-fn sweep_stale_cache_temps(dir: &Path) {
-    let Ok(dir_fd) = open_existing_dir_nofollow(dir) else {
-        return;
-    };
-    let Ok(entries) = dir_entry_names_at(&dir_fd, dir) else {
-        return;
-    };
-    let prefix = format!(".{}.", layout::BOARD_PROJECTION);
-    for name in entries {
-        if !name.starts_with(&prefix) || !name.ends_with(".tmp") {
-            continue;
-        }
-        if let Ok(stat) = rustix::fs::statat(&dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW)
-            && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-        {
-            let _ = rustix::fs::unlinkat(&dir_fd, &name, AtFlags::empty());
-        }
-    }
-}
-
 fn save_board_cache(
     lock: &BoardWsLock<'_>,
     made: &BoardMade,
     projection: &BoardProjection,
 ) -> Result<(), Error> {
-    sweep_stale_cache_temps(lock.store().dir());
     lock.workspace()
         .settings
         .failpoints

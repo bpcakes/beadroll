@@ -23,6 +23,7 @@ pub use attempts::{
     pending_dir, pending_files, pending_paths, read_attempt, receipt_files, remove, sweep_pending,
     validated_attempt_path, write_attempt_file,
 };
+pub(crate) use board_tail::MAX_TORN_SUFFIX_TRIES;
 pub use board_tail::{
     BOARD_MAX_EVENT_BYTES, BoardTail, classify_board_tail, complete_board_prefix, repair_board_tail,
 };

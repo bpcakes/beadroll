@@ -19,7 +19,7 @@ use crate::fs::{entry_type, flush_atomic, flush_parent, rename_atomic, short_sha
 use crate::settings::Clock;
 
 const SCAN_CHUNK: usize = 65_536;
-const MAX_TORN_SUFFIX_TRIES: u32 = 1024;
+pub(crate) const MAX_TORN_SUFFIX_TRIES: u32 = 1024;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 

@@ -11,6 +11,7 @@ use rustix::fs::{Mode, OFlags};
 use super::binding::BoardBinding;
 use super::hash::git_blob_oid_from_file;
 use super::meta::{BoardMeta, PublishedState};
+use super::sweep::SegmentTemps;
 use crate::error::Error;
 use crate::fs::{dir_entries, entry_type, is_real_directory, reject_symlink_dir};
 use crate::layout;
@@ -37,6 +38,7 @@ fn is_recovery_archive(path: &Path) -> bool {
 
 fn visit_recovery_artifacts(
     store_dir: &Path,
+    temps: SegmentTemps,
     mut found: impl FnMut(RecoveryKind, &Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
     for (marker, kind) in PUBLICATION_MARKERS {
@@ -71,7 +73,26 @@ fn visit_recovery_artifacts(
         }
         reject_symlink_dir(&entry)?;
         if is_real_directory(&entry)? {
+            let replica = entry
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|name| temps == SegmentTemps::Sweep && ReplicaId::parse(name).is_some());
+            let mut pinned = None;
             for file in dir_entries(&entry)? {
+                if let Some(replica) = replica
+                    && let Some(name) = file.file_name().and_then(|n| n.to_str())
+                    && name.starts_with('.')
+                    && name.ends_with(".tmp")
+                {
+                    if pinned.is_none() {
+                        pinned = super::io::open_existing_subdir_nofollow(&events_dir, replica)?;
+                    }
+                    if let Some((fd, _)) = &pinned
+                        && temps.remove_at(fd, name)
+                    {
+                        continue;
+                    }
+                }
                 if is_recovery_archive(&file) {
                     found(RecoveryKind::Archive, &file)?;
                 }
@@ -85,7 +106,7 @@ fn visit_recovery_artifacts(
 /// exact markers and directory boundaries enforced by `forget_board`.
 pub fn inspect_recovery_artifacts(store_dir: &Path) -> Result<Vec<String>, Error> {
     let mut artifacts = Vec::new();
-    visit_recovery_artifacts(store_dir, |_, path| {
+    visit_recovery_artifacts(store_dir, SegmentTemps::Keep, |_, path| {
         let relative = path.strip_prefix(store_dir).unwrap_or(path);
         artifacts.push(relative.to_string_lossy().into_owned());
         Ok(())
@@ -96,7 +117,7 @@ pub fn inspect_recovery_artifacts(store_dir: &Path) -> Result<Vec<String>, Error
 }
 
 pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error> {
-    visit_recovery_artifacts(store_dir, |kind, path| {
+    visit_recovery_artifacts(store_dir, SegmentTemps::Sweep, |kind, path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         Err(Error::Config(match kind {
             RecoveryKind::UncertainPush =>

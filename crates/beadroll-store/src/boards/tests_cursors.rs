@@ -410,8 +410,13 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
     let future_stamp = (plus_24h + 365 * DAY_MS).to_string();
     std::fs::write(cursors_dir(&store).join(".last-prune"), future_stamp).unwrap();
     let dead_pid = crate::fs::abandoned::testing::ended(crate::fs::abandoned::testing::process());
-    let dead_tmp = cursors_dir(&store).join(format!(".deadbeef.json.{dead_pid}-1.tmp"));
-    let live_tmp = cursors_dir(&store).join(format!(".live.json.{}-1.tmp", std::process::id()));
+    let dead_tmp = cursors_dir(&store).join(format!(".deadbeefdeadbeef.json.{dead_pid}-1.tmp"));
+    let live_tmp = cursors_dir(&store).join(format!(
+        ".deadbeefdeadbeef.json.{}-1.tmp",
+        std::process::id()
+    ));
+    let unrelated = cursors_dir(&store).join(format!(".backup.json.{dead_pid}-1.tmp"));
+    std::fs::write(&unrelated, b"untouched").unwrap();
     std::fs::write(&dead_tmp, b"partial").unwrap();
     std::fs::write(&live_tmp, b"active").unwrap();
     commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &delta, plus_24h).unwrap();
@@ -424,6 +429,7 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
     );
     assert!(!dead_tmp.exists(), "abandoned dead-pid temp must be swept");
     assert!(live_tmp.exists(), "live-pid temp must not be swept");
+    assert!(unrelated.exists(), "unknown targets must not be swept");
 }
 
 #[test]

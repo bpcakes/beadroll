@@ -1,7 +1,9 @@
 use std::ffi::OsStr;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use rustix::fs::{AtFlags, FileType};
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 
@@ -40,15 +42,47 @@ fn targets_by_dir<'a>(paths: &[&'a Path]) -> Vec<(&'a Path, Vec<&'a OsStr>)> {
 }
 
 fn writer_of(name: &OsStr, target: &OsStr) -> Option<Pid> {
-    let digits = (name.as_bytes().strip_prefix(b".")?)
-        .strip_prefix(target.as_bytes())?
+    let (stem, pid, sequence) = temporary_writer(name)?;
+    (stem == target && sequence.is_none()).then_some(pid)
+}
+
+pub(crate) fn sequence(text: &str) -> Option<u64> {
+    let n: u64 = text.parse().ok()?;
+    (n > 0 && n.to_string() == text).then_some(n)
+}
+
+fn temporary_writer(name: &OsStr) -> Option<(&OsStr, Pid, Option<u64>)> {
+    let mut parts = name
+        .as_bytes()
         .strip_prefix(b".")?
-        .strip_suffix(b".tmp")?;
-    let pid: u32 = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    if pid.to_string().as_bytes() != digits {
+        .strip_suffix(b".tmp")?
+        .rsplitn(2, |&b| b == b'.');
+    let writer = std::str::from_utf8(parts.next()?).ok()?;
+    let target = OsStr::from_bytes(parts.next()?);
+    let (digits, sequence) = match writer.split_once('-') {
+        Some((digits, seq)) => (digits, Some(sequence(seq)?)),
+        None => (writer, None),
+    };
+    let pid: u32 = digits.parse().ok()?;
+    if pid.to_string() != digits {
         return None;
     }
-    Pid::from_raw(i32::try_from(pid).ok()?)
+    Some((target, Pid::from_raw(i32::try_from(pid).ok()?)?, sequence))
+}
+
+pub(crate) fn remove_at(
+    dir: &OwnedFd,
+    name: &str,
+    known_target: impl FnOnce(&str) -> bool,
+) -> bool {
+    let Some((target, pid, _)) = temporary_writer(OsStr::new(name)) else {
+        return false;
+    };
+    target.to_str().is_some_and(known_target)
+        && !running(pid)
+        && rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
+        && rustix::fs::unlinkat(dir, name, AtFlags::empty()).is_ok()
 }
 
 fn running(pid: Pid) -> bool {

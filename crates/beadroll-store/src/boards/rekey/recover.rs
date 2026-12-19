@@ -48,6 +48,7 @@ pub fn recover_rekey_locked(ws_lock: &BoardWsLock<'_>) -> Result<RekeyRecoveryRe
     // was already deleted before a crash). Only match strict `.rekey-done-<ReplicaId>` names so
     // unrelated operator directories are never touched.
     for name in &entries {
+        super::super::sweep::remove_store_temp(&store_fd, name);
         let Some(suffix) = name.strip_prefix(layout::BOARD_REKEY_CLEANUP_PREFIX) else {
             continue;
         };
