@@ -46,8 +46,7 @@ pub use objects::{
     MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
     MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Objects, REGULAR_BLOB, ReadError,
     RootEntry, TreeEntry, TreeListing, VerifiedObject, WalkError, batch_answers, commit_tree,
-    list_tree_with_subtrees, peel_commit, peel_root_tree, root_tree, tree_mode_to_mktree,
-    walk_tree_with_subtrees,
+    list_tree_with_subtrees, peel_commit, root_tree, tree_mode_to_mktree, walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
 pub use runner::{Ended, Env, Git, KillScope, Output, ProcessCapture, spawn_error};

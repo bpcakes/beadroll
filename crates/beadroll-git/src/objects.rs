@@ -238,13 +238,6 @@ pub(crate) fn peel_commit_with_limit<E>(
     Err(WalkError::TooManyTags)
 }
 
-pub fn peel_root_tree<E>(
-    tip: &Oid,
-    read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
-) -> Result<Object, WalkError<E>> {
-    read_root(tip, MAX_PEEL_OBJECT_BYTES, MAX_TREE_RAW_BYTES, read_object)
-}
-
 fn checked_object<E>(
     oid: &Oid,
     limit: usize,
