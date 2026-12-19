@@ -1,4 +1,5 @@
 use super::tests::{encode_all, ev_id, msg_ev, open_ev, rep};
+use super::tests_scale::checkpoint_by;
 use super::*;
 
 #[test]
@@ -38,14 +39,7 @@ fn admission_enforces_262144_byte_limit_and_stray_mismatched_replica_never_poiso
         MessageAwaitDelta::default(),
     ))
     .unwrap();
-    let r2_ok_2 = encode_board_event(&BoardEvent {
-        id: id3,
-        replica: r2,
-        deps: vec![id2],
-        actor: ActorMeta::named("anna"),
-        op: BoardOp::Checkpoint,
-    })
-    .unwrap();
+    let r2_ok_2 = encode_board_event(&checkpoint_by(id3, r2, vec![id2], "anna")).unwrap();
     let mut seg2 = r2_ok_1;
     seg2.extend_from_slice(stray.as_bytes());
     seg2.extend_from_slice(&r2_ok_2);
@@ -84,13 +78,7 @@ fn home_conflict_stand_in_is_deterministic_and_respects_single_vs_multi_replica_
     );
     let seg1 = encode_all(&[
         open_ev(root, (r1, "georg"), vec![], "general", "root", "fyi", &[]),
-        BoardEvent {
-            id: extra_a,
-            replica: r1,
-            deps: vec![root],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::Checkpoint,
-        },
+        checkpoint_by(extra_a, r1, vec![root], "georg"),
         msg_ev(
             conflict,
             (r1, "georg"),
@@ -111,13 +99,7 @@ fn home_conflict_stand_in_is_deterministic_and_respects_single_vs_multi_replica_
         ),
     ]);
     let seg2 = encode_all(&[
-        BoardEvent {
-            id: extra_b,
-            replica: r2,
-            deps: vec![root],
-            actor: ActorMeta::named("anna"),
-            op: BoardOp::Checkpoint,
-        },
+        checkpoint_by(extra_b, r2, vec![root], "anna"),
         msg_ev(
             conflict,
             (r2, "anna"),
@@ -192,13 +174,6 @@ fn single_replica_stand_in_extends_replica_chain_when_reaching_tip() {
 #[test]
 fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ancestors() {
     let (r1, r2) = (rep("11111111"), rep("22222222"));
-    let cp = |id, replica, deps, who| BoardEvent {
-        id,
-        replica,
-        deps,
-        actor: ActorMeta::named(who),
-        op: BoardOp::Checkpoint,
-    };
 
     // Case 1: Unique cycle A <-> B, non-cyclic stand-in S depending on A, and M depending on S.
     // S is NOT in a cycle; A, B, S, and M must all stay pending.
@@ -211,9 +186,9 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
     let mut j1 = BoardJournal::new();
     j1.add_segment(
         &encode_all(&[
-            cp(a, r1, vec![b], "georg"),
-            cp(b, r1, vec![a], "georg"),
-            cp(s, r1, vec![a], "georg"),
+            checkpoint_by(a, r1, vec![b], "georg"),
+            checkpoint_by(b, r1, vec![a], "georg"),
+            checkpoint_by(s, r1, vec![a], "georg"),
             open_ev(
                 m,
                 (r1, "georg"),
@@ -227,7 +202,11 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
         r1,
         "r1",
     );
-    j1.add_segment(&encode_all(&[cp(s, r2, vec![a], "anna")]), r2, "r2");
+    j1.add_segment(
+        &encode_all(&[checkpoint_by(s, r2, vec![a], "anna")]),
+        r2,
+        "r2",
+    );
     let p1 = j1.replay();
     assert!(p1.ancestry().is_empty());
     assert_eq!(p1.pending(), &[a, b, s, m]);
@@ -246,9 +225,9 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
     j2.add_segment(
         &encode_all(&[
             open_ev(r, (r1, "georg"), vec![], "general", "root", "fyi", &[]),
-            cp(s1, r1, vec![d], "georg"),
-            cp(d, r1, vec![s1], "georg"),
-            cp(s2, r1, vec![r, d], "georg"),
+            checkpoint_by(s1, r1, vec![d], "georg"),
+            checkpoint_by(d, r1, vec![s1], "georg"),
+            checkpoint_by(s2, r1, vec![r, d], "georg"),
             msg_ev(
                 reply,
                 (r1, "georg"),
@@ -263,7 +242,10 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
         "r1",
     );
     j2.add_segment(
-        &encode_all(&[cp(s1, r2, vec![d], "anna"), cp(s2, r2, vec![r, d], "anna")]),
+        &encode_all(&[
+            checkpoint_by(s1, r2, vec![d], "anna"),
+            checkpoint_by(s2, r2, vec![r, d], "anna"),
+        ]),
         r2,
         "r2",
     );
@@ -273,6 +255,11 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
     assert_eq!(p2.ancestry().get(s2).unwrap().deps.as_ref(), &[r, d]);
     assert_eq!(p2.message(reply).unwrap().body, "must stay applied");
 
+    let (current, at_conflict) = j2.replay_with_anchor(s1);
+    assert_eq!(current, p2);
+    assert!(at_conflict.ancestry().placed_ids().eq([s1]));
+    assert_eq!(at_conflict.ancestry().get(s1).unwrap().deps.as_ref(), &[]);
+
     // Case 3: Cyclic stand-in SCC S1 <-> S2 where S1 also depends on a missing event or
     // an unbreakable Unique cycle A <-> B stays pending.
     let missing = ev_id(3_000, 99);
@@ -280,16 +267,16 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
     let mut j3 = BoardJournal::new();
     j3.add_segment(
         &encode_all(&[
-            cp(sm1, r1, vec![missing, sm2], "georg"),
-            cp(sm2, r1, vec![sm1], "georg"),
+            checkpoint_by(sm1, r1, vec![missing, sm2], "georg"),
+            checkpoint_by(sm2, r1, vec![sm1], "georg"),
         ]),
         r1,
         "r1",
     );
     j3.add_segment(
         &encode_all(&[
-            cp(sm1, r2, vec![missing, sm2], "anna"),
-            cp(sm2, r2, vec![sm1], "anna"),
+            checkpoint_by(sm1, r2, vec![missing, sm2], "anna"),
+            checkpoint_by(sm2, r2, vec![sm1], "anna"),
         ]),
         r2,
         "r2",
@@ -301,13 +288,6 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
 #[test]
 fn mixed_scc_with_unique_sub_cycle_keeps_stand_ins_and_dependents_pending() {
     let (r1, r2) = (rep("11111111"), rep("22222222"));
-    let cp = |id, replica, deps, who| BoardEvent {
-        id,
-        replica,
-        deps,
-        actor: ActorMeta::named(who),
-        op: BoardOp::Checkpoint,
-    };
 
     // A <-> B (Unique), B -> S2, S1 -> [S2, A], S2 -> [S1], M -> [S1].
     // All four cyclic nodes form one SCC, but clearing S1/S2 leaves A <-> B stuck.
@@ -321,10 +301,10 @@ fn mixed_scc_with_unique_sub_cycle_keeps_stand_ins_and_dependents_pending() {
     let mut j = BoardJournal::new();
     j.add_segment(
         &encode_all(&[
-            cp(a, r1, vec![b], "georg"),
-            cp(b, r1, vec![a, s2], "georg"),
-            cp(s1, r1, vec![a, s2], "georg"),
-            cp(s2, r1, vec![s1], "georg"),
+            checkpoint_by(a, r1, vec![b], "georg"),
+            checkpoint_by(b, r1, vec![a, s2], "georg"),
+            checkpoint_by(s1, r1, vec![a, s2], "georg"),
+            checkpoint_by(s2, r1, vec![s1], "georg"),
             open_ev(
                 m,
                 (r1, "georg"),
@@ -340,8 +320,8 @@ fn mixed_scc_with_unique_sub_cycle_keeps_stand_ins_and_dependents_pending() {
     );
     j.add_segment(
         &encode_all(&[
-            cp(s1, r2, vec![a, s2], "anna"),
-            cp(s2, r2, vec![s1], "anna"),
+            checkpoint_by(s1, r2, vec![a, s2], "anna"),
+            checkpoint_by(s2, r2, vec![s1], "anna"),
         ]),
         r2,
         "r2",
@@ -368,14 +348,7 @@ fn conflicting_trailing_home_variant_detects_own_replica_chain_break() {
         .unwrap()
     };
     let a1 = variant("first");
-    let b_line = encode_board_event(&BoardEvent {
-        id: b,
-        replica: r,
-        deps: vec![a],
-        actor: ActorMeta::named("georg"),
-        op: BoardOp::Checkpoint,
-    })
-    .unwrap();
+    let b_line = encode_board_event(&checkpoint_by(b, r, vec![a], "georg")).unwrap();
     let (a2, a3) = (variant("conflict"), variant("conflict-3"));
 
     // Byte-identical duplicate of A before B does not cause a break, while trailing

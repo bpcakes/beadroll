@@ -7,11 +7,20 @@ use super::{
 use crate::id::{EventId, ReplicaId};
 
 pub(super) fn checkpoint_ev(id: EventId, replica: ReplicaId, deps: Vec<EventId>) -> BoardEvent {
+    checkpoint_by(id, replica, deps, "sync")
+}
+
+pub(super) fn checkpoint_by(
+    id: EventId,
+    replica: ReplicaId,
+    deps: Vec<EventId>,
+    actor: &str,
+) -> BoardEvent {
     BoardEvent {
         id,
         replica,
         deps,
-        actor: ActorMeta::named("sync"),
+        actor: ActorMeta::named(actor),
         op: BoardOp::Checkpoint,
     }
 }
