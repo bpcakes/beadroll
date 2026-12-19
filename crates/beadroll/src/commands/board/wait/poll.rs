@@ -5,8 +5,8 @@ use beadroll_core::board::BoardProjection;
 use beadroll_core::code::Code;
 use beadroll_git::{Cancel, Deadline, redact_urls_in_text};
 use beadroll_store::{
-    BoardBinding, BoardStore, RegistryEntry, Settings, is_board_last_sync_fresh,
-    load_board_snapshot_readonly,
+    BoardBinding, BoardReadSnapshot, BoardStore, RegistryEntry, Settings, is_board_last_sync_fresh,
+    load_board_snapshot_readonly_reusing,
 };
 use beadroll_sync::{BoardStateValidator, ThrottledBoardPull, pull_board_if_last_sync_stale};
 
@@ -28,8 +28,9 @@ pub(super) enum BackoffKind {
     NonTransient,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(super) struct PollTracker {
+    pub(super) snapshot: Option<Arc<BoardReadSnapshot>>,
     pub(super) backoff_step: u32,
     pub(super) next_pull_after: Option<Deadline>,
     pub(super) backoff_kind: BackoffKind,
@@ -37,6 +38,16 @@ pub(super) struct PollTracker {
 }
 
 impl PollTracker {
+    fn load_local(
+        &mut self,
+        store: &BoardStore,
+    ) -> Result<(BoardBinding, Arc<BoardProjection>), beadroll_store::Error> {
+        let read = load_board_snapshot_readonly_reusing(store, self.snapshot.as_ref())?;
+        let loaded = (read.binding().clone(), Arc::clone(read.projection()));
+        self.snapshot = Some(read);
+        Ok(loaded)
+    }
+
     pub(super) fn clear_failure(&mut self) {
         self.backoff_step = 0;
         self.next_pull_after = None;
@@ -276,6 +287,7 @@ pub(super) fn poll_one_board(
             load_local_fresh(&local_store, alias, tracker, ctx, hint)
         }
         Ok(ThrottledBoardPull::Pulled(pulled)) => {
+            tracker.snapshot = None;
             tracker.clear_failure();
             let mut warnings = Vec::new();
             if !pulled.forks.is_empty() {
@@ -348,12 +360,12 @@ fn load_local_fresh(
     ctx: &PollContext<'_>,
     next_wake_hint: Option<Duration>,
 ) -> Result<BoardPollOutcome, Failure> {
-    match load_board_snapshot_readonly(local_store) {
+    match tracker.load_local(local_store) {
         Ok((binding, projection)) => {
             tracker.clear_failure();
             Ok(BoardPollOutcome::Loaded(Box::new(LoadedBoard {
                 binding,
-                projection: Arc::new(projection),
+                projection,
                 freshness: Freshness::Fresh,
                 warnings: Vec::new(),
                 next_wake_hint,
@@ -370,10 +382,10 @@ fn fallback_local(
     ctx: &PollContext<'_>,
     warning: Option<Failure>,
 ) -> Result<BoardPollOutcome, Failure> {
-    match load_board_snapshot_readonly(local_store) {
+    match tracker.load_local(local_store) {
         Ok((binding, projection)) => Ok(BoardPollOutcome::Loaded(Box::new(LoadedBoard {
             binding,
-            projection: Arc::new(projection),
+            projection,
             freshness: Freshness::Stale,
             warnings: warning.into_iter().collect(),
             next_wake_hint: None,

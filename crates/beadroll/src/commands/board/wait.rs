@@ -20,7 +20,9 @@ use super::{
     WaitTimeout, now_ms,
 };
 use crate::commands::{Delivered, Failure, StreamSink, StreamWrite, Streamed};
-use cursor_file::{BoundCursorFile, CursorFileHandle, PerBoardFallback, compute_caller_binding};
+use cursor_file::{
+    BoundCursorFile, CursorFileHandle, DeliveryCache, PerBoardFallback, compute_caller_binding,
+};
 use poll::{
     BackoffKind, PollContext, check_wait_limits, is_fatal_limit_error, open_board_with_limits,
 };
@@ -377,7 +379,12 @@ fn run_single_batch(
                     .git
                     .tighten_limits(session.overall_deadline, None);
                 reply = reply.once_delivered(Some(Delivered::new(move || {
-                    bound.persist_advances(now, &commits, Some(&limits))
+                    bound.persist_advances(
+                        now,
+                        &commits,
+                        Some(&limits),
+                        &mut DeliveryCache::default(),
+                    )
                 })));
             }
             let mut output = BoardCommandOutput::ok(reply);
@@ -399,16 +406,18 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
         first_cycle = false;
 
         let mut collected = collect_session_events(session)?;
+        let mut cache = DeliveryCache::default();
         for event in collected.events {
             let line = encode_ndjson_line(&event)?;
             match sink.write_line(&line)? {
                 StreamWrite::Closed => return Ok(()),
                 StreamWrite::Written => {
                     let now = now_ms(&session.context.detached.clock);
-                    commit_flushed_event(session, event, &mut collected.silent, now)?;
+                    commit_flushed_event(session, event, &mut collected.silent, &mut cache, now)?;
                 }
             }
         }
+        drop(cache);
 
         let now = now_ms(&session.context.detached.clock);
         apply_silent_updates(session, collected.silent, now)?;

@@ -14,8 +14,8 @@ use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, Env};
 use beadroll_store::{
-    BoardIdentityMode, BoardStore, LockedCursorFile, PinnedCursorDir, Settings,
-    load_board_snapshot_readonly,
+    BoardIdentityMode, BoardReadSnapshot, BoardStore, LockedCursorFile, PinnedCursorDir, Settings,
+    load_board_snapshot_readonly_reusing,
 };
 
 use crate::commands::Failure;
@@ -86,7 +86,13 @@ pub(super) struct BoundCursorFile {
     deadline: Deadline,
 }
 
+#[derive(Default)]
+pub(super) struct DeliveryCache {
+    last_read: Option<Arc<BoardReadSnapshot>>,
+}
+
 pub(super) struct BoardAdvanceCommit {
+    pub(super) snapshot: Option<Arc<BoardReadSnapshot>>,
     pub(super) board_key: BoardKey,
     pub(super) store_dir: String,
     pub(super) caller: BoardCaller,
@@ -200,6 +206,7 @@ impl BoundCursorFile {
         now_ms: u64,
         commits: &[BoardAdvanceCommit],
         batch_limits: Option<&Env>,
+        cache: &mut DeliveryCache,
     ) -> Result<(), Failure> {
         if commits.is_empty() {
             return Ok(());
@@ -216,7 +223,17 @@ impl BoundCursorFile {
                 &commit.store_dir,
                 &commit.board_key.generation,
             )?;
-            let (binding, fresh_proj) = load_board_snapshot_readonly(&store)?;
+            let previous = cache
+                .last_read
+                .as_ref()
+                .filter(|read| {
+                    read.binding().store_id == commit.board_key.store_id
+                        && read.binding().generation == commit.board_key.generation
+                })
+                .or(commit.snapshot.as_ref());
+            let read = load_board_snapshot_readonly_reusing(&store, previous)?;
+            let binding = read.binding();
+            let fresh_proj = read.projection();
             if binding.store_id != commit.board_key.store_id
                 || binding.generation != commit.board_key.generation
             {
@@ -245,15 +262,16 @@ impl BoundCursorFile {
 
             commit.updates.track_missing_threads(entry);
             for (tid, owned_msgs) in &commit.updates.owned_active_sync {
-                apply_owned_active_sync_monotonic(entry, &fresh_proj, *tid, owned_msgs);
+                apply_owned_active_sync_monotonic(entry, fresh_proj, *tid, owned_msgs);
             }
             apply_watch_advances_monotonic(
                 entry,
-                &fresh_proj,
+                fresh_proj,
                 &commit.caller,
                 &commit.updates.advances,
                 now_ms,
             );
+            cache.last_read = Some(read);
         }
 
         let bytes = encode_wait_cursor_file(&file)?;

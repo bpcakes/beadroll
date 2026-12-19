@@ -15,7 +15,7 @@ use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::RegistryEntry;
 
-use super::cursor_file::{BoardAdvanceCommit, BoardUpdates, BoundCursorFile};
+use super::cursor_file::{BoardAdvanceCommit, BoardUpdates, BoundCursorFile, DeliveryCache};
 use super::poll::{
     BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
     poll_boards_parallel, sleep_poll_interval,
@@ -267,6 +267,7 @@ impl TrackedBoard {
 
     fn commit(&self, updates: BoardUpdates) -> BoardAdvanceCommit {
         BoardAdvanceCommit {
+            snapshot: self.tracker.snapshot.clone(),
             board_key: self.key.clone(),
             store_dir: self.target.entry.dir.clone(),
             caller: self.caller.clone(),
@@ -291,7 +292,7 @@ pub(super) fn apply_silent_updates(
         }
     }
     if let Some(bound) = &session.cursor_file {
-        bound.persist_advances(now, &disk_commits, None)?;
+        bound.persist_advances(now, &disk_commits, None, &mut DeliveryCache::default())?;
     }
     Ok(())
 }
@@ -300,6 +301,7 @@ pub(super) fn commit_flushed_event(
     session: &mut WatchSession,
     event: WatchEvent,
     updates: &mut SessionUpdates,
+    cache: &mut DeliveryCache,
     now: u64,
 ) -> Result<(), Failure> {
     let Some(board) = session.boards.iter_mut().find(|b| b.key == event.board_key) else {
@@ -316,7 +318,7 @@ pub(super) fn commit_flushed_event(
     );
     if let Some(bound) = &session.cursor_file {
         update.advances.push(event.advance);
-        bound.persist_advances(now, &[board.commit(update)], None)?;
+        bound.persist_advances(now, &[board.commit(update)], None, cache)?;
     }
     Ok(())
 }
