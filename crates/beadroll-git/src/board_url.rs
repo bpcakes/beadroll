@@ -2,12 +2,9 @@ mod parse;
 mod ssh;
 
 use std::collections::BTreeSet;
-use std::collections::hash_map::RandomState;
 use std::ffi::{OsStr, OsString};
-use std::hash::{BuildHasher as _, Hasher as _};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::board_env::{SshDefault, board_sync_env, protocol_config_overrides};
@@ -19,8 +16,6 @@ use crate::url::redact_urls_in_text;
 pub use parse::{ParsedBoardUrl, decode_file_url_path, encode_file_url_path, parse_board_url};
 use parse::{has_connect_bracket_ambiguity, has_control_char};
 pub use ssh::{SshEndpointHost, ssh_host_from_endpoint};
-
-static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const POLICY_KEYS: &str = r"^(core\.sshcommand|protocol\.(.+\.)?allow)$";
 const PROBE_SECTION_PATTERN: &str = r"^remote\.bead-probe-";
@@ -219,14 +214,6 @@ impl Drop for PrivateRemoteGuard {
     }
 }
 
-fn fresh_probe_name() -> String {
-    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u32(std::process::id());
-    hasher.write_u64(seq);
-    format!("bead-probe-{:016x}", hasher.finish())
-}
-
 fn sweep_stale_probes(
     detached: &Env,
     probe_env: &Env,
@@ -363,7 +350,11 @@ fn install_probe_remote(
     detached: &Env,
     probe_env: &Env,
     persisted_remote: &str,
+    nonce: &str,
 ) -> Result<(String, PrivateRemoteGuard), EndpointError> {
+    if nonce.len() != 16 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(reject("invalid detached board probe nonce"));
+    }
     // Run local config mutations on an uncancelled env without a kill timer so SIGKILL
     // never strands `sync.git/config.lock`; recheck caller limits immediately afterwards.
     let cleanup_env = Env::new(
@@ -374,7 +365,7 @@ fn install_probe_remote(
     sweep_stale_probes(detached, probe_env, &cleanup_env)?;
     detached.check()?;
 
-    let private_name = fresh_probe_name();
+    let private_name = format!("bead-probe-{nonce}");
     let key = format!("remote.{private_name}.url");
     let section = format!("remote.{private_name}");
     let guard = PrivateRemoteGuard {
@@ -395,8 +386,11 @@ fn install_probe_remote(
     Ok((private_name, guard))
 }
 
+/// Use a fresh 16-hex nonce for each probe. A detached Git child may outlive the parent
+/// that held the transport lock and read the private remote after its replacement.
 pub fn verify_detached_endpoint(
     detached: &Env,
+    nonce: &str,
     git_dir: &Path,
     remote: &OsStr,
     check: EndpointCheck<'_>,
@@ -414,7 +408,8 @@ pub fn verify_detached_endpoint(
         SshDefault::PreserveConfig,
         &[],
     )?;
-    let (private_name, guard) = install_probe_remote(detached, &probe_env, &persisted_remote)?;
+    let (private_name, guard) =
+        install_probe_remote(detached, &probe_env, &persisted_remote, nonce)?;
 
     let (ssh_default, policy_rows) =
         inspect_probe_policy(&probe_env, &private_name, &persisted_remote)?;

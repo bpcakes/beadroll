@@ -30,6 +30,47 @@ pub(super) fn detached_env(home: &Path, extra: &[(&str, &str)]) -> Env {
     Env::new(vars, Some(Path::new("/").to_path_buf()), home.to_path_buf()).unwrap()
 }
 
+fn verify_detached_endpoint(
+    detached: &Env,
+    git_dir: &Path,
+    remote: &OsStr,
+    check: EndpointCheck<'_>,
+    ssh_override: Option<&OsStr>,
+) -> Result<VerifiedEndpoint, EndpointError> {
+    super::verify_detached_endpoint(
+        detached,
+        "a0b1c2d3e4f50617",
+        git_dir,
+        remote,
+        check,
+        ssh_override,
+    )
+}
+
+#[test]
+fn invalid_probe_names_leave_the_config_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("probe.git");
+    init_bare(&repo);
+    let config = repo.join("config");
+    let before = std::fs::read(&config).unwrap();
+    let env = detached_env(dir.path(), &[]);
+    for nonce in ["", "cfg..*0000000000", "0123456789abcdef0"] {
+        let result = super::verify_detached_endpoint(
+            &env,
+            nonce,
+            &repo,
+            OsStr::new("ssh://git@example.com/org/board.git"),
+            EndpointCheck::Initial {
+                caller_cwd: dir.path(),
+            },
+            None,
+        );
+        assert!(matches!(result, Err(EndpointError::Rejected(_))));
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+    }
+}
+
 #[test]
 fn git_fetch_pack_diag_url_matches_validated_hosts_ports_and_paths() {
     let root = tempfile::tempdir().unwrap();

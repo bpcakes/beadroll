@@ -5,7 +5,7 @@ use beadroll_git::{
     EndpointCheck, EndpointError, IoError, ObjectFormat, board_local_damage,
     verify_detached_endpoint,
 };
-use beadroll_store::{Settings, layout};
+use beadroll_store::{Settings, hex_token, layout};
 
 use super::board_publish::ensure_bare_repo;
 use crate::error::Error;
@@ -197,6 +197,7 @@ pub(crate) fn verify_or_rebuild_board_sync_git(
         let attempt = ensure_bare_repo(&settings.git, sync_git, object_format).and_then(|()| {
             verify_detached_endpoint(
                 &settings.git,
+                &hex_token(16),
                 sync_git,
                 OsStr::new(remote_raw),
                 EndpointCheck::Pinned { expected_endpoint },

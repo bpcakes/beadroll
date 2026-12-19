@@ -375,6 +375,7 @@ impl<'a> Link<'a> {
         };
         let verified = verify_detached_endpoint(
             &self.ws.settings.git,
+            &hex_token(16),
             &self.git_dir,
             OsStr::new(&remote_raw),
             EndpointCheck::Pinned {

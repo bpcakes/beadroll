@@ -88,6 +88,7 @@ pub(super) fn probe_staged_remote(
     init_bare_repo(&settings.git, &dir, initial_format)?;
     let verified = verify_detached_endpoint(
         &settings.git,
+        &hex_token(16),
         &dir,
         OsStr::new(remote),
         EndpointCheck::Initial { caller_cwd },

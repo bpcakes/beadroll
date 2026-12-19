@@ -1,9 +1,9 @@
 use std::ffi::OsStr;
 use std::sync::Arc;
 
-use super::{detached_env, init_bare};
+use super::{detached_env, init_bare, verify_detached_endpoint};
 use crate::board_env::SshDefault;
-use crate::board_url::{EndpointCheck, EndpointError, verify_detached_endpoint};
+use crate::board_url::{EndpointCheck, EndpointError};
 use crate::error::Error;
 
 #[test]
@@ -105,23 +105,16 @@ fn include_if_core_ssh_command_empty_ssh_and_protocol_policies_are_preserved() {
     empty_ssh.finish().unwrap();
 }
 
-#[test]
-fn hasconfig_remote_url_sweeps_abandoned_probes_and_honors_ssh_override() {
-    let root = tempfile::tempdir().unwrap();
-    let real_root = root.path().canonicalize().unwrap();
-    let probe = real_root.join("probe.git");
-    init_bare(&probe);
-
-    // Pre-seed a stale crashed probe remote directly in the fixture's probe.git/config.
+fn seed_abandoned_probe(probe: &std::path::Path) {
     let seed = crate::testing::clean_env(
-        Some(&probe),
-        &probe,
+        Some(probe),
+        probe,
         &[("GIT_DIR", &probe.as_os_str().to_owned())],
     );
     seed.git([
         "config",
         "--local",
-        "remote.bead-probe-stale0001.url",
+        "remote.bead-probe-0000000000000001.url",
         "https://old.example/org/board.git",
     ])
     .check()
@@ -129,8 +122,18 @@ fn hasconfig_remote_url_sweeps_abandoned_probes_and_honors_ssh_override() {
     assert!(
         std::fs::read_to_string(probe.join("config"))
             .unwrap()
-            .contains("bead-probe-stale0001")
+            .contains("bead-probe-0000000000000001")
     );
+}
+
+#[test]
+fn hasconfig_remote_url_sweeps_abandoned_probes_and_honors_ssh_override() {
+    let root = tempfile::tempdir().unwrap();
+    let real_root = root.path().canonicalize().unwrap();
+    let probe = real_root.join("probe.git");
+    init_bare(&probe);
+
+    seed_abandoned_probe(&probe);
 
     let old_inc = real_root.join("old.gitconfig");
     std::fs::write(&old_inc, "[core]\n\tsshCommand = ssh -i /stale_key\n").unwrap();
@@ -168,6 +171,15 @@ fn hasconfig_remote_url_sweeps_abandoned_probes_and_honors_ssh_override() {
     )
     .unwrap();
     assert_eq!(other.ssh_default, SshDefault::Inject);
+    assert_eq!(other.remote_name(), "bead-probe-a0b1c2d3e4f50617");
+    assert!(
+        !other
+            .env
+            .git(["remote", "get-url", "bead-probe-0000000000000001"])
+            .run()
+            .unwrap()
+            .success()
+    );
     other.finish().unwrap();
     assert!(
         !std::fs::read_to_string(probe.join("config"))
