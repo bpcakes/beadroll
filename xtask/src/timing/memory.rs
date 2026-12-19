@@ -133,7 +133,7 @@ pub(crate) fn bead(args: Vec<OsString>) -> ExitCode {
     code
 }
 
-const HEAP_PEAK: &str = "heap peak:";
+pub(super) const HEAP_PEAK: &str = "heap peak:";
 
 const HEAP_HELD: &str = "heap held:";
 

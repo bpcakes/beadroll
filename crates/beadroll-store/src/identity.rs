@@ -14,9 +14,13 @@ use crate::fs::{FileMode, flush_parent, fsync, json_text, private_dir};
 use crate::settings::{Clock, Settings};
 
 pub fn uuid7(clock: &Clock) -> EventId {
-    let millis = (clock.now_ns().div_euclid(1_000_000) as u128) & ((1 << 48) - 1);
+    uuid7_at_millis(clock.now_ns().div_euclid(1_000_000) as u64)
+}
+
+pub fn uuid7_at_millis(millis: u64) -> EventId {
+    let clamped = u128::from(millis) & ((1 << 48) - 1);
     let random = uuid::Uuid::new_v4().as_u128();
-    let value = millis << 80
+    let value = clamped << 80
         | 0x7 << 76
         | ((random >> 64) & 0xfff) << 64
         | 0b10 << 62

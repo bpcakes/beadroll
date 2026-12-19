@@ -54,7 +54,8 @@ pub fn transport_settings(env: &Env) -> Result<Output, Error> {
         .run()
 }
 
-pub fn transport_config(proc: &Output) -> Vec<(OsString, OsString)> {
+/// Read Git's NUL-delimited config output, keeping explicit empty values distinct from bare flags.
+pub fn parse_null_config(proc: &Output) -> Vec<(OsString, OsString)> {
     let mut rows = Vec::new();
     if proc.success() {
         for item in proc.stdout.split(|byte| *byte == 0) {
@@ -68,6 +69,11 @@ pub fn transport_config(proc: &Output) -> Vec<(OsString, OsString)> {
             }
         }
     }
+    rows
+}
+
+pub fn transport_config(proc: &Output) -> Vec<(OsString, OsString)> {
+    let rows = parse_null_config(proc);
     let mut resets: Vec<(OsString, OsString)> = Vec::new();
     for (key, _) in &rows {
         let resettable = (RESETTABLE.as_ref())
@@ -104,7 +110,7 @@ impl ConfigCount {
     }
 }
 
-fn append_config<'a>(
+pub(crate) fn append_config<'a>(
     mut vars: BTreeMap<OsString, OsString>,
     entries: impl IntoIterator<Item = (&'a OsStr, &'a OsStr)>,
 ) -> Result<BTreeMap<OsString, OsString>, Error> {

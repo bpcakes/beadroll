@@ -83,18 +83,107 @@ impl AsRef<OsStr> for Oid {
     }
 }
 
-pub(crate) fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> Oid {
-    let header = format!("{kind} {}\0", data.len());
-    let name = match format {
-        ObjectFormat::Sha1 => hex(&sha1([header.as_bytes(), data])),
-        ObjectFormat::Sha256 => {
-            let mut hasher = Sha256::new();
-            hasher.update(header.as_bytes());
-            hasher.update(data);
-            hex(&hasher.finalize())
+pub struct ObjectHasher(HashState);
+
+enum HashState {
+    Sha1 {
+        state: [u32; 5],
+        block: [u8; 64],
+        buffered: usize,
+        total_bytes: u64,
+    },
+    Sha256(Sha256),
+}
+
+impl ObjectHasher {
+    pub fn new(kind: ObjectKind, size: u64, format: ObjectFormat) -> Self {
+        let header = format!("{kind} {size}\0");
+        let mut hasher = Self(match format {
+            ObjectFormat::Sha1 => HashState::Sha1 {
+                state: [
+                    0x6745_2301,
+                    0xEFCD_AB89,
+                    0x98BA_DCFE,
+                    0x1032_5476,
+                    0xC3D2_E1F0,
+                ],
+                block: [0; 64],
+                buffered: 0,
+                total_bytes: 0,
+            },
+            ObjectFormat::Sha256 => HashState::Sha256(Sha256::new()),
+        });
+        hasher.update(header.as_bytes());
+        hasher
+    }
+
+    pub fn update(&mut self, mut bytes: &[u8]) {
+        match &mut self.0 {
+            HashState::Sha1 {
+                state,
+                block,
+                buffered,
+                total_bytes,
+            } => {
+                *total_bytes = total_bytes.wrapping_add(bytes.len() as u64);
+                if *buffered > 0 {
+                    let take = (64 - *buffered).min(bytes.len());
+                    block[*buffered..*buffered + take].copy_from_slice(&bytes[..take]);
+                    *buffered += take;
+                    bytes = &bytes[take..];
+                    if *buffered == 64 {
+                        compress(state, block);
+                        *buffered = 0;
+                    }
+                }
+                let (chunks, rem) = bytes.as_chunks::<64>();
+                for chunk in chunks {
+                    compress(state, chunk);
+                }
+                if !rem.is_empty() {
+                    block[..rem.len()].copy_from_slice(rem);
+                    *buffered = rem.len();
+                }
+            }
+            HashState::Sha256(hasher) => hasher.update(bytes),
         }
-    };
-    Oid(name.into())
+    }
+
+    pub fn finish(self) -> Oid {
+        let name = match self.0 {
+            HashState::Sha1 {
+                mut state,
+                mut block,
+                mut buffered,
+                total_bytes,
+            } => {
+                let bits = total_bytes.wrapping_mul(8);
+                block[buffered] = 0x80;
+                buffered += 1;
+                if buffered > 56 {
+                    block[buffered..].fill(0);
+                    compress(&mut state, &block);
+                    buffered = 0;
+                }
+                block[buffered..56].fill(0);
+                block[56..64].copy_from_slice(&bits.to_be_bytes());
+                compress(&mut state, &block);
+                let mut digest = [0u8; 20];
+                for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+                    *out = word.to_be_bytes();
+                }
+                hex(&digest)
+            }
+            HashState::Sha256(hasher) => hex(&hasher.finalize()),
+        };
+        Oid(name.into())
+    }
+}
+
+pub fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> Oid {
+    let mut hasher = ObjectHasher::new(kind, data.len() as u64, format);
+    hasher.update(data);
+    hasher.finish()
 }
 
 pub(crate) fn hex(raw: &[u8]) -> String {
@@ -108,6 +197,7 @@ pub(crate) fn hex(raw: &[u8]) -> String {
     out
 }
 
+#[cfg(test)]
 fn sha1<const N: usize>(parts: [&[u8]; N]) -> [u8; 20] {
     let mut message = parts.concat();
     let bits = (message.len() as u64).wrapping_mul(8);
@@ -234,6 +324,39 @@ mod tests {
             "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
         );
         assert_eq!(ObjectFormat::from_hex_len(41), None);
+    }
+
+    #[test]
+    fn streaming_object_hasher_matches_independent_oracles_across_padding_boundaries() {
+        for len in 0usize..=200 {
+            let data: Vec<u8> = (0u8..=255).cycle().take(len).collect();
+            for kind in [
+                ObjectKind::Blob,
+                ObjectKind::Commit,
+                ObjectKind::Tree,
+                ObjectKind::Tag,
+            ] {
+                let header = format!("{kind} {len}\0");
+                let expected_sha1 = hex(&sha1([header.as_bytes(), &data]));
+                let mut sha256_oracle = Sha256::new();
+                sha256_oracle.update(header.as_bytes());
+                sha256_oracle.update(&data);
+                let expected_sha256 = hex(&sha256_oracle.finalize());
+
+                for (format, expected) in [
+                    (ObjectFormat::Sha1, expected_sha1),
+                    (ObjectFormat::Sha256, expected_sha256),
+                ] {
+                    for chunk_size in [1, 7, 63, 64, 65] {
+                        let mut hasher = ObjectHasher::new(kind, len as u64, format);
+                        for chunk in data.chunks(chunk_size) {
+                            hasher.update(chunk);
+                        }
+                        assert_eq!(hasher.finish().as_str(), expected);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

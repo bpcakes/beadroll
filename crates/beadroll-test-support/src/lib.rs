@@ -6,6 +6,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
+pub mod board;
 pub mod events;
 mod files;
 mod gate;

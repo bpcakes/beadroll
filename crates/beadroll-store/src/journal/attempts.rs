@@ -223,6 +223,7 @@ impl CheckedAttemptTarget {
         events: &[Value],
         naming: Naming<'_>,
     ) -> Result<(), Error> {
+        ws.ensure_tracker("write_attempt")?;
         self.target.check_workspace(ws)?;
         let data = encode_events(events)?;
         let failpoints = &ws.settings.failpoints;

@@ -1,0 +1,334 @@
+mod delivery;
+
+use std::fs::OpenOptions;
+use std::path::Path;
+use std::time::Duration;
+
+use beadroll_test_support::{
+    Gate, Json, code, exited_within, parse_json, path_text, shell_quoted, wait_until, within,
+};
+use rustix::fs::{FlockOperation, flock};
+use rustix::io::ioctl_fionread;
+use rustix::process::{Pid, Signal, kill_process};
+
+use super::super::board_fixture::pinned_board;
+use super::{
+    BoardEnv, fake_git_exec_dir, inbox_wait, init_board, local_cursor_wait, pid_alive,
+    read_one_line_unbuffered, spawn_raw_stream, wait_pid_log_nonempty,
+};
+
+fn populate_large_backlog(env: &BoardEnv<'_>, count: usize, size: usize) {
+    env.post_msg("alpha", "eng", "msg-0-first", "alice");
+    for idx in 1..=count {
+        let mut body = format!("msg-{idx}-");
+        body.push_str(&"x".repeat(size));
+        env.post_msg("alpha", "eng", &body, "alice");
+    }
+}
+
+#[test]
+fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-wait-stalled-signal");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    populate_large_backlog(&env, 16, 50_000);
+
+    for sig in [Signal::INT, Signal::TERM] {
+        let cmd = env
+            .cmd(inbox_wait(
+                "alpha",
+                "georg",
+                [
+                    "--local",
+                    "--stream",
+                    "--timeout",
+                    "inf",
+                    "--interval",
+                    "50ms",
+                ],
+            ))
+            .command();
+        let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
+
+        // Read strictly line 1 so the child proceeds to flood stdout (>800 KiB) and stalls.
+        let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
+        assert_eq!(first["body"].as_str(), Some("msg-0-first"));
+
+        // Confirm the kernel pipe buffer has accumulated unread bytes regardless of OS pipe size.
+        wait_until(
+            "stream fills the output pipe",
+            Duration::from_secs(5),
+            || ioctl_fionread(&stdout).unwrap_or(0) >= 4_096,
+        );
+
+        let pid = child.pid();
+        kill_process(pid, sig).expect("send signal to stalled writer");
+
+        let status = exited_within(child.as_mut(), Duration::from_secs(15))
+            .unwrap_or_else(|| panic!("stalled stream did not exit promptly on {sig:?}"));
+        let stderr_text = err_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_default();
+        assert_eq!(
+            status.code(),
+            Some(130),
+            "expected exit 130 on {sig:?}; stderr={stderr_text}"
+        );
+    }
+}
+
+#[test]
+fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-wait-stalled-timeout");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    populate_large_backlog(&env, 8, 50_000);
+
+    let cmd = env
+        .cmd(
+            inbox_wait(
+                "alpha",
+                "georg",
+                [
+                    "--local",
+                    "--stream",
+                    "--timeout",
+                    "1500ms",
+                    "--interval",
+                    "50ms",
+                ],
+            )
+            .chain(["--json"]),
+        )
+        .command();
+    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
+
+    let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
+    assert_eq!(first["body"].as_str(), Some("msg-0-first"));
+
+    // Do NOT drain stdout further; finite `--timeout` must cancel the blocked write cleanly.
+    let status = exited_within(child.as_mut(), Duration::from_secs(15))
+        .expect("stalled stream did not time out promptly");
+    let stderr_text = err_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    assert_eq!(status.code(), Some(1), "stderr={stderr_text}");
+    let err_doc: Json = parse_json(stderr_text.trim())
+        .unwrap_or_else(|e| panic!("expected JSON error on stderr ({e}): {stderr_text:?}"));
+    assert_eq!(
+        err_doc["error"]["code"].as_str(),
+        Some("TIMEOUT"),
+        "{err_doc:?}"
+    );
+}
+
+#[test]
+fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_events() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-wait-epipe");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    populate_large_backlog(&env, 6, 55_000);
+    let cursor_path = root.join("wait-cursor.json");
+
+    let cmd = env
+        .cmd(inbox_wait(
+            "alpha",
+            "georg",
+            [
+                "--local",
+                "--stream",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--timeout",
+                "10s",
+                "--interval",
+                "50ms",
+            ],
+        ))
+        .command();
+    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
+
+    // Read only the first event, then close stdout to trigger EPIPE while ~330 KiB remains.
+    let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
+    assert_eq!(first["body"].as_str(), Some("msg-0-first"));
+    drop(stdout);
+
+    let status = exited_within(child.as_mut(), Duration::from_secs(15))
+        .expect("board wait did not exit cleanly after EPIPE");
+    let stderr_text = err_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "EPIPE must exit 0 cleanly; stderr={stderr_text}"
+    );
+
+    // Wait for cursor-file to be present and resume with the same `--cursor-file`.
+    assert!(
+        cursor_path.exists(),
+        "flushed first item must persist cursor"
+    );
+    let rest = env
+        .cmd(local_cursor_wait("alpha", "georg", &cursor_path, "5s"))
+        .expect_json();
+    let prefixes: Vec<String> = rest["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["body"].as_str())
+        .map(|b| b.split('-').take(2).collect::<Vec<_>>().join("-"))
+        .collect();
+    assert!(
+        !prefixes.iter().any(|p| p == "msg-0"),
+        "already-flushed msg-0 must not replay: {prefixes:?}"
+    );
+    assert!(
+        prefixes.last().map(String::as_str) == Some("msg-6"),
+        "unflushed tail up to msg-6 must replay after EPIPE: {prefixes:?}"
+    );
+    // Verify contiguous suffix with no dropped events between flushed and unflushed boundary.
+    let nums: Vec<usize> = prefixes
+        .iter()
+        .map(|p| p.strip_prefix("msg-").unwrap().parse().unwrap())
+        .collect();
+    for pair in nums.windows(2) {
+        assert_eq!(
+            pair[1],
+            pair[0] + 1,
+            "replayed events must form contiguous suffix: {nums:?}"
+        );
+    }
+}
+
+#[test]
+fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_130() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-wait-git-reap");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    let dir = env.board_dir("alpha");
+    let meta_path = env.home.join(".boards").join(&dir).join("meta.json");
+
+    for (idx, sig) in [Signal::INT, Signal::TERM].into_iter().enumerate() {
+        let log = root.join(format!("helper-pids-{idx}"));
+        std::fs::write(&log, "").unwrap();
+        let fake_exec = root.join(format!("git-exec-{idx}"));
+        fake_git_exec_dir(
+            &fake_exec,
+            &format!("echo $$ >> {}\nsleep 30", shell_quoted(&log)),
+        );
+        if meta_path.exists() {
+            std::fs::remove_file(&meta_path).unwrap();
+        }
+
+        let cmd = env
+            .cmd(inbox_wait(
+                "alpha",
+                "georg",
+                ["--stream", "--timeout", "inf", "--interval", "100ms"],
+            ))
+            .env("GIT_EXEC_PATH", &fake_exec)
+            .command();
+        let (mut child, _stdout, err_rx) = spawn_raw_stream(cmd);
+
+        let pids = wait_pid_log_nonempty(&log, Duration::from_secs(10));
+        assert!(!pids.is_empty(), "git helper must have started");
+
+        kill_process(child.pid(), sig).expect("send signal during fetch");
+        let status = exited_within(child.as_mut(), Duration::from_secs(15))
+            .unwrap_or_else(|| panic!("wait did not exit promptly on {sig:?}"));
+        let stderr_text = err_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_default();
+        assert_eq!(
+            status.code(),
+            Some(130),
+            "expected exit 130 on {sig:?}; stderr={stderr_text}"
+        );
+
+        within(Duration::from_secs(10), || {
+            !pids.iter().any(|pid| pid_alive(*pid))
+        });
+        let survivors: Vec<i32> = pids.into_iter().filter(|pid| pid_alive(*pid)).collect();
+        for pid in &survivors {
+            if let Some(p) = Pid::from_raw(*pid) {
+                let _ = kill_process(p, Signal::KILL);
+            }
+        }
+        assert_eq!(
+            survivors,
+            Vec::<i32>::new(),
+            "detached git helper survived {sig:?}"
+        );
+    }
+}
+
+#[test]
+fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_guard() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
+    let root = sandbox.root().join("board-wait-cursor-lock-cancel");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    let cursor_path = root.join("locked-cursor.json");
+    let lock_path = root.join(".locked-cursor.json.lock");
+
+    // On case-insensitive filesystems (e.g. macOS APFS), case-varied BEAD_HOME must be rejected.
+    let home_upper = Path::new(&env.home.to_string_lossy().to_uppercase()).join("case-cursor.json");
+    if std::fs::metadata(home_upper.parent().unwrap()).is_ok() {
+        let rejected = env
+            .cmd(local_cursor_wait("alpha", "georg", &home_upper, "1s"))
+            .run_json();
+        assert_eq!(
+            code(&rejected),
+            "VALIDATION",
+            "case-varied BEAD_HOME path must be rejected by inode check: {rejected:?}"
+        );
+    }
+
+    // Flush line 1 in stream mode, pause right before persist, hold sibling lock, then SIGINT.
+    env.post_msg("alpha", "eng", "lock-test @georg", "alice");
+    let gate = Gate::new(&sandbox, "lock");
+    let cmd = pinned_board(
+        &machine,
+        &env.work,
+        &env.home,
+        inbox_wait(
+            "alpha",
+            "georg",
+            [
+                "--local",
+                "--stream",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--timeout",
+                "30s",
+            ],
+        ),
+    )
+    .failpoints(&gate.at("wait.cursor.before-persist"))
+    .command();
+    let (mut child, mut stdout, _stderr) = spawn_raw_stream(cmd);
+    let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
+    assert_eq!(first["body"].as_str(), Some("lock-test @georg"));
+    wait_until(
+        "waiter reaches cursor persistence",
+        Duration::from_secs(5),
+        || gate.ready().exists(),
+    );
+
+    // Hold sibling lock externally before releasing persist_advances; SIGINT must exit 130 promptly.
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    flock(&lock_file, FlockOperation::LockExclusive).unwrap();
+    gate.open();
+
+    kill_process(child.pid(), Signal::INT).unwrap();
+    let status = exited_within(child.as_mut(), Duration::from_secs(10))
+        .expect("post-flush cursor lock wait must honor SIGINT promptly");
+    let _ = flock(&lock_file, FlockOperation::Unlock);
+    assert_eq!(status.code(), Some(130));
+}

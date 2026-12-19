@@ -3,6 +3,10 @@ use beadroll_git::IoError;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("operation cancelled")]
+    Cancelled,
+    #[error("operation deadline expired")]
+    Timeout,
     #[error("{0}")]
     Config(String),
     #[error("{0}")]
@@ -12,9 +16,30 @@ pub enum Error {
     #[error("{0}")]
     NoWorkspace(String),
     #[error("{0}")]
+    NotJoined(String),
+    #[error("{0}")]
     Validation(String),
     #[error("{0}")]
-    Git(#[from] beadroll_git::Error),
+    Git(#[source] beadroll_git::Error),
+}
+
+impl From<beadroll_git::Error> for Error {
+    fn from(error: beadroll_git::Error) -> Self {
+        match error {
+            beadroll_git::Error::Cancelled => Self::Cancelled,
+            beadroll_git::Error::DeadlineExceeded => Self::Timeout,
+            other => Self::Git(other),
+        }
+    }
+}
+
+impl From<beadroll_git::EndpointError> for Error {
+    fn from(error: beadroll_git::EndpointError) -> Self {
+        match error {
+            beadroll_git::EndpointError::Rejected(message) => Self::Config(message),
+            beadroll_git::EndpointError::Git(error) => Self::from(error),
+        }
+    }
 }
 
 impl From<beadroll_core::json::WriteError> for Error {
@@ -26,10 +51,13 @@ impl From<beadroll_core::json::WriteError> for Error {
 impl Error {
     pub fn code(&self) -> Code {
         match self {
+            Error::Cancelled => Code::GitError,
+            Error::Timeout => Code::Timeout,
             Error::Config(_) => Code::Config,
             Error::Io(_) => Code::Io,
             Error::Identity(_) => Code::Identity,
             Error::NoWorkspace(_) => Code::NoWorkspace,
+            Error::NotJoined(_) => Code::NotJoined,
             Error::Validation(_) => Code::Validation,
             Error::Git(error) => git_code(error),
         }
@@ -47,7 +75,8 @@ impl Error {
 pub fn git_code(error: &beadroll_git::Error) -> Code {
     match error {
         beadroll_git::Error::Timeout { .. } => Code::RemoteUnreachable,
-        beadroll_git::Error::Failed { .. } => Code::GitError,
+        beadroll_git::Error::DeadlineExceeded => Code::Timeout,
+        beadroll_git::Error::Cancelled | beadroll_git::Error::Failed { .. } => Code::GitError,
         beadroll_git::Error::Io(_) => Code::Io,
         beadroll_git::Error::ConfigCount(_) => Code::Config,
     }
@@ -66,12 +95,15 @@ mod tests {
 
     use super::Error;
 
-    fn six_store_variants(error: &Error) {
+    fn store_variants(error: &Error) {
         match error {
-            Error::Config(_)
+            Error::Cancelled
+            | Error::Timeout
+            | Error::Config(_)
             | Error::Io(_)
             | Error::Identity(_)
             | Error::NoWorkspace(_)
+            | Error::NotJoined(_)
             | Error::Validation(_)
             | Error::Git(_) => {}
         }
@@ -81,7 +113,33 @@ mod tests {
     fn a_value_that_cannot_be_written_is_a_validation_error() {
         let unwritable = Value::Float(f64::NAN);
         let error: Error = write(&unwritable, Format::COMPACT).unwrap_err().into();
-        six_store_variants(&error);
+        store_variants(&error);
         assert_eq!(error.code(), Code::Validation, "{error}");
+    }
+
+    #[test]
+    fn only_a_transport_timeout_is_remote_unavailability() {
+        use beadroll_git::Error as GitError;
+        for (git, expected) in [
+            (GitError::Cancelled, Error::Cancelled),
+            (GitError::DeadlineExceeded, Error::Timeout),
+        ] {
+            assert_ne!(super::git_code(&git), Code::RemoteUnreachable);
+            assert_eq!(Error::from(git), expected);
+            assert_ne!(expected.code(), Code::RemoteUnreachable);
+        }
+        let transport = GitError::Timeout {
+            command: "fetch".into(),
+            seconds: "2".into(),
+        };
+        assert_eq!(Error::from(transport).code(), Code::RemoteUnreachable);
+    }
+
+    #[test]
+    fn timeout_and_not_joined_map_to_dedicated_codes() {
+        use beadroll_git::Error as GitError;
+        assert_eq!(Error::Timeout.code(), Code::Timeout);
+        assert_eq!(super::git_code(&GitError::DeadlineExceeded), Code::Timeout);
+        assert_eq!(Error::NotJoined("missing".into()).code(), Code::NotJoined);
     }
 }

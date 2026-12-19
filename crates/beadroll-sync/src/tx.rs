@@ -25,10 +25,11 @@ use beadroll_store::{Actor, Sourced, Workspace, capture_where, ensure_replica_id
 use crate::error::Error;
 use crate::link::Merged;
 pub use attempt::{Attempt, OwnershipAttempt};
+pub use deferred::BoardValidated;
 use deferred::unlocked_projection;
 pub(crate) use deferred::{
-    Deferrable, Deferred, DeferredGuard, DeferredOwned, HeldJournal, Kept, with_lock_deferred,
-    with_lock_keeping,
+    Deferrable, Deferred, DeferredGuard, DeferredOwned, HeldJournal, Kept,
+    with_board_lock_deferred, with_lock_deferred, with_lock_keeping,
 };
 pub use emitter::Emitter;
 use emitter::named_parent;

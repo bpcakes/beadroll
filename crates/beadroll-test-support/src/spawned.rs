@@ -96,10 +96,14 @@ impl Spawned {
     }
 
     pub fn kill(&self) -> rustix::io::Result<()> {
+        self.signal(Signal::KILL)
+    }
+
+    pub fn signal(&self, signal: Signal) -> rustix::io::Result<()> {
         let pid = Pid::from_child(&self.child);
         match self.group {
-            ProcessGroup::Own => kill_process_group(pid, Signal::KILL),
-            ProcessGroup::Inherited => kill_process(pid, Signal::KILL),
+            ProcessGroup::Own => kill_process_group(pid, signal),
+            ProcessGroup::Inherited => kill_process(pid, signal),
         }
     }
 

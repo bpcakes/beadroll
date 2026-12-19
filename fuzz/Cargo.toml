@@ -9,7 +9,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-beadroll-core = { path = "../crates/beadroll-core" }
+beadroll-core = { path = "../crates/beadroll-core", features = ["board-oracle"] }
 libfuzzer-sys = "0.4"
 
 [lints.rust]
@@ -45,6 +45,13 @@ bench = false
 [[bin]]
 name = "import"
 path = "fuzz_targets/import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "board_segment"
+path = "fuzz_targets/board_segment.rs"
 test = false
 doc = false
 bench = false

@@ -281,7 +281,7 @@ impl Machine {
         let entries = std::fs::read_dir(&self.home).expect("the machine's home");
         entries
             .map(|entry| entry.expect("an entry of the home").path())
-            .find(|path| path.is_dir())
+            .find(|path| path.is_dir() && path.file_name() != Some(OsStr::new(".boards")))
             .expect("a store in the machine's home")
     }
 }
@@ -482,5 +482,21 @@ esac
             .and_then(|(_, val)| val)
             .and_then(OsStr::to_str);
         assert_eq!(value, Some("backoff@always=skip"));
+    }
+
+    #[test]
+    fn machine_store_ignores_boards_directory() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = Machine::new(&sandbox, "m");
+        std::fs::create_dir_all(
+            machine
+                .home
+                .join(".boards")
+                .join("0123456789abcdef-fedcba9876543210"),
+        )
+        .unwrap();
+        let tracker = machine.home.join("tracker-workspace");
+        std::fs::create_dir_all(&tracker).unwrap();
+        assert_eq!(machine.store(), tracker);
     }
 }

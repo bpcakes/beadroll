@@ -46,7 +46,9 @@ pub use register::{Register, RegisterIds, Registers, StatusEntry, ValueField};
 pub(crate) use runs::Runs;
 #[cfg(test)]
 pub(crate) use runs::used;
-pub(crate) use seen::{Arena, ChainId, ChainPos, EventIndex, Knowledge, Place, raise, reached};
+pub(crate) use seen::{
+    Arena, ChainId, ChainPos, EventIndex, Knowledge, Place, merge_clock, raise, reached,
+};
 pub(crate) use small::IdSet;
 pub use small::{IdMap, VecMap};
 pub use texts::{ContentSum, Stored, TextPlace, Texts, TextsGeneration, is_text};

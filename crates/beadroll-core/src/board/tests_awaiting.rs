@@ -1,0 +1,423 @@
+use std::collections::BTreeMap;
+
+use super::fixtures::{ans_delta, ask_ev, ev_id, msg_ev, open_ev, rep, retract_ev, status_ev};
+use super::tests_replay::all_topo_orders;
+use super::*;
+use crate::id::EventId;
+
+pub(super) fn assert_all_orders_converge(events: &[BoardEvent]) -> BoardProjection {
+    let mut journal = BoardJournal::new();
+    let mut deps_map: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
+    let mut nodes = Vec::new();
+    for ev in events {
+        nodes.push(ev.id);
+        deps_map.insert(ev.id, ev.deps.clone());
+        journal.add_event(ev, "seg");
+    }
+    let baseline = journal.replay();
+    let orders = all_topo_orders(&nodes, &deps_map);
+    assert!(!orders.is_empty());
+    for order in orders {
+        let proj = journal.replay_with_order(&order);
+        assert_eq!(proj.threads(), baseline.threads());
+        assert_eq!(proj.messages(), baseline.messages());
+        assert_eq!(proj.history_digest(), baseline.history_digest());
+    }
+    baseline
+}
+
+#[test]
+fn concurrent_co_approvers_per_requester_deferral_and_no_ping_pong_across_all_orders() {
+    let (r_a, r_b, r_anna, r_georg, r_carol) = (
+        rep("11111111"),
+        rep("22222222"),
+        rep("33333333"),
+        rep("44444444"),
+        rep("55555555"),
+    );
+    let (t, ask_carol, anna_reply, carol_reply, georg_reply, ack) = (
+        ev_id(1_000, 1),
+        ev_id(1_100, 2),
+        ev_id(1_200, 3),
+        ev_id(1_300, 4),
+        ev_id(1_400, 5),
+        ev_id(1_500, 6),
+    );
+
+    let mut events = vec![
+        open_ev(
+            t,
+            (r_a, "orch-alpha"),
+            vec![],
+            "alpha/decisions",
+            "Ship?",
+            "approval",
+            &["anna", "georg"],
+        ),
+        ask_ev(ask_carol, r_b, vec![t], "orch-beta", t, None, &["carol"]),
+        msg_ev(
+            anna_reply,
+            (r_anna, "anna"),
+            vec![t],
+            t,
+            "Anna ok",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ),
+        msg_ev(
+            carol_reply,
+            (r_carol, "carol"),
+            vec![ask_carol],
+            t,
+            "Carol ok",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ),
+    ];
+    let mid = assert_all_orders_converge(&events);
+    assert!(mid.pending_for("anna").is_empty() && mid.pending_for("carol").is_empty());
+    assert_eq!(mid.pending_for("georg")[0].earliest_at_ms, 1_000);
+    assert_eq!(
+        mid.pending_for("georg")[0].actionable.tags[0].by,
+        "orch-alpha"
+    );
+    assert!(mid.pending_for("orch-alpha").is_empty());
+    assert_eq!(
+        mid.pending_for("orch-beta")[0].actionable.answer_kind,
+        Some(AwaitAnswerKind::Auto)
+    );
+
+    events.push(msg_ev(
+        georg_reply,
+        (r_georg, "georg"),
+        vec![t],
+        t,
+        "Georg ok",
+        None,
+        ans_delta(AwaitAnswerKind::Explicit, &[]),
+    ));
+    let done = assert_all_orders_converge(&events);
+    let orch = done.pending_for("orch-alpha");
+    assert_eq!(orch.len(), 1);
+    assert_eq!(orch[0].earliest_at_ms, 1_200);
+    assert_eq!(orch[0].actionable.answer_kind, Some(AwaitAnswerKind::Auto));
+    assert_eq!(orch[0].actionable.tags.len(), 2);
+
+    events.push(msg_ev(
+        ack,
+        (r_a, "orch-alpha"),
+        vec![anna_reply, georg_reply],
+        t,
+        "Shipping now",
+        None,
+        ans_delta(AwaitAnswerKind::Auto, &[]),
+    ));
+    let settled = assert_all_orders_converge(&events);
+    assert!(settled.pending_for("orch-alpha").is_empty());
+    assert!(settled.pending_for("anna").is_empty() && settled.pending_for("georg").is_empty());
+}
+
+#[test]
+fn reciprocal_reply_ask_and_concurrent_ask_converge_across_all_orders() {
+    let (r1, r2, r3) = (rep("11111111"), rep("22222222"), rep("33333333"));
+    let (t, georg_reciprocal, concurrent_ask, q_answer) = (
+        ev_id(2_000, 1),
+        ev_id(2_100, 2),
+        ev_id(2_200, 3),
+        ev_id(2_300, 4),
+    );
+    let mut events = vec![
+        open_ev(
+            t,
+            (r1, "q"),
+            vec![],
+            "decisions",
+            "Option A or B?",
+            "decision",
+            &["georg"],
+        ),
+        msg_ev(
+            georg_reciprocal,
+            (r2, "georg"),
+            vec![t],
+            t,
+            "Need cost breakdown first",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &["q"]),
+        ),
+        ask_ev(
+            concurrent_ask,
+            r3,
+            vec![t],
+            "lead",
+            t,
+            Some(&["georg"]),
+            &["carol"],
+        ),
+    ];
+    let mid = assert_all_orders_converge(&events);
+    let thread = mid.thread(t).unwrap();
+    assert!(thread.awaiting.explicit["q"].contains_key(&georg_reciprocal));
+    assert!(thread.awaiting.auto["q"].contains_key(&georg_reciprocal));
+    assert_eq!(
+        mid.actionable_for(t, "q").answer_kind,
+        Some(AwaitAnswerKind::Both)
+    );
+    assert_eq!(mid.pending_for("carol").len(), 1);
+    assert!(mid.pending_for("georg").is_empty());
+
+    events.push(msg_ev(
+        q_answer,
+        (r1, "q"),
+        vec![georg_reciprocal, concurrent_ask],
+        t,
+        "Cost is $5",
+        None,
+        ans_delta(AwaitAnswerKind::Both, &[]),
+    ));
+    let final_proj = assert_all_orders_converge(&events);
+    assert!(final_proj.pending_for("q").is_empty());
+    assert_eq!(
+        final_proj.actionable_for(t, "georg").answer_kind,
+        Some(AwaitAnswerKind::Auto)
+    );
+    assert_eq!(final_proj.pending_for("carol").len(), 1);
+}
+
+#[test]
+fn concurrent_answers_and_resolve_converge_across_all_orders() {
+    let (r1, r2, r3) = (rep("11111111"), rep("22222222"), rep("33333333"));
+    let (t, ans1, ans2, res) = (
+        ev_id(3_000, 1),
+        ev_id(3_100, 2),
+        ev_id(3_200, 3),
+        ev_id(3_300, 4),
+    );
+    let proj = assert_all_orders_converge(&[
+        open_ev(
+            t,
+            (r1, "q"),
+            vec![],
+            "general",
+            "ping",
+            "question",
+            &["georg"],
+        ),
+        msg_ev(
+            ans1,
+            (r2, "georg"),
+            vec![t],
+            t,
+            "ans1",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ),
+        msg_ev(
+            ans2,
+            (r3, "georg"),
+            vec![t],
+            t,
+            "ans2",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ),
+        status_ev(res, (r1, "q"), vec![t], t, ThreadStatus::Resolved, None),
+    ]);
+    assert!(proj.thread(t).unwrap().awaiting.explicit.is_empty());
+    assert_eq!(proj.thread(t).unwrap().awaiting.auto["q"].len(), 2);
+}
+
+#[test]
+fn retracting_earlier_answer_preserves_q_return_via_later_answer_and_supports_undo() {
+    let r = rep("aaaaaaaa");
+    let (t, x, r_ask, y, retract_x, undo_x) = (
+        ev_id(4_000, 1),
+        ev_id(4_100, 2),
+        ev_id(4_200, 3),
+        ev_id(4_300, 4),
+        ev_id(4_400, 5),
+        ev_id(4_500, 6),
+    );
+    let mut events = vec![
+        open_ev(
+            t,
+            (r, "q"),
+            vec![],
+            "general",
+            "Q asks",
+            "question",
+            &["georg"],
+        ),
+        msg_ev(
+            x,
+            (r, "georg"),
+            vec![t],
+            t,
+            "X answers Q",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ),
+        ask_ev(r_ask, r, vec![x], "r", t, None, &["georg"]),
+        msg_ev(
+            y,
+            (r, "georg"),
+            vec![r_ask],
+            t,
+            "Y answers R",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ),
+    ];
+    let before = assert_all_orders_converge(&events);
+    assert!(before.thread(t).unwrap().awaiting.auto["q"].contains_key(&x));
+    assert!(before.thread(t).unwrap().awaiting.auto["r"].contains_key(&y));
+
+    events.push(retract_ev(
+        retract_x,
+        (r, "georg"),
+        vec![y],
+        x,
+        RetractState::Retracted,
+        Some("wrong answer"),
+    ));
+    let after_ret = assert_all_orders_converge(&events);
+    assert!(after_ret.thread(t).unwrap().awaiting.explicit.is_empty());
+    assert!(after_ret.thread(t).unwrap().awaiting.auto["q"].contains_key(&y));
+    assert!(after_ret.thread(t).unwrap().awaiting.auto["r"].contains_key(&y));
+
+    events.push(retract_ev(
+        undo_x,
+        (r, "georg"),
+        vec![retract_x],
+        x,
+        RetractState::Active,
+        None,
+    ));
+    let after_undo = assert_all_orders_converge(&events);
+    assert!(after_undo.thread(t).unwrap().awaiting.auto["q"].contains_key(&x));
+    assert!(!after_undo.thread(t).unwrap().awaiting.auto["q"].contains_key(&y));
+    assert!(after_undo.thread(t).unwrap().awaiting.auto["r"].contains_key(&y));
+}
+
+#[test]
+fn await_replace_survives_retraction_of_prior_answer_and_root_retract_undo_restores_thread() {
+    let r = rep("aaaaaaaa");
+    let (rt, rx, rrep, rret) = (
+        ev_id(5_000, 1),
+        ev_id(5_100, 2),
+        ev_id(5_200, 3),
+        ev_id(5_300, 4),
+    );
+    let rep_proj = assert_all_orders_converge(&[
+        open_ev(
+            rt,
+            (r, "q"),
+            vec![],
+            "general",
+            "review",
+            "approval",
+            &["anna", "georg"],
+        ),
+        msg_ev(
+            rx,
+            (r, "anna"),
+            vec![rt],
+            rt,
+            "ok",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ),
+        ask_ev(rrep, r, vec![rx], "q", rt, Some(&[]), &["carol"]),
+        retract_ev(
+            rret,
+            (r, "anna"),
+            vec![rrep],
+            rx,
+            RetractState::Retracted,
+            None,
+        ),
+    ]);
+    assert!(rep_proj.pending_for("anna").is_empty());
+    assert!(rep_proj.pending_for("georg").is_empty());
+    assert!(rep_proj.pending_for("q").is_empty());
+    assert_eq!(rep_proj.pending_for("carol").len(), 1);
+
+    let (root_ret, root_undo) = (ev_id(5_400, 5), ev_id(5_500, 6));
+    let mut seg = open_ev(
+        rt,
+        (r, "q"),
+        vec![],
+        "secret",
+        "root",
+        "blocker",
+        &["georg"],
+    )
+    .encoded();
+    seg.extend(
+        retract_ev(
+            root_ret,
+            (r, "q"),
+            vec![rt],
+            rt,
+            RetractState::Retracted,
+            None,
+        )
+        .encoded(),
+    );
+    let mut j = BoardJournal::new();
+    j.add_segment(&seg, r, "seg");
+    let hidden = j.replay();
+    assert!(hidden.root_retracted(rt));
+    assert!(hidden.pending_for("georg").is_empty());
+    assert!(!hidden.visible_channels().contains("secret"));
+    assert!(hidden.known_channels().contains("secret"));
+
+    let undo_line = retract_ev(
+        root_undo,
+        (r, "q"),
+        vec![root_ret],
+        rt,
+        RetractState::Active,
+        None,
+    )
+    .encoded();
+    j.add_segment(&undo_line, r, "seg2");
+    let restored = j.replay();
+    assert!(!restored.root_retracted(rt));
+    assert_eq!(restored.pending_for("georg").len(), 1);
+    assert!(restored.visible_channels().contains("secret"));
+}
+
+#[test]
+fn requested_handle_limit_counts_distinct_additions_and_allows_larger_replacements() {
+    let mut handles: Vec<_> = (0..BOARD_MAX_REQUESTED_HANDLES)
+        .map(|n| format!("user{n:02}"))
+        .collect();
+    let mut requests = handles.clone();
+    requests.reverse();
+    requests.push(handles[0].clone());
+    assert_eq!(validate_requested_handles(&requests).unwrap(), handles);
+    handles.push("extra".to_owned());
+    assert!(matches!(
+        validate_requested_handles(&handles),
+        Err(EncodeError::TooManyHandles { count: 33, max: 32 })
+    ));
+    handles.push("all".to_owned());
+    assert_eq!(
+        validate_requested_handles(&handles),
+        Err(EncodeError::InvalidHandle("all".to_owned()))
+    );
+    handles.pop();
+    let names: Vec<_> = handles.iter().map(String::as_str).collect();
+    let root = ev_id(100, 1);
+    let replacement = ask_ev(
+        ev_id(101, 2),
+        rep("11111111"),
+        vec![root],
+        "alice",
+        root,
+        Some(&names),
+        &[],
+    );
+    assert!(encode_board_event(&replacement).is_ok());
+}

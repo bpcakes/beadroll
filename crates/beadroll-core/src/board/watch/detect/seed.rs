@@ -1,0 +1,317 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::board::{
+    AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardProjection, BoardThread, HeadRef,
+    ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage, classify_standalone_await_tag,
+    is_unseen_event, maximal_ids, recompute_awaiting,
+};
+use crate::id::EventId;
+use crate::state::IdMap;
+
+use super::super::cursor_codec::{
+    AwaitStateSnapshot, BoardKey, BoardWatchState, WaitFilter, WatchedThreadState,
+};
+use super::thread_matches_filter;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootVisibility {
+    Visible,
+    Retracted,
+}
+
+pub struct SeedBoardInput<'a> {
+    pub key: BoardKey,
+    pub projection: &'a BoardProjection,
+    pub caller: &'a BoardCaller,
+    pub current_project: Option<&'a str>,
+    pub now_ms: u64,
+}
+
+pub enum WatchBaseline<'a> {
+    Inbox(BoardCursor),
+    Current(&'a WaitFilter),
+    After {
+        thread_uid: EventId,
+        anchor_uid: EventId,
+        projection: &'a BoardProjection,
+    },
+}
+
+fn compute_await_frontier(projection: &BoardProjection, thread: &BoardThread) -> Vec<EventId> {
+    let ancestry = projection.ancestry();
+    let retract_ids = thread.message_order.iter().flat_map(|&msg_uid| {
+        projection
+            .message(msg_uid)
+            .into_iter()
+            .flat_map(|msg| msg.retract_heads.iter().map(|(&id, _)| id))
+    });
+    let ids = thread
+        .await_ops
+        .iter()
+        .map(|op| op.event_id)
+        .chain(retract_ids);
+    maximal_ids(ancestry, ids)
+}
+
+fn snapshot_awaiting_from(
+    awaiting: &ThreadAwaiting,
+    caller: &BoardCaller,
+    root: RootVisibility,
+    await_frontier: Vec<EventId>,
+) -> AwaitStateSnapshot {
+    if root == RootVisibility::Retracted {
+        return AwaitStateSnapshot {
+            await_frontier,
+            ..AwaitStateSnapshot::default()
+        };
+    }
+    let actionable_handles = awaiting.actionable_handles();
+    let summary = awaiting.actionable_for(caller.handle());
+    let mut caller_tag_ids: Vec<EventId> = summary.tags.iter().map(|t| t.event_id).collect();
+    caller_tag_ids.sort_unstable();
+    caller_tag_ids.dedup();
+    let caller_requesters: Vec<String> = summary
+        .tags
+        .iter()
+        .map(|t| t.by.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    AwaitStateSnapshot {
+        actionable_handles,
+        caller_actionable: summary.is_actionable(),
+        caller_handoffs: summary.answer_kind,
+        caller_tag_ids,
+        caller_requesters,
+        await_frontier,
+    }
+}
+
+pub(super) fn snapshot_awaiting(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    caller: &BoardCaller,
+) -> AwaitStateSnapshot {
+    let frontier = compute_await_frontier(projection, thread);
+    let root = if projection.root_retracted(thread.uid) {
+        RootVisibility::Retracted
+    } else {
+        RootVisibility::Visible
+    };
+    snapshot_awaiting_from(&thread.awaiting, caller, root, frontier)
+}
+
+pub(super) fn id_map_keys<V>(map: &IdMap<V>) -> Vec<EventId> {
+    map.iter().map(|(&id, _)| id).collect()
+}
+
+pub(super) fn snapshot_thread_state(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    caller: &BoardCaller,
+) -> WatchedThreadState {
+    let mut known_active_messages = BTreeSet::new();
+    let mut retracted_messages = BTreeSet::new();
+    let mut message_retract_frontiers = BTreeMap::new();
+    for &msg_uid in &thread.message_order {
+        if let Some(msg) = projection.message(msg_uid) {
+            if !msg.retract_heads.is_empty() {
+                message_retract_frontiers.insert(msg_uid, id_map_keys(&msg.retract_heads));
+            }
+            if msg.is_retracted() {
+                retracted_messages.insert(msg_uid);
+            } else {
+                known_active_messages.insert(msg_uid);
+            }
+        }
+    }
+    WatchedThreadState {
+        status: thread.status(),
+        status_winner_id: thread.status_winner().map(|(id, _)| id),
+        status_frontier: id_map_keys(&thread.status_heads),
+        kind: thread.kind().to_owned(),
+        kind_winner_id: thread.kind_winner().map(|(id, _)| id),
+        kind_frontier: id_map_keys(&thread.kind_heads),
+        root_retracted: projection.root_retracted(thread.uid),
+        known_active_messages,
+        retracted_messages,
+        message_retract_frontiers,
+        delivered_escalate_ops: BTreeMap::new(),
+        awaiting: snapshot_awaiting(projection, thread, caller),
+    }
+}
+
+pub fn seed_board_watch_state(
+    input: SeedBoardInput<'_>,
+    baseline: WatchBaseline<'_>,
+) -> BoardWatchState {
+    let ancestry = input.projection.ancestry();
+    let mut watched_threads = BTreeMap::new();
+    let cursor = match baseline {
+        WatchBaseline::After {
+            thread_uid,
+            anchor_uid,
+            projection,
+        } => {
+            let mut cursor = BoardCursor::empty(input.caller, input.now_ms);
+            if let Some(head) = HeadRef::from_ancestry(ancestry, anchor_uid) {
+                cursor.threads.insert(
+                    thread_uid,
+                    ThreadCursor {
+                        heads: vec![head],
+                        ..ThreadCursor::default()
+                    },
+                );
+            }
+            if let Some(thread) = projection.thread(thread_uid) {
+                watched_threads.insert(
+                    thread_uid,
+                    snapshot_thread_state(projection, thread, input.caller),
+                );
+            }
+            cursor
+        }
+        WatchBaseline::Inbox(cursor) => {
+            let coverage = ValidatedCoverage::validate_with_projection(&cursor, input.projection);
+            for (&thread_uid, thread) in input.projection.threads() {
+                let state = seed_inbox_thread_state(
+                    input.projection,
+                    thread,
+                    input.caller,
+                    input.current_project,
+                    &cursor,
+                    &coverage,
+                );
+                watched_threads.insert(thread_uid, state);
+            }
+            cursor
+        }
+        WatchBaseline::Current(filter) => {
+            let mut cursor = BoardCursor::empty(input.caller, input.now_ms);
+            for (&thread_uid, thread) in input.projection.threads() {
+                if !thread_matches_filter(filter, &input.key, thread) {
+                    continue;
+                }
+                let thread_cursor = ThreadCursor::at_frontier(ancestry, thread);
+                if !thread_cursor.is_empty() {
+                    cursor.threads.insert(thread_uid, thread_cursor);
+                }
+                watched_threads.insert(
+                    thread_uid,
+                    snapshot_thread_state(input.projection, thread, input.caller),
+                );
+            }
+            cursor
+        }
+    };
+    BoardWatchState {
+        key: input.key,
+        caller_key: input.caller.key().to_owned(),
+        cursor,
+        watched_threads,
+    }
+}
+
+impl WatchedThreadState {
+    pub(super) fn retain_visible_messages(
+        &mut self,
+        projection: &BoardProjection,
+        thread_uid: EventId,
+        cursor: &BoardCursor,
+        coverage: &ValidatedCoverage<'_>,
+        inbox_caller: Option<&BoardCaller>,
+    ) {
+        self.known_active_messages.retain(|&id| {
+            projection.message(id).is_some_and(|msg| {
+                inbox_caller.is_some_and(|caller| caller.owns(&msg.actor))
+                    || !is_unseen_event(cursor, coverage, thread_uid, id)
+            })
+        });
+        self.message_retract_frontiers.retain(|id, _| {
+            self.known_active_messages.contains(id) || self.retracted_messages.contains(id)
+        });
+    }
+}
+
+// Current heads omit superseded kinds. The caller also knows their own changes,
+// which never produce a standalone escalation in their inbox.
+pub(super) fn seen_kind_frontier(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    caller: &BoardCaller,
+    observed: impl Fn(EventId) -> bool,
+) -> Vec<EventId> {
+    let seen = thread.await_ops.iter().filter(|op| {
+        matches!(op.kind, AwaitOpKind::ThreadAwait { kind: Some(_), .. })
+            && (caller.owns(&op.actor) || observed(op.event_id))
+    });
+    maximal_ids(
+        projection.ancestry(),
+        std::iter::once(thread.uid).chain(seen.map(|op| op.event_id)),
+    )
+}
+
+fn seed_inbox_thread_state(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    caller: &BoardCaller,
+    current_project: Option<&str>,
+    cursor: &BoardCursor,
+    coverage: &ValidatedCoverage<'_>,
+) -> WatchedThreadState {
+    let ancestry = projection.ancestry();
+    let mut state = snapshot_thread_state(projection, thread, caller);
+    state.retain_visible_messages(projection, thread.uid, cursor, coverage, Some(caller));
+
+    if state.root_retracted {
+        return state;
+    }
+
+    let ctx = ThreadContext::for_thread(projection, thread, caller, current_project);
+    let mut has_unseen_escalate = false;
+    let mut has_unseen_await = false;
+    for op in &thread.await_ops {
+        if !is_unseen_event(cursor, coverage, thread.uid, op.event_id) {
+            continue;
+        }
+        if let Some((tag, _)) = classify_standalone_await_tag(thread, op, caller, ctx) {
+            match tag {
+                AwaitKindTag::Escalated => has_unseen_escalate = true,
+                AwaitKindTag::AwaitAdded => has_unseen_await = true,
+                AwaitKindTag::AwaitAndEscalate => {
+                    has_unseen_escalate = true;
+                    has_unseen_await = true;
+                }
+            }
+        }
+    }
+
+    if has_unseen_escalate {
+        state.kind_frontier = seen_kind_frontier(projection, thread, caller, |id| {
+            !is_unseen_event(cursor, coverage, thread.uid, id)
+        });
+        state.kind_winner_id = state.kind_frontier.last().copied();
+        if let Some(kind) = state.kind_winner_id.and_then(|id| thread.kind_change(id)) {
+            state.kind = kind.to_owned();
+        }
+    }
+
+    if has_unseen_await {
+        let seen_ops: Vec<_> = thread
+            .await_ops
+            .iter()
+            .filter(|op| !is_unseen_event(cursor, coverage, thread.uid, op.event_id))
+            .cloned()
+            .collect();
+        let seen_awaiting = recompute_awaiting(&seen_ops, &state.retracted_messages, ancestry);
+        let seen_frontier = maximal_ids(ancestry, seen_ops.iter().map(|op| op.event_id));
+        state.awaiting = snapshot_awaiting_from(
+            &seen_awaiting,
+            caller,
+            RootVisibility::Visible,
+            seen_frontier,
+        );
+    }
+
+    state
+}

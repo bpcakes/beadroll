@@ -6,6 +6,7 @@ use crate::objects::ReadError;
 
 pub(super) struct EntrySpan {
     mode: u32,
+    zero_padded: bool,
     name_start: usize,
     name_end: usize,
     oid_start: usize,
@@ -20,13 +21,17 @@ pub(super) struct ParsedTree {
 }
 
 impl ParsedTree {
-    pub(super) fn entry(&self, index: usize, format: ObjectFormat) -> Option<(u32, &[u8], &[u8])> {
+    pub(super) fn entry(
+        &self,
+        index: usize,
+        format: ObjectFormat,
+    ) -> Option<(u32, bool, &[u8], &[u8])> {
         let span = self.entries.get(index)?;
         let name = self.raw.get(span.name_start..span.name_end)?;
         let oid = self
             .raw
             .get(span.oid_start..span.oid_start + format.raw_len())?;
-        Some((span.mode, name, oid))
+        Some((span.mode, span.zero_padded, name, oid))
     }
 
     pub(super) fn path_bytes_at(&self, prefix_len: usize) -> Option<usize> {
@@ -96,6 +101,7 @@ fn next_entry<'a>(
         },
         EntrySpan {
             mode,
+            zero_padded,
             name_start,
             name_end,
             oid_start,

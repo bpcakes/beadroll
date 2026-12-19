@@ -1,3 +1,4 @@
+use beadroll_core::board::{BoardDiagnostic, BoardProjection};
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Format, Object, Value};
@@ -109,4 +110,47 @@ pub fn first_difference(a: &[(String, String)], b: &[(String, String)]) -> Optio
         None if a.len() != b.len() => Some(format!("{} answers, then {}", a.len(), b.len())),
         None => None,
     }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DiagnosticKey {
+    kind: u8,
+    event: Option<EventId>,
+    target: Option<EventId>,
+    origin: Option<String>,
+    problem: String,
+}
+
+pub fn sorted_board_diagnostics(diagnostics: &[BoardDiagnostic]) -> Vec<DiagnosticKey> {
+    let mut rows: Vec<_> = diagnostics
+        .iter()
+        .map(|diag| {
+            let kind = match diag.kind {
+                beadroll_core::board::TroubleKind::Invalid => 0,
+                beadroll_core::board::TroubleKind::Quarantined => 1,
+                beadroll_core::board::TroubleKind::Flaw => 2,
+            };
+            DiagnosticKey {
+                kind,
+                event: diag.event,
+                target: diag.target,
+                origin: diag.origin.clone(),
+                problem: diag.problem.clone(),
+            }
+        })
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+pub fn assert_board_semantic_equal(left: &BoardProjection, right: &BoardProjection, label: &str) {
+    assert_eq!(left.ancestry(), right.ancestry(), "{label}: ancestry");
+    assert_eq!(
+        left.history_digest(),
+        right.history_digest(),
+        "{label}: history_digest"
+    );
+    assert_eq!(left.pending(), right.pending(), "{label}: pending");
+    assert_eq!(left.threads(), right.threads(), "{label}: threads");
+    assert_eq!(left.messages(), right.messages(), "{label}: messages");
 }

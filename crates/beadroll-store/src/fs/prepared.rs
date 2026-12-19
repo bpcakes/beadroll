@@ -1,23 +1,21 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::os::fd::BorrowedFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
 
 use super::directory::{made_dirs, parent_of};
-use super::{
-    Durability, FileMode, Naming, Unflushed, flush_atomic, flush_parent, private_dirs,
-    rename_atomic, temporary,
-};
+use super::temp::{TempFile, path_for, write_parts};
+use super::{Durability, FileMode, Naming, Unflushed, flush_parent, private_dirs};
 use crate::Error;
 use crate::failpoint::Failpoints;
 
 #[must_use = "install the prepared file, or drop it to discard it"]
 pub struct PreparedAtomic {
     target: PathBuf,
-    temporary: PathBuf,
-    file: Option<File>,
+    file: File,
+    temporary: TempFile<BorrowedFd<'static>>,
     durability: Durability,
 }
 
@@ -47,7 +45,7 @@ pub(super) fn parts(
         FileMode::Private => private_dirs(parent, failpoints)?,
         FileMode::Checkout => made_dirs(parent, 0o777, failpoints)?,
     }
-    let temporary = temporary(path);
+    let temporary = path_for(path, None);
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -57,20 +55,11 @@ pub(super) fn parts(
         .map_err(|e| IoError::at(&e, &temporary))?;
     let prepared = PreparedAtomic {
         target: path.to_owned(),
-        temporary,
-        file: Some(file),
+        file,
+        temporary: TempFile::track(rustix::fs::CWD, temporary),
         durability,
     };
-    let mut file = prepared
-        .file
-        .as_ref()
-        .ok_or_else(|| Error::io_message("missing prepared file"))?;
-    for part in parts {
-        file.write_all(part).map_err(|e| IoError::at(&e, path))?;
-    }
-    if matches!(durability, Durability::Whole | Durability::Durable) {
-        flush_atomic(file, path, failpoints)?;
-    }
+    write_parts(&prepared.file, path, parts, durability, failpoints)?;
     Ok(prepared)
 }
 
@@ -94,27 +83,15 @@ impl PreparedAtomic {
         naming: Naming<'_>,
         failpoints: &Failpoints,
     ) -> Result<File, Error> {
-        rename_atomic(&self.target, failpoints, || {
-            std::fs::rename(&self.temporary, &self.target)
-        })?;
-        let file = self
-            .file
-            .take()
-            .ok_or_else(|| Error::io_message("missing prepared file"))?;
+        self.temporary
+            .install(&self.target, &self.target, failpoints)?;
         if self.durability == Durability::Durable {
             match naming {
                 Naming::Now => flush_parent(&self.target, failpoints)?,
                 Naming::Batch(unflushed) => unflushed.note(&self.target),
             }
         }
-        Ok(file)
-    }
-}
-
-impl Drop for PreparedAtomic {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        let _ = std::fs::remove_file(&self.temporary);
+        Ok(self.file)
     }
 }
 
@@ -137,8 +114,8 @@ mod tests {
         let (_dir, target) = existing_file();
         let prepared = prepare_atomic(&target, b"new", &Failpoints::none()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
-        assert_eq!(std::fs::read(&prepared.temporary).unwrap(), b"new");
-        let temporary = prepared.temporary.clone();
+        assert_eq!(std::fs::read(&prepared.temporary.path).unwrap(), b"new");
+        let temporary = prepared.temporary.path.clone();
         drop(prepared);
         assert!(!temporary.exists());
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
@@ -157,7 +134,7 @@ mod tests {
     fn failed_installation_preserves_the_target_and_removes_the_temporary_file() {
         let (_dir, target) = existing_file();
         let prepared = prepare_atomic(&target, b"new", &Failpoints::none()).unwrap();
-        let temporary = prepared.temporary.clone();
+        let temporary = prepared.temporary.path.clone();
         let faults = failpoints("atomic-write:file=errno(ENOSPC)");
         assert!(prepared.install(&faults).is_err());
         assert_eq!(faults.hits("atomic-write:file"), 1);
@@ -201,6 +178,6 @@ mod tests {
         assert_eq!(faults.hits("atomic-flush:file"), 1);
         assert_eq!(faults.hits("atomic-flushed:file"), 0);
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
-        assert!(!temporary(&target).exists());
+        assert!(!path_for(&target, None).exists());
     }
 }

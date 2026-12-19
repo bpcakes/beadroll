@@ -1,6 +1,6 @@
 use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{Int, Object, Value};
 
@@ -19,23 +19,52 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, ParseError> {
     deserialize(bytes).map(|value| Parsed { value })
 }
 
+pub fn parse_strict(bytes: &[u8]) -> Result<Parsed, ParseError> {
+    deserialize::<StrictValue>(bytes).map(|StrictValue(value)| Parsed { value })
+}
+
 pub(crate) fn deserialize<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, ParseError> {
     serde_json::from_slice(bytes).map_err(|error| ParseError(error.to_string()))
 }
 
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
-        deserializer.deserialize_any(ValueVisitor)
+        deserializer.deserialize_any(ValueVisitor::KeepLast)
     }
 }
 
-struct ValueVisitor;
+struct StrictValue(Value);
+
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<StrictValue, D::Error> {
+        deserializer
+            .deserialize_any(ValueVisitor::RejectDuplicates)
+            .map(StrictValue)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ValueVisitor {
+    KeepLast,
+    RejectDuplicates,
+}
+
+impl<'de> DeserializeSeed<'de> for ValueVisitor {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
 
 impl<'de> Visitor<'de> for ValueVisitor {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON value")
+        formatter.write_str(match self {
+            Self::KeepLast => "a JSON value",
+            Self::RejectDuplicates => "a JSON value without duplicate object keys",
+        })
     }
 
     fn visit_bool<E>(self, flag: bool) -> Result<Value, E> {
@@ -72,7 +101,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
         let mut out = Vec::with_capacity(items.size_hint().unwrap_or(0));
-        while let Some(item) = items.next_element()? {
+        while let Some(item) = items.next_element_seed(self)? {
             out.push(item);
         }
         Ok(Value::Array(out))
@@ -80,7 +109,11 @@ impl<'de> Visitor<'de> for ValueVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Value, A::Error> {
         let mut out = Object::with_capacity(members.size_hint().unwrap_or(0));
-        while let Some((key, value)) = members.next_entry::<String, Value>()? {
+        while let Some(key) = members.next_key::<String>()? {
+            let value = members.next_value_seed(self)?;
+            if matches!(self, Self::RejectDuplicates) && out.contains_key(&key) {
+                return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
+            }
             out.insert(key, value);
         }
         Ok(Value::Object(Box::new(out)))
@@ -193,5 +226,23 @@ mod tests {
         assert_eq!(message(b""), "EOF while parsing a value at line 1 column 0");
         assert_eq!(message(b"[1,]"), "trailing comma at line 1 column 4");
         assert_eq!(message(b"\n\n  ]"), "expected value at line 3 column 3");
+    }
+
+    #[test]
+    fn parse_strict_rejects_duplicate_keys_at_any_depth() {
+        let nested = br#"[{"a":1,"b":2,"\u0061":3}]"#;
+        assert_eq!(compact(nested), r#"[{"a":3,"b":2}]"#);
+        assert!(
+            parse_strict(nested)
+                .unwrap_err()
+                .to_string()
+                .starts_with("duplicate key `a`")
+        );
+        let scalars = br#"[{"values":[-1,2,1.25,false,null,"ok"]}]"#;
+        assert_eq!(parse_strict(scalars), parse(scalars));
+        assert!(parse_strict(b"{\"a\":1,\"b\":[{\"c\":2}]}").is_ok());
+        assert!(parse_strict(b"{\"a\":1,\"a\":2}").is_err());
+        assert!(parse_strict(b"{\"a\":{\"x\":1,\"x\":2}}").is_err());
+        assert!(parse_strict(b"[{\"k\":1,\"k\":2}]").is_err());
     }
 }

@@ -1,0 +1,258 @@
+mod fault_sweep;
+mod rekey_foreign_fork;
+mod rekey_recovery;
+
+use std::path::{Path, PathBuf};
+
+use beadroll_git::ObjectFormat;
+use beadroll_test_support::{Json, Machine, git, json_find, path_text};
+
+use super::board_fixture::{make_bare_remote_with_format as make_bare_remote, remote_ref_oid};
+
+pub(super) fn make_checkout(root: &Path, name: &str, format: ObjectFormat) -> PathBuf {
+    let checkout = root.join(name);
+    std::fs::create_dir_all(&checkout).unwrap();
+    match format {
+        ObjectFormat::Sha256 => {
+            git(["init", "-q", "--object-format=sha256"], Some(&checkout));
+        }
+        ObjectFormat::Sha1 => {
+            git(["init", "-q"], Some(&checkout));
+        }
+    }
+    checkout
+}
+
+pub(super) fn read_all_threads_canonical(machine: &Machine, cwd: &Path) -> Vec<(String, Json)> {
+    let list = machine
+        .cmd(["board", "read", "--all", "--local", "--limit", "0"])
+        .cwd(cwd)
+        .expect_json();
+    assert_eq!(
+        list["has_more"],
+        Json::Bool(false),
+        "expected full thread listing with --limit 0: {list:?}"
+    );
+    let mut rows = Vec::new();
+    for thread in list["threads"].as_array().unwrap() {
+        let uid = thread["uid"].as_str().unwrap().to_owned();
+        let detail = machine
+            .cmd(["board", "read", uid.as_str(), "--local"])
+            .cwd(cwd)
+            .expect_json();
+        rows.push((uid, detail["thread"].clone()));
+    }
+    assert_eq!(
+        rows.len() as i64,
+        list["total"].as_i64().unwrap(),
+        "thread count mismatch in {list:?}"
+    );
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+fn init_board_on(
+    machine: &Machine,
+    cwd: &Path,
+    remote: &Path,
+    alias: &str,
+    format: ObjectFormat,
+) -> Json {
+    let remote_str = path_text(remote);
+    let mut args = vec![
+        "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", "brd", "--handle",
+        "alice",
+    ];
+    if format == ObjectFormat::Sha256 {
+        args.extend(["--object-format", "sha256"]);
+    }
+    machine.cmd(args).cwd(cwd).expect_json()
+}
+
+fn run_multi_machine_vertical_slice(remote_format: ObjectFormat, checkout_format: ObjectFormat) {
+    let sandbox = crate::sandbox();
+    let root = sandbox
+        .root()
+        .join(format!("slice-{remote_format}-{checkout_format}"));
+    let remote = make_bare_remote(&root, "board-origin.git", remote_format);
+    let remote_str = path_text(&remote);
+    let cwd_a = make_checkout(&root, "checkout-a", checkout_format);
+    let cwd_b = make_checkout(&root, "checkout-b", checkout_format);
+    let a = Machine::new(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+
+    let expected_fmt = remote_format.as_str();
+    let init = init_board_on(&a, &cwd_a, &remote, "team", remote_format);
+    assert_eq!(init["object_format"].as_str(), Some(expected_fmt));
+
+    let joined = b
+        .cmd([
+            "board", "join", remote_str, "--alias", "team", "--handle", "bob",
+        ])
+        .cwd(&cwd_b)
+        .expect_json();
+    assert_eq!(joined["object_format"].as_str(), Some(expected_fmt));
+    assert_ne!(init["replica"], joined["replica"]);
+
+    // 1. Machine A posts an approval awaiting bob and carol.
+    let opened = a
+        .cmd([
+            "board",
+            "post",
+            "alpha/decisions",
+            "Ship release? @bob @carol",
+            "--kind",
+            "approval",
+            "--ask",
+            "bob",
+            "--ask",
+            "carol",
+            "--as",
+            "orch-alpha",
+        ])
+        .cwd(&cwd_a)
+        .expect_json();
+    assert_eq!(opened["publication"].as_str(), Some("confirmed"));
+    let tid = opened["id"].as_str().unwrap().to_owned();
+
+    // 2. Machine B sees it in pending & inbox, then replies as bob.
+    let pending_bob = b
+        .cmd(["board", "pending", "--as", "bob"])
+        .cwd(&cwd_b)
+        .expect_json();
+    assert_eq!(pending_bob["count"].as_i64(), Some(1));
+    let inbox_bob = b
+        .cmd(["board", "inbox", "--as", "bob"])
+        .cwd(&cwd_b)
+        .expect_json();
+    assert_eq!(inbox_bob["delivered"].as_i64(), Some(1));
+    assert_eq!(
+        inbox_bob["items"][0]["priority"].as_str(),
+        Some("awaiting_you")
+    );
+    let bob_reply = b
+        .cmd([
+            "board",
+            "reply",
+            tid.as_str(),
+            "Approved by Bob",
+            "--as",
+            "bob",
+        ])
+        .cwd(&cwd_b)
+        .expect_json();
+    assert_eq!(bob_reply["publication"].as_str(), Some("confirmed"));
+
+    // 3. Machine A replies as carol -> triggers auto-return to orch-alpha on Machine B!
+    let carol_reply = a
+        .cmd([
+            "board",
+            "reply",
+            tid.as_str(),
+            "Approved by Carol",
+            "--as",
+            "carol",
+        ])
+        .cwd(&cwd_a)
+        .expect_json();
+    let carol_mid = carol_reply["id"].as_str().unwrap().to_owned();
+    let pending_orch = b
+        .cmd(["board", "pending", "--as", "orch-alpha"])
+        .cwd(&cwd_b)
+        .expect_json();
+    assert_eq!(pending_orch["count"].as_i64(), Some(1), "{pending_orch:?}");
+
+    // 4. Ask, escalate, retract/undo, concurrent offline writes, resolve, and sync converge.
+    verify_vertical_slice_mutations_and_convergence(&a, &cwd_a, &b, &cwd_b, &tid, &carol_mid);
+}
+
+fn verify_vertical_slice_mutations_and_convergence(
+    a: &Machine,
+    cwd_a: &Path,
+    b: &Machine,
+    cwd_b: &Path,
+    tid: &str,
+    carol_mid: &str,
+) {
+    a.cmd(["board", "ask", tid, "dave", "--as", "alice"])
+        .cwd(cwd_a)
+        .expect_json();
+    a.cmd(["board", "escalate", tid, "--as", "alice"])
+        .cwd(cwd_a)
+        .expect_json();
+    let pending_dave = b
+        .cmd(["board", "pending", "--kind", "blocker", "--as", "dave"])
+        .cwd(cwd_b)
+        .expect_json();
+    assert_eq!(pending_dave["count"].as_i64(), Some(1));
+
+    a.cmd(["board", "retract", carol_mid, "oops", "--as", "carol"])
+        .cwd(cwd_a)
+        .expect_json();
+    let retracted_view = b.cmd(["board", "read", tid]).cwd(cwd_b).expect_json();
+    let retracted_msg = json_find(&retracted_view["thread"]["messages"], "id", carol_mid);
+    assert_eq!(retracted_msg["retracted"], Json::Bool(true));
+
+    a.cmd(["board", "retract", carol_mid, "--undo", "--as", "carol"])
+        .cwd(cwd_a)
+        .expect_json();
+    let restored_view = b.cmd(["board", "read", tid]).cwd(cwd_b).expect_json();
+    let restored_msg = json_find(&restored_view["thread"]["messages"], "id", carol_mid);
+    assert_eq!(restored_msg["retracted"], Json::Bool(false));
+
+    // Concurrent offline writes on both machines followed by convergence syncs.
+    let off_a = a
+        .cmd([
+            "board",
+            "post",
+            "ops/status",
+            "Offline thread from A",
+            "--offline",
+            "--as",
+            "alice",
+        ])
+        .cwd(cwd_a)
+        .expect_json();
+    assert_eq!(off_a["publication"].as_str(), Some("unconfirmed"));
+    let off_b = b
+        .cmd([
+            "board",
+            "reply",
+            tid,
+            "Offline reply from B",
+            "--offline",
+            "--as",
+            "bob",
+        ])
+        .cwd(cwd_b)
+        .expect_json();
+    assert_eq!(off_b["publication"].as_str(), Some("unconfirmed"));
+
+    for (machine, cwd) in [(a, cwd_a), (b, cwd_b), (a, cwd_a)] {
+        let synced = machine.cmd(["board", "sync"]).cwd(cwd).expect_json();
+        assert_eq!(synced["publication"].as_str(), Some("confirmed"));
+    }
+
+    let resolved = b
+        .cmd(["board", "resolve", tid, "shipped", "--as", "bob"])
+        .cwd(cwd_b)
+        .expect_json();
+    assert_eq!(resolved["status"].as_str(), Some("resolved"));
+    let final_sync = a.cmd(["board", "sync"]).cwd(cwd_a).expect_json();
+    assert_eq!(final_sync["publication"].as_str(), Some("confirmed"));
+
+    let state_a = read_all_threads_canonical(a, cwd_a);
+    let state_b = read_all_threads_canonical(b, cwd_b);
+    assert_eq!(state_a.len(), 2);
+    assert_eq!(state_a, state_b, "both machines must converge identically");
+}
+
+#[test]
+fn multi_machine_board_vertical_slice_converges_on_sha1_remote_from_sha256_checkouts() {
+    run_multi_machine_vertical_slice(ObjectFormat::Sha1, ObjectFormat::Sha256);
+}
+
+#[test]
+fn multi_machine_board_vertical_slice_converges_on_sha256_remote_from_sha1_checkouts() {
+    run_multi_machine_vertical_slice(ObjectFormat::Sha256, ObjectFormat::Sha1);
+}

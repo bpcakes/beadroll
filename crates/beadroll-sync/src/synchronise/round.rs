@@ -29,6 +29,7 @@ pub(super) struct Published {
     pub counts: Object,
     pub state: Box<Kept<Sourced>>,
     pub confirmed: Vec<String>,
+    pub interrupted: Option<Error>,
 }
 
 enum LockOutcome {
@@ -37,6 +38,7 @@ enum LockOutcome {
         repacked: bool,
         counts: Object,
         confirmed: Vec<String>,
+        interrupted: Option<Error>,
     },
     Contended,
 }
@@ -155,6 +157,7 @@ pub(super) fn sync_round(
                     repacked: published.repacked,
                     counts: published.counts,
                     confirmed: std::mem::take(&mut merged.facts.confirmed),
+                    interrupted: published.interrupted,
                 })
             }
             Ok(None) => {
@@ -196,6 +199,7 @@ fn round_outcome(
                 repacked,
                 counts,
                 confirmed,
+                interrupted,
             }),
             Some(state),
         ) => (
@@ -205,6 +209,7 @@ fn round_outcome(
                 counts,
                 state: Box::new(state),
                 confirmed,
+                interrupted,
             })),
             None,
         ),
@@ -223,6 +228,7 @@ struct PublishedMerge {
     pushed: i64,
     repacked: bool,
     counts: Object,
+    interrupted: Option<Error>,
 }
 
 fn publish_merged(
@@ -261,12 +267,17 @@ fn publish_merged(
     match outcome {
         PushOutcome::Ok => {
             remaining.drop_files()?;
-            let repacked = link.maintain().unwrap_or(false);
+            let (repacked, interrupted) = match link.maintain() {
+                Ok(repacked) => (repacked, None),
+                Err(error) if error.interrupted() => (false, Some(error)),
+                Err(_) => (false, None),
+            };
             let counts = link.published_counts()?;
             Ok(Some(PublishedMerge {
                 pushed,
                 repacked,
                 counts,
+                interrupted,
             }))
         }
         PushOutcome::Refused => Err(refused(link)),

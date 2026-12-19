@@ -26,7 +26,11 @@ pub enum Error {
     #[error("{0}")]
     ManifestMissing(String),
     #[error("{message}")]
-    WorkspaceMismatch { message: String, found: Value },
+    WorkspaceMismatch {
+        message: String,
+        found: Value,
+        adopt_eligible: bool,
+    },
     #[error("{0}")]
     FormatUnsupported(String),
     #[error("{0}")]
@@ -47,12 +51,26 @@ pub enum Error {
     InvalidAcceptedAttempt(String),
     #[error("{} injected by the {point} failpoint", .code.as_str())]
     Injected { code: Code, point: &'static str },
+    #[error("{source} ({hint})")]
+    WithHint {
+        #[source]
+        source: Box<Error>,
+        hint: String,
+    },
 }
 
 pub(crate) const OWN_CHAIN: &str = "this machine's journal no longer forms one chain: the same machine \
                                     identity has written from two places. Give one of them a new identity.";
 
 impl Error {
+    pub(crate) fn interrupted(&self) -> bool {
+        match self {
+            Self::Store(beadroll_store::Error::Cancelled | beadroll_store::Error::Timeout) => true,
+            Self::WithHint { source, .. } => source.interrupted(),
+            _ => false,
+        }
+    }
+
     pub fn code(&self) -> Code {
         match self {
             Error::Store(error) => error.code(),
@@ -73,6 +91,7 @@ impl Error {
             Error::GitError(_) => Code::GitError,
             Error::Unresolved(_) | Error::InvalidAcceptedAttempt(_) => Code::Unresolved,
             Error::Injected { code, .. } => *code,
+            Error::WithHint { source, .. } => source.code(),
         }
     }
 
@@ -89,6 +108,7 @@ impl Error {
             Error::IoContext { source: io, .. }
             | Error::Store(beadroll_store::Error::Io(io))
             | Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Io(io))) => io,
+            Error::WithHint { source, .. } => return source.os_error(),
             _ => return None,
         };
         io.errno.map(|_| io.strerror.as_str())
@@ -103,7 +123,7 @@ impl From<beadroll_core::json::WriteError> for Error {
 
 impl From<beadroll_git::Error> for Error {
     fn from(error: beadroll_git::Error) -> Error {
-        Error::Store(beadroll_store::Error::Git(error))
+        Error::Store(error.into())
     }
 }
 

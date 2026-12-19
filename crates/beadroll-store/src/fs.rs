@@ -4,18 +4,20 @@ mod locked;
 mod names;
 mod pinned;
 mod prepared;
+pub(crate) mod temp;
 
-pub(crate) use directory::flush_up_to;
 pub use directory::{Unflushed, flush_parent};
-pub(crate) use locked::LockedFile;
+pub(crate) use directory::{flush_dir, flush_up_to};
+pub use locked::{LockCreate, LockIdentity, LockedFile, OwnerLock};
 pub(crate) use names::{
     EntryPresence, ExactEntryCache, check_exact_directory, check_exact_entry, check_exact_leaf,
     check_real_directory, is_real_directory, reject_symlink_dir,
 };
-pub(crate) use pinned::{check_dir_writable, open_private_dir_nofollow, write_attempt_in_dir};
+pub(crate) use pinned::{
+    check_dir_writable, open_or_create_subdir_at, open_private_dir_nofollow, write_attempt_in_dir,
+};
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt as _;
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
+use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
 use crate::failpoint::{Failpoints, Fired};
@@ -169,15 +172,21 @@ fn written_whole(
     prepared::parts(path, parts, private, durable, failpoints)?.install_file(naming, failpoints)
 }
 
-fn temporary(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default();
-    let mut raw = b".".to_vec();
-    raw.extend_from_slice(name.as_bytes());
-    raw.extend_from_slice(format!(".{}.tmp", std::process::id()).as_bytes());
-    path.with_file_name(OsStr::from_bytes(&raw))
+pub(crate) fn short_sha256_hex16(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex16 = String::with_capacity(16);
+    for byte in &digest[..8] {
+        hex16.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
+        hex16.push(char::from(b"0123456789abcdef"[(byte & 0x0f) as usize]));
+    }
+    hex16
 }
 
-fn flush_atomic(file: &File, path: &Path, failpoints: &Failpoints) -> Result<(), IoError> {
+pub(crate) fn flush_atomic(
+    file: &File,
+    path: &Path,
+    failpoints: &Failpoints,
+) -> Result<(), IoError> {
     if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-flush", path) {
         return Err(IoError::at(&io::Error::from_raw_os_error(errno), path));
     }
@@ -186,7 +195,7 @@ fn flush_atomic(file: &File, path: &Path, failpoints: &Failpoints) -> Result<(),
     Ok(())
 }
 
-fn rename_atomic(
+pub(crate) fn rename_atomic(
     target: &Path,
     failpoints: &Failpoints,
     rename: impl FnOnce() -> io::Result<()>,
@@ -282,6 +291,29 @@ pub(crate) fn read_ahead(path: &Path, limit: u64) -> Option<(Vec<u8>, Option<Fil
 }
 
 fn read_file(file: File, meta: std::fs::Metadata) -> io::Result<(Vec<u8>, Option<FileKey>)> {
+    let data = read_up_to(file, meta.len())?;
+    let key = FileKey::of_meta(&meta).map(|key| key.up_to(data.len() as u64));
+    Ok((data, key))
+}
+
+pub(crate) fn read_keyed_regular(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cache entry is not a regular file",
+        ));
+    }
     let data = read_up_to(file, meta.len())?;
     let key = FileKey::of_meta(&meta).map(|key| key.up_to(data.len() as u64));
     Ok((data, key))

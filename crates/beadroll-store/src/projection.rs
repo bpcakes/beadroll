@@ -2,6 +2,7 @@ mod cold;
 mod extension;
 mod file;
 mod groups;
+pub(crate) mod parts;
 mod sources;
 mod texts;
 mod writeback;
@@ -67,6 +68,7 @@ fn sourced(ws: &Workspace, want: Want) -> Result<Sourced, ViewError> {
 }
 
 pub fn projection_replayed(ws: &Workspace) -> Result<Sourced, ViewError> {
+    ws.ensure_tracker("projection_replayed")?;
     let segments = segment_files(ws)?;
     let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
     let sources = Sources::read(ws, &segments, &loaded);
@@ -118,6 +120,7 @@ impl Now {
 }
 
 fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
+    ws.ensure_tracker("projection")?;
     ws.settings.failpoints.hit("projection.read");
     let segments = segments_for_read(ws)?;
     let Some(build) = ws.settings.build.as_deref() else {

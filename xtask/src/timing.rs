@@ -1,3 +1,4 @@
+mod board;
 mod contend;
 mod dangling;
 mod decode;
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::timing::board::BoardLoadMode;
 use crate::timing::memory::LoadMode;
 use crate::timing::merge::MergeHistory;
 use crate::workspace::{self, Failure, json_string};
@@ -48,6 +50,7 @@ enum Mode {
     Renames(usize),
     Decode(usize),
     Parse(usize),
+    Board(usize),
 }
 
 struct Measurement {
@@ -71,7 +74,7 @@ const fn measurement(
     }
 }
 
-const MODES: [Measurement; 14] = [
+const MODES: [Measurement; 15] = [
     measurement("--replay", "N", "events", Mode::Replay),
     measurement("--sync", "N", "events", Mode::Sync),
     measurement("--read", "N", "events", Mode::Read),
@@ -86,6 +89,7 @@ const MODES: [Measurement; 14] = [
     measurement("--renames", "N", "copies", Mode::Renames),
     measurement("--decode", "N", "events", Mode::Decode),
     measurement("--parse", "N", "files", Mode::Parse),
+    measurement("--board", "N", "events", Mode::Board),
 ];
 
 fn modes_listed() -> Vec<String> {
@@ -114,7 +118,9 @@ struct Options {
     rotate: Option<usize>,
     shape: history::Shape,
     load: Option<PathBuf>,
+    load_board: Option<PathBuf>,
     no_replay: bool,
+    snapshot: bool,
 }
 
 fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
@@ -151,7 +157,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
             "--churn" => options.shape = history::Shape::Churn,
             "--text" => options.shape = history::Shape::Text,
             "--load" => options.load = Some(PathBuf::from(value("--load")?)),
+            "--load-board" => options.load_board = Some(PathBuf::from(value("--load-board")?)),
             "--no-replay" => options.no_replay = true,
+            "--snapshot" => options.snapshot = true,
             "--" => {
                 options.command = args.collect();
                 break;
@@ -169,11 +177,25 @@ fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
 
 fn check(options: &Options) -> Result<(), Failure> {
     let measured = options.mode.is_some();
-    if options.command.is_empty() && !measured && options.load.is_none() {
+    if options.command.is_empty()
+        && !measured
+        && options.load.is_none()
+        && options.load_board.is_none()
+    {
         return Err(Failure::Usage(format!(
             "timing needs {}, or a command after --",
             modes_listed().join(", ")
         )));
+    }
+    if options.load.is_some() && options.load_board.is_some() {
+        return Err(Failure::Usage(
+            "--load and --load-board cannot be used together".into(),
+        ));
+    }
+    if options.load_board.is_some() && (measured || !options.command.is_empty()) {
+        return Err(Failure::Usage(
+            "--load-board cannot be combined with a measurement or command".into(),
+        ));
     }
     let merge = matches!(options.mode, Some(Mode::Merge(_)));
     let contend = matches!(options.mode, Some(Mode::Contend(_)));
@@ -203,8 +225,20 @@ fn check(options: &Options) -> Result<(), Failure> {
             "--rotate BYTES, more than none, goes with --sync N".into(),
         ));
     }
-    if options.no_replay && options.load.is_none() {
-        return Err(Failure::Usage("--no-replay goes with --load DIR".into()));
+    if options.no_replay && options.load.is_none() && options.load_board.is_none() {
+        return Err(Failure::Usage(
+            "--no-replay goes with --load DIR or --load-board DIR".into(),
+        ));
+    }
+    if options.snapshot && options.load_board.is_none() {
+        return Err(Failure::Usage(
+            "--snapshot goes with --load-board DIR".into(),
+        ));
+    }
+    if options.snapshot && options.no_replay {
+        return Err(Failure::Usage(
+            "--snapshot and --no-replay cannot be used together".into(),
+        ));
     }
     Ok(())
 }
@@ -218,6 +252,16 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
             LoadMode::Replay
         };
         return memory::main(dir, mode);
+    }
+    if let Some(dir) = &options.load_board {
+        let mode = if options.snapshot {
+            BoardLoadMode::Snapshot
+        } else if options.no_replay {
+            BoardLoadMode::JournalOnly
+        } else {
+            BoardLoadMode::ColdReplay
+        };
+        return board::load_main(dir, mode);
     }
     let out = match options.out {
         Some(out) => out,
@@ -255,6 +299,7 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
         Some(Mode::Renames(copies)) => Some(renames::measure(copies, label)?),
         Some(Mode::Decode(count)) => Some(decode::measure(count, options.shape, label)?),
         Some(Mode::Parse(count)) => Some(parse::measure(count, options.shape, label)?),
+        Some(Mode::Board(count)) => Some(board::measure(count, label)?),
         None => None,
     };
     if let Some(measured) = measured {

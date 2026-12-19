@@ -111,13 +111,6 @@ impl Invocation<'_> {
     }
 }
 
-impl SandboxInvocation<'_> {
-    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
-        self.overrides.insert(key.into(), None);
-        self
-    }
-}
-
 /// Returns owned arguments without converting them to UTF-8.
 pub fn os_args(words: impl IntoIterator<Item: AsRef<OsStr>>) -> Vec<OsString> {
     words.into_iter().map(|w| w.as_ref().to_owned()).collect()
@@ -141,6 +134,11 @@ impl<C: Context> BeadCommand<C> {
 
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.overrides.insert(key.into(), Some(value.into()));
+        self
+    }
+
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.overrides.insert(key.into(), None);
         self
     }
 

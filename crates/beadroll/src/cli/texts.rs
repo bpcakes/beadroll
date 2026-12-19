@@ -113,6 +113,11 @@ const COMMANDS: &[Row<'static>] = &[
     row("", "log ID [-v]   info   snapshot   machines", ""),
     row("", "recap", "new activity across every local tracker"),
     row(
+        "",
+        "board [COMMAND]",
+        "cross-repo discussion board for humans and agents",
+    ),
+    row(
         "Agents",
         "prime [--sync] [--compact]",
         "live briefing and workflow to load at the start of a session",

@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Write as _};
+use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,8 @@ use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags};
 
 use super::directory::flush_dir;
 use super::names::{not_directory_error, reject_symlink_dir, symlink_directory_error};
-use super::{Naming, flush_atomic, private_dirs, rename_atomic};
+use super::temp::{TempFile, path_for, write_parts};
+use super::{Durability, Naming, private_dirs};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::journal::paths::{non_regular_attempt_error, symlink_attempt_error};
@@ -35,39 +36,40 @@ pub(crate) fn open_private_dir_nofollow(
     .map_err(|error| IoError::at(&io::Error::from(error), root))?;
     let mut current = root.to_path_buf();
     for &hop in hops {
-        let next_path = current.join(hop);
-        dir_fd = open_or_create_hop(&dir_fd, &current, hop, &next_path, failpoints)?;
-        current = next_path;
+        (dir_fd, current) =
+            open_or_create_subdir_at(&dir_fd, &current, hop, failpoints, map_dir_open_error)?;
     }
     Ok((dir_fd, current))
 }
 
-fn open_or_create_hop(
+pub(crate) fn open_or_create_subdir_at(
     parent: &OwnedFd,
     parent_path: &Path,
     name: &str,
-    path: &Path,
     failpoints: &Failpoints,
-) -> Result<OwnedFd, Error> {
+    map_open_error: fn(&OwnedFd, &str, rustix::io::Errno, &Path) -> Error,
+) -> Result<(OwnedFd, PathBuf), Error> {
+    let path = parent_path.join(name);
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     match rustix::fs::openat(parent, name, flags, Mode::empty()) {
-        Ok(fd) => return Ok(fd),
+        Ok(fd) => return Ok((fd, path)),
         Err(rustix::io::Errno::NOENT) => {}
-        Err(error) => return Err(map_dir_open_error(parent, name, error, path)),
+        Err(error) => return Err(map_open_error(parent, name, error, &path)),
     }
     let made = match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
         Ok(()) => true,
         Err(rustix::io::Errno::EXIST) => false,
-        Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
+        Err(error) => return Err(IoError::at(&io::Error::from(error), &path).into()),
     };
-    if let Err(error) = flush_dir(parent_path, Some(parent), path, failpoints) {
+    if let Err(error) = flush_dir(parent_path, Some(parent), &path, failpoints) {
         if made {
             let _ = rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR);
         }
         return Err(error);
     }
-    rustix::fs::openat(parent, name, flags, Mode::empty())
-        .map_err(|error| map_dir_open_error(parent, name, error, path))
+    let fd = rustix::fs::openat(parent, name, flags, Mode::empty())
+        .map_err(|error| map_open_error(parent, name, error, &path))?;
+    Ok((fd, path))
 }
 
 fn map_dir_open_error(
@@ -93,20 +95,6 @@ fn map_dir_open_error(
     }
 }
 
-struct TempGuard<'a> {
-    dir: &'a OwnedFd,
-    name: &'a str,
-    active: bool,
-}
-
-impl Drop for TempGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = rustix::fs::unlinkat(self.dir, self.name, AtFlags::empty());
-        }
-    }
-}
-
 pub(crate) fn write_attempt_in_dir(
     parent_fd: &OwnedFd,
     parent_path: &Path,
@@ -125,7 +113,7 @@ pub(crate) fn write_attempt_in_dir(
         Err(rustix::io::Errno::NOENT) => {}
         Err(error) => return Err(IoError::at(&io::Error::from(error), &target).into()),
     }
-    let tmp_name = format!(".{file}.{}.tmp", std::process::id());
+    let tmp_name = path_for(Path::new(file), None);
     let tmp_path = parent_path.join(&tmp_name);
     let fd = rustix::fs::openat(
         parent_fd,
@@ -134,21 +122,16 @@ pub(crate) fn write_attempt_in_dir(
         Mode::RUSR | Mode::WUSR,
     )
     .map_err(|error| IoError::at(&io::Error::from(error), &tmp_path))?;
-    let mut guard = TempGuard {
-        dir: parent_fd,
-        name: &tmp_name,
-        active: true,
-    };
-    let mut temp_file = File::from(fd);
-    temp_file
-        .write_all(data)
-        .map_err(|error| IoError::at(&error, &target))?;
-    flush_atomic(&temp_file, &target, failpoints)?;
-    rename_atomic(&target, failpoints, || {
-        rustix::fs::renameat(parent_fd, &tmp_name, parent_fd, file)?;
-        guard.active = false;
-        Ok(())
-    })?;
+    let mut guard = TempFile::track(parent_fd, tmp_name);
+    let temp_file = File::from(fd);
+    write_parts(
+        &temp_file,
+        &target,
+        &[data],
+        Durability::Durable,
+        failpoints,
+    )?;
+    guard.install(Path::new(file), &target, failpoints)?;
     drop(temp_file);
     match naming {
         Naming::Now => flush_dir(parent_path, Some(parent_fd), &target, failpoints)?,

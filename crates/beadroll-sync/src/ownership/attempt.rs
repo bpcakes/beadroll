@@ -180,6 +180,9 @@ impl<'a> PendingAttempt<'a> {
                 self.files.drop_pending()?;
                 return Err(error);
             }
+            Err(PublishFailure::AfterPushStarted(error)) if error.interrupted() => {
+                return Err(error);
+            }
             Err(PublishFailure::AfterPushStarted(error)) => {
                 link.last_error = error.to_string();
                 PushOutcome::Uncertain

@@ -2,6 +2,7 @@ use beadroll_core::id::ReplicaId;
 use std::borrow::Borrow;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
@@ -9,9 +10,9 @@ use beadroll_core::text::parse_integer;
 use beadroll_git::IoError;
 use rustix::fs::{Mode, OFlags};
 
-use super::{complete_prefix, encode_events, paths};
+use super::{complete_prefix, encode_events, paths, repair_board_tail};
 use crate::{
-    FileMode,
+    BoardWsLock, FileMode,
     error::Error,
     failpoint::{Fired, kill_self},
     fs::{check_exact_entry, flush_parent, flush_up_to, fsync, private_dirs, write_atomic},
@@ -24,6 +25,7 @@ enum TailState {
 }
 
 pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
+    ws.ensure_tracker("repair_tail")?;
     paths::reject_symlink_segment(path)?;
     let mut file = match inspect_tail(path)? {
         TailState::Whole => return Ok(()),
@@ -57,6 +59,30 @@ fn open_segment(path: &Path, flags: OFlags) -> Result<File, IoError> {
     )
     .map(File::from)
     .map_err(|e| IoError::at(&io::Error::from(e), path))
+}
+
+fn open_append(ws: &Workspace, path: &Path) -> Result<File, Error> {
+    let flags = OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE;
+    if !ws.is_board() {
+        return Ok(open_segment(path, flags)?);
+    }
+    let file = open_segment(path, flags | OFlags::NONBLOCK)?;
+    let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
+    if !meta.file_type().is_file() {
+        return Err(IoError::at(
+            &io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "board segment path is not a regular file",
+            ),
+            path,
+        )
+        .into());
+    }
+    if (meta.mode() & 0o777) != 0o600 {
+        rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
+            .map_err(|err| IoError::at(&io::Error::from(err), path))?;
+    }
+    Ok(file)
 }
 
 fn inspect_tail(path: &Path) -> Result<TailState, Error> {
@@ -143,43 +169,94 @@ pub fn append_events(
     replica: ReplicaId,
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
-    let folder = paths::validated_replica_folder(ws, replica)?;
-    let segments = paths::replica_segments(ws, &folder)?;
-    for segment in &segments {
-        repair_tail(ws, segment)?;
-    }
-    let path = active_segment_in(ws, &folder, &segments)?;
-    let failpoints = &ws.settings.failpoints;
-    if let Some(parent) = path.parent() {
-        private_dirs(parent, failpoints)?;
-    }
+    ws.ensure_tracker("append_events")?;
+    let target = SegmentAppend::prepare(ws, replica)?;
+    target.ensure_parent()?;
     let data = encode_events(events)?;
-    let mut file = open_segment(&path, OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE)?;
-    let began = file
-        .seek(SeekFrom::End(0))
-        .map_err(|e| IoError::at(&e, &path))?;
-    if began == 0 && segments.iter().all(|segment| *segment == path) {
-        flush_up_to(&path, &ws.settings.home()?, failpoints)?;
-    } else if began == 0 {
-        flush_parent(&path, failpoints)?;
-    }
-    let mut rest: &[u8] = &data;
-    if failpoints.has("append.mid") {
-        let (half, after) = data.split_at(data.len() / 2);
-        file.write_all(half).map_err(|e| IoError::at(&e, &path))?;
-        file.flush().map_err(|e| IoError::at(&e, &path))?;
-        if failpoints.hit("append.mid") == Some(Fired::TornSigkill) {
-            fsync(&file, &path)?;
-            kill_self();
-        }
-        rest = after;
-    }
-    file.write_all(rest).map_err(|e| IoError::at(&e, &path))?;
-    fsync(&file, &path)?;
-    if !data.is_empty() {
-        ws.record_commit();
-    }
+    target.write(&data)?;
     Ok(())
+}
+
+pub(crate) struct SegmentAppend<'a> {
+    ws: &'a Workspace,
+    pub(crate) path: PathBuf,
+    first_segment: bool,
+}
+
+impl<'a> SegmentAppend<'a> {
+    pub(crate) fn board(lock: &'a BoardWsLock<'_>) -> Result<Self, Error> {
+        Self::prepare(lock.workspace(), lock.binding().replica)
+    }
+
+    fn prepare(ws: &'a Workspace, replica: ReplicaId) -> Result<Self, Error> {
+        let folder = paths::validated_replica_folder(ws, replica)?;
+        let segments = paths::replica_segments(ws, &folder)?;
+        for segment in &segments {
+            if ws.is_board() {
+                repair_board_tail(segment, &ws.settings.clock, &ws.settings.failpoints)?;
+            } else {
+                repair_tail(ws, segment)?;
+            }
+        }
+        let path = active_segment_in(ws, &folder, &segments)?;
+        let first_segment = segments.iter().all(|segment| *segment == path);
+        Ok(Self {
+            ws,
+            path,
+            first_segment,
+        })
+    }
+
+    pub(crate) fn ensure_parent(&self) -> Result<(), Error> {
+        if let Some(parent) = self.path.parent() {
+            private_dirs(parent, &self.ws.settings.failpoints)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write(self, data: &[u8]) -> Result<PathBuf, Error> {
+        let Self {
+            ws,
+            path,
+            first_segment,
+        } = self;
+        let failpoints = &ws.settings.failpoints;
+        let mut file = open_append(ws, &path)?;
+        let began = file
+            .seek(SeekFrom::End(0))
+            .map_err(|e| IoError::at(&e, &path))?;
+        if began == 0 {
+            if !first_segment {
+                flush_parent(&path, failpoints)?;
+            } else if ws.is_board() {
+                flush_up_to(&path, &ws.dir, failpoints)?;
+            } else {
+                flush_up_to(&path, &ws.settings.home()?, failpoints)?;
+            }
+        }
+
+        // Check the board deadline and cancellation immediately before the first byte.
+        if ws.is_board() {
+            ws.settings.git.check()?;
+        }
+        let mut rest = data;
+        if failpoints.has("append.mid") {
+            let (half, after) = data.split_at(data.len() / 2);
+            file.write_all(half).map_err(|e| IoError::at(&e, &path))?;
+            file.flush().map_err(|e| IoError::at(&e, &path))?;
+            if failpoints.hit("append.mid") == Some(Fired::TornSigkill) {
+                fsync(&file, &path)?;
+                kill_self();
+            }
+            rest = after;
+        }
+        file.write_all(rest).map_err(|e| IoError::at(&e, &path))?;
+        fsync(&file, &path)?;
+        if !data.is_empty() {
+            ws.record_commit();
+        }
+        Ok(path)
+    }
 }
 
 pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
@@ -194,6 +271,19 @@ pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_tracker_appends_create_an_empty_segment_without_recording_a_commit() {
+        let home = tempfile::tempdir().unwrap();
+        let ws = crate::testing::workspace(crate::Settings::at_home(home.path(), None), "store");
+        let replica = ReplicaId::parse("00000001").unwrap();
+        append_events(&ws, replica, std::iter::empty::<Value>()).unwrap();
+        assert_eq!(
+            std::fs::read(active_segment(&ws, replica).unwrap()).unwrap(),
+            b""
+        );
+        assert!(!ws.committed());
+    }
 
     #[test]
     fn a_segment_is_whole_by_its_last_byte() {

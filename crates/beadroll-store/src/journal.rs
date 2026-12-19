@@ -1,5 +1,6 @@
 mod ahead;
 mod attempts;
+mod board_tail;
 pub(crate) mod paths;
 mod segments;
 mod window;
@@ -22,7 +23,12 @@ pub use attempts::{
     pending_dir, pending_files, pending_paths, read_attempt, receipt_files, remove, sweep_pending,
     validated_attempt_path, write_attempt_file,
 };
+pub(crate) use board_tail::MAX_TORN_SUFFIX_TRIES;
+pub use board_tail::{
+    BOARD_MAX_EVENT_BYTES, BoardTail, classify_board_tail, complete_board_prefix, repair_board_tail,
+};
 pub use paths::{check_attempt_target, check_journal_destinations};
+pub(crate) use segments::SegmentAppend;
 pub use segments::{active_segment, append_events, extend_segment, repair_tail};
 
 use attempts::unreadable_attempt;
@@ -76,6 +82,7 @@ pub(crate) fn segments_for_read(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
 }
 
 pub fn claim_files(ws: &Workspace) -> Result<Arc<[PathBuf]>, Error> {
+    ws.ensure_tracker("claim_files")?;
     ws.claims.borrow_mut().list(
         &ws.events_dir,
         ListingMode::Cached,
@@ -131,6 +138,7 @@ pub(crate) enum AttemptReads {
 }
 
 pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
+    ws.ensure_tracker("load_journal")?;
     let segments = segments_for_read(ws)?;
     let mut journal = Journal::new();
     load_listed_into(
@@ -147,6 +155,7 @@ pub fn load_journal_strict_into(
     ws: &Workspace,
     journal: &mut Journal,
 ) -> Result<BTreeSet<EventId>, Error> {
+    ws.ensure_tracker("load_journal_strict_into")?;
     let segments = segments_for_read(ws)?;
     let meta = load_listed_into(
         ws,

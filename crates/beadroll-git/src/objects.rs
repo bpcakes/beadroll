@@ -6,18 +6,26 @@ pub use header::{ObjectHeader, ObjectKind};
 
 #[cfg(test)]
 use crate::hash::hex;
-use crate::hash::object_id;
-use crate::session::{BrokenSession, Process, git_client};
+use crate::hash::{ObjectHasher, object_id};
+use crate::session::{Process, SessionError, git_client};
 
 pub use walk::{
     MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
-    TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, walk_tree_with_subtrees,
+    RootEntry, TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, tree_mode_to_mktree,
+    walk_tree_with_subtrees,
 };
 #[cfg(test)]
 use walk::{TreeWalkLimits, list_tree, parse_tree_entries, walk_tree_with_limits};
 
 pub const MAX_TAG_DEPTH: usize = 16;
 pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedObject {
+    pub matches: bool,
+    pub kind: ObjectKind,
+    pub first_line: Vec<u8>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
@@ -40,6 +48,20 @@ pub enum ReadError {
     Rejected,
     #[error("the git object reader could not start or gave an invalid reply")]
     BrokenSession,
+    #[error("operation deadline expired")]
+    Timeout,
+    #[error("operation cancelled")]
+    Cancelled,
+}
+
+impl From<SessionError> for ReadError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Broken => Self::BrokenSession,
+            SessionError::Timeout => Self::Timeout,
+            SessionError::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 git_client!(Objects, "cat-file", "--batch-command");
@@ -47,6 +69,10 @@ git_client!(Objects, "cat-file", "--batch-command");
 impl Objects {
     pub fn name(&mut self, name: &str) -> Result<Oid, ReadError> {
         self.ask("info", name, |_, header| Ok(header.oid))
+    }
+
+    pub fn header(&mut self, name: &str) -> Result<ObjectHeader, ReadError> {
+        self.ask("info", name, |_, header| Ok(header))
     }
 
     pub fn get(&mut self, name: &str) -> Result<Object, ReadError> {
@@ -76,35 +102,69 @@ impl Objects {
         }
     }
 
+    pub fn verify_object_hash(&mut self, expected: &Oid) -> Result<VerifiedObject, ReadError> {
+        self.ask("contents", expected.as_str(), |process, header| {
+            let size = header.size.ok_or(SessionError::Broken)?;
+            let mut hasher = ObjectHasher::new(header.kind, size, expected.format());
+            let mut first_line = Vec::new();
+            let mut saw_newline = false;
+            process.stream_exact(size, |chunk| {
+                hasher.update(chunk);
+                if !saw_newline && first_line.len() < 128 {
+                    let take = match chunk.iter().position(|&b| b == b'\n') {
+                        Some(pos) => {
+                            saw_newline = true;
+                            pos
+                        }
+                        None => chunk.len(),
+                    };
+                    let room = 128 - first_line.len();
+                    first_line.extend_from_slice(&chunk[..take.min(room)]);
+                }
+            })?;
+            if process.exact(1)? != b"\n" {
+                return Err(SessionError::Broken);
+            }
+            Ok(VerifiedObject {
+                matches: header.oid == *expected && hasher.finish() == *expected,
+                kind: header.kind,
+                first_line,
+            })
+        })
+    }
+
     fn ask<T>(
         &mut self,
         command: &str,
         name: &str,
-        read: impl FnOnce(&mut Process, ObjectHeader) -> Result<T, BrokenSession>,
+        read: impl FnOnce(&mut Process, ObjectHeader) -> Result<T, SessionError>,
     ) -> Result<T, ReadError> {
+        self.session.check()?;
         if name.is_empty() || name.contains(['\n', '\r', '\0']) {
             return Err(ReadError::Rejected);
         }
-        self.session
-            .request(|process| {
-                process.send(format!("{command} {name}\n").as_bytes())?;
-                let line = process.line()?;
-                let header = std::str::from_utf8(&line).map_err(|_| BrokenSession)?;
-                match header.strip_prefix(name) {
-                    Some(" missing") => return Ok(Err(ReadError::Missing)),
-                    Some(" ambiguous") => return Ok(Err(ReadError::Rejected)),
-                    _ => {}
-                }
-                read(process, ObjectHeader::parse(header).ok_or(BrokenSession)?).map(Ok)
-            })
-            .map_err(|BrokenSession| ReadError::BrokenSession)?
+        self.session.request(|process| {
+            process.send(format!("{command} {name}\n").as_bytes())?;
+            let line = process.line()?;
+            let header = std::str::from_utf8(&line).map_err(|_| SessionError::Broken)?;
+            match header.strip_prefix(name) {
+                Some(" missing") => return Ok(Err(ReadError::Missing)),
+                Some(" ambiguous") => return Ok(Err(ReadError::Rejected)),
+                _ => {}
+            }
+            read(
+                process,
+                ObjectHeader::parse(header).ok_or(SessionError::Broken)?,
+            )
+            .map(Ok)
+        })?
     }
 }
 
-fn contents(process: &mut Process, header: ObjectHeader) -> Result<Object, BrokenSession> {
-    let data = process.exact(header.size.ok_or(BrokenSession)?)?;
+fn contents(process: &mut Process, header: ObjectHeader) -> Result<Object, SessionError> {
+    let data = process.exact(header.size.ok_or(SessionError::Broken)?)?;
     if process.exact(1)? != b"\n" {
-        return Err(BrokenSession);
+        return Err(SessionError::Broken);
     }
     Ok(Object {
         oid: header.oid,
@@ -176,13 +236,6 @@ pub(crate) fn peel_commit_with_limit<E>(
         }
     }
     Err(WalkError::TooManyTags)
-}
-
-pub fn peel_root_tree<E>(
-    tip: &Oid,
-    read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
-) -> Result<Object, WalkError<E>> {
-    read_root(tip, MAX_PEEL_OBJECT_BYTES, MAX_TREE_RAW_BYTES, read_object)
 }
 
 fn checked_object<E>(

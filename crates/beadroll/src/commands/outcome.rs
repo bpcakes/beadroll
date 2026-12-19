@@ -1,14 +1,60 @@
 use beadroll_core::json::{self, Fields, Format, Int, Object, SpacedRows, Value};
 use beadroll_core::state::State;
+use beadroll_git::Env;
 use beadroll_store::Workspace;
 use beadroll_sync::{Accepted, Spent, unpublished_count};
 
 use super::{Delivered, Failure, Line, ProjectTarget, Tone, project_value};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamWrite {
+    Written,
+    Closed,
+}
+
+pub(crate) trait StreamSink {
+    fn write_line(&mut self, line: &str) -> Result<StreamWrite, Failure>;
+    fn warn(&mut self, warning: &Failure);
+}
+
+type StreamRunner = Box<dyn FnOnce(&mut dyn StreamSink) -> Result<(), Failure>>;
+
+pub(crate) struct Streamed {
+    git_env: Env,
+    run: StreamRunner,
+}
+
+impl std::fmt::Debug for Streamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Streamed")
+    }
+}
+
+impl Streamed {
+    pub(crate) fn new(
+        git_env: Env,
+        run: impl FnOnce(&mut dyn StreamSink) -> Result<(), Failure> + 'static,
+    ) -> Self {
+        Self {
+            git_env,
+            run: Box::new(run),
+        }
+    }
+
+    pub(crate) fn git_env(&self) -> &Env {
+        &self.git_env
+    }
+
+    pub(crate) fn run(self, sink: &mut dyn StreamSink) -> Result<(), Failure> {
+        (self.run)(sink)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Outcome {
     Structured(Reply),
     Raw { text: String, state: Box<State> },
+    Stream(Streamed),
 }
 
 impl From<Reply> for Outcome {
