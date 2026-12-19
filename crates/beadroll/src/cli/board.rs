@@ -124,33 +124,6 @@ pub(crate) fn run_hook(ns: &Namespace, globals: Globals, run_lifetime: RunLifeti
     board::hook(&ctx, hook_args, deadline, &cancel, run_lifetime);
 }
 
-enum PreparedBoardCommand {
-    Init,
-    Join,
-    Rebind,
-    Config,
-    List,
-    Leave,
-    Sync,
-    Rekey,
-    Whoami,
-    Doctor,
-    Pending,
-    Prime,
-    Inbox,
-    Channels,
-    Read,
-    Wait,
-    Post,
-    Reply,
-    Ask,
-    Escalate,
-    Resolve,
-    Reopen,
-    Archive,
-    Retract,
-}
-
 pub(super) fn cancellable_output(ns: &Namespace) -> bool {
     match ns.spec.id {
         CommandId::BoardSub(BoardCommand::Config) => {
@@ -185,48 +158,8 @@ pub(crate) fn run(
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
     let output_mode = globals.output;
-    let prepared_cmd = match ns.spec.id {
-        CommandId::BoardSub(BoardCommand::Onboard) => {
-            ns.validate_bounds()?;
-            let output = board::onboard(args::onboard(ns)?);
-            return emit_board_output(output, output_mode, colors, None);
-        }
-        CommandId::BoardSub(BoardCommand::Hook) => {
-            run_hook(ns, globals, run_lifetime);
-            return Ok(None);
-        }
-        CommandId::BoardSub(cmd) => Some(match cmd {
-            BoardCommand::Init => PreparedBoardCommand::Init,
-            BoardCommand::Join => PreparedBoardCommand::Join,
-            BoardCommand::Rebind => PreparedBoardCommand::Rebind,
-            BoardCommand::Config => PreparedBoardCommand::Config,
-            BoardCommand::List => PreparedBoardCommand::List,
-            BoardCommand::Leave => PreparedBoardCommand::Leave,
-            BoardCommand::Sync => PreparedBoardCommand::Sync,
-            BoardCommand::Rekey => PreparedBoardCommand::Rekey,
-            BoardCommand::Whoami => PreparedBoardCommand::Whoami,
-            BoardCommand::Doctor => PreparedBoardCommand::Doctor,
-            BoardCommand::Pending => PreparedBoardCommand::Pending,
-            BoardCommand::Prime => PreparedBoardCommand::Prime,
-            BoardCommand::Inbox => PreparedBoardCommand::Inbox,
-            BoardCommand::Channels => PreparedBoardCommand::Channels,
-            BoardCommand::Read => PreparedBoardCommand::Read,
-            BoardCommand::Wait => PreparedBoardCommand::Wait,
-            BoardCommand::Post => PreparedBoardCommand::Post,
-            BoardCommand::Reply => PreparedBoardCommand::Reply,
-            BoardCommand::Ask => PreparedBoardCommand::Ask,
-            BoardCommand::Escalate => PreparedBoardCommand::Escalate,
-            BoardCommand::Resolve => PreparedBoardCommand::Resolve,
-            BoardCommand::Reopen => PreparedBoardCommand::Reopen,
-            BoardCommand::Archive => PreparedBoardCommand::Archive,
-            BoardCommand::Retract => PreparedBoardCommand::Retract,
-            BoardCommand::Onboard | BoardCommand::Hook => return Ok(None),
-        }),
-        _ => None,
-    };
-
-    let (prepared, _signals) = prepare(settings, run_lifetime)?;
-    let Some(cmd) = prepared_cmd else {
+    let CommandId::BoardSub(cmd) = ns.spec.id else {
+        let (prepared, _signals) = prepare(settings, run_lifetime)?;
         if output_mode == OutputMode::Json {
             return Ok(Some(Printed::from(help::page_path_json(&ns.path)?)));
         }
@@ -241,67 +174,103 @@ pub(crate) fn run(
         };
     };
 
-    ns.validate_bounds()?;
-    let ctx = BoardContext::new(
-        prepared.original,
-        prepared.detached,
-        prepared.terminal,
-        globals.actor,
-        std::os::unix::process::parent_id(),
-    );
-    let output = dispatch_prepared(cmd, ns, &ctx, output_mode, colors)?;
-    let limits = cancellable_output(ns).then(|| {
-        ctx.detached
-            .git
-            .tighten_limits(output.output_deadline, None)
-    });
-    emit_board_output(output, output_mode, colors, limits.as_ref())
-}
-
-fn dispatch_prepared(
-    cmd: PreparedBoardCommand,
-    ns: &Namespace,
-    ctx: &BoardContext,
-    output_mode: OutputMode,
-    colors: Colors,
-) -> Result<board::BoardCommandOutput, Failure> {
+    let call = BoardInvocation {
+        ns,
+        globals,
+        settings,
+        colors,
+        run_lifetime,
+    };
     match cmd {
-        PreparedBoardCommand::Init => board::init(ctx, args::init(ns)?),
-        PreparedBoardCommand::Join => board::join(ctx, args::join(ns)?),
-        PreparedBoardCommand::Rebind => board::rebind(ctx, args::rebind(ns)?),
-        PreparedBoardCommand::Config => board::config(ctx, args::config(ns)?),
-        PreparedBoardCommand::List => board::list(ctx, args::list(ns)),
-        PreparedBoardCommand::Leave => board::leave(ctx, args::leave(ns)?),
-        PreparedBoardCommand::Sync => board::sync(ctx, args::sync(ns)?),
-        PreparedBoardCommand::Rekey => board::rekey(ctx, args::rekey(ns)?),
-        PreparedBoardCommand::Whoami => board::whoami(ctx, args::whoami(ns)?),
-        PreparedBoardCommand::Doctor => board::doctor(ctx, args::doctor(ns)?),
-        PreparedBoardCommand::Pending => board::pending(ctx, args::pending(ns)?),
-        PreparedBoardCommand::Prime => board::prime(ctx, args::prime(ns)?),
-        PreparedBoardCommand::Inbox => board::inbox(ctx, args::inbox(ns)?),
-        PreparedBoardCommand::Channels => board::channels(ctx, args::channels(ns)?),
-        PreparedBoardCommand::Read => board::read(ctx, args::read(ns)?),
-        PreparedBoardCommand::Wait => {
+        BoardCommand::Onboard => {
+            ns.validate_bounds()?;
+            let output = board::onboard(args::onboard(ns)?);
+            emit_board_output(output, output_mode, colors, None)
+        }
+        BoardCommand::Hook => {
+            run_hook(ns, call.globals, run_lifetime);
+            Ok(None)
+        }
+        BoardCommand::Init => call.execute(|ctx| board::init(ctx, args::init(ns)?)),
+        BoardCommand::Join => call.execute(|ctx| board::join(ctx, args::join(ns)?)),
+        BoardCommand::Rebind => call.execute(|ctx| board::rebind(ctx, args::rebind(ns)?)),
+        BoardCommand::Config => call.execute(|ctx| board::config(ctx, args::config(ns)?)),
+        BoardCommand::List => call.execute(|ctx| board::list(ctx, args::list(ns))),
+        BoardCommand::Leave => call.execute(|ctx| board::leave(ctx, args::leave(ns)?)),
+        BoardCommand::Sync => call.execute(|ctx| board::sync(ctx, args::sync(ns)?)),
+        BoardCommand::Rekey => call.execute(|ctx| board::rekey(ctx, args::rekey(ns)?)),
+        BoardCommand::Whoami => call.execute(|ctx| board::whoami(ctx, args::whoami(ns)?)),
+        BoardCommand::Doctor => call.execute(|ctx| board::doctor(ctx, args::doctor(ns)?)),
+        BoardCommand::Pending => call.execute(|ctx| board::pending(ctx, args::pending(ns)?)),
+        BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
+        BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),
+        BoardCommand::Channels => call.execute(|ctx| board::channels(ctx, args::channels(ns)?)),
+        BoardCommand::Read => call.execute(|ctx| board::read(ctx, args::read(ns)?)),
+        BoardCommand::Wait => call.execute(|ctx| {
             let mut warn_emitter =
                 BoundedStderr::new(ctx.detached.git.clone(), output_mode, colors.stderr);
             board::wait(ctx, wait_args::wait(ns)?, &mut |warning| {
                 warn_emitter.warn(warning);
             })
+        }),
+        BoardCommand::Post => call.execute(|ctx| {
+            board::post(
+                ctx,
+                write_args::post(ns, &ctx.original.cwd, &ctx.detached.git)?,
+            )
+        }),
+        BoardCommand::Reply => call.execute(|ctx| {
+            board::reply(
+                ctx,
+                write_args::reply(ns, &ctx.original.cwd, &ctx.detached.git)?,
+            )
+        }),
+        BoardCommand::Ask => call.execute(|ctx| board::ask(ctx, write_args::ask(ns)?)),
+        BoardCommand::Escalate => {
+            call.execute(|ctx| board::escalate(ctx, write_args::escalate(ns)?))
         }
-        PreparedBoardCommand::Post => board::post(
-            ctx,
-            write_args::post(ns, &ctx.original.cwd, &ctx.detached.git)?,
-        ),
-        PreparedBoardCommand::Reply => board::reply(
-            ctx,
-            write_args::reply(ns, &ctx.original.cwd, &ctx.detached.git)?,
-        ),
-        PreparedBoardCommand::Ask => board::ask(ctx, write_args::ask(ns)?),
-        PreparedBoardCommand::Escalate => board::escalate(ctx, write_args::escalate(ns)?),
-        PreparedBoardCommand::Resolve => board::resolve(ctx, write_args::status_transition(ns)?),
-        PreparedBoardCommand::Reopen => board::reopen(ctx, write_args::status_transition(ns)?),
-        PreparedBoardCommand::Archive => board::archive(ctx, write_args::status_transition(ns)?),
-        PreparedBoardCommand::Retract => board::retract(ctx, write_args::retract(ns)?),
+        BoardCommand::Resolve => {
+            call.execute(|ctx| board::resolve(ctx, write_args::status_transition(ns)?))
+        }
+        BoardCommand::Reopen => {
+            call.execute(|ctx| board::reopen(ctx, write_args::status_transition(ns)?))
+        }
+        BoardCommand::Archive => {
+            call.execute(|ctx| board::archive(ctx, write_args::status_transition(ns)?))
+        }
+        BoardCommand::Retract => call.execute(|ctx| board::retract(ctx, write_args::retract(ns)?)),
+    }
+}
+
+struct BoardInvocation<'a> {
+    ns: &'a Namespace,
+    globals: Globals,
+    settings: Settings,
+    colors: Colors,
+    run_lifetime: RunLifetime,
+}
+
+impl BoardInvocation<'_> {
+    fn execute(
+        self,
+        action: impl FnOnce(&BoardContext) -> Result<board::BoardCommandOutput, Failure>,
+    ) -> Result<Option<Printed>, Failure> {
+        let (prepared, _signals) = prepare(self.settings, self.run_lifetime)?;
+        self.ns.validate_bounds()?;
+        let ctx = BoardContext::new(
+            prepared.original,
+            prepared.detached,
+            prepared.terminal,
+            self.globals.actor,
+            std::os::unix::process::parent_id(),
+        );
+        let output = action(&ctx)?;
+        let limits = cancellable_output(self.ns).then(|| {
+            ctx.detached
+                .git
+                .tighten_limits(output.output_deadline, None)
+        });
+        emit_board_output(output, self.globals.output, self.colors, limits.as_ref())
     }
 }
 
