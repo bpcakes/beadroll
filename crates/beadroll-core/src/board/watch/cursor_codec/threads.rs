@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use crate::board::{AwaitAnswerKind, Digest128, ThreadStatus};
+use crate::board::cursor::fields::{decode_ids, encode_ids, parse_id, require_str};
+use crate::board::parse::{AnswerError, parse_await_answer};
+use crate::board::{Digest128, ThreadStatus};
 use crate::id::EventId;
 use crate::json::{Object, Value};
 
-use super::{
-    AwaitStateSnapshot, WatchCursorError, WatchedThreadState, invalid, parse_id, require_str,
-};
+use super::{AwaitStateSnapshot, WatchCursorError, WatchedThreadState, invalid};
 
 pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     let handoffs: Vec<Value> = match state.awaiting.caller_handoffs {
@@ -132,9 +132,8 @@ pub(super) fn decode_watched_threads(
         };
         let root_retracted = require_bool(obj, "root_retracted")?;
         let known_active_messages =
-            decode_id_set(obj.get("known_active_messages"), "known_active_messages")?;
-        let retracted_messages =
-            decode_id_set(obj.get("retracted_messages"), "retracted_messages")?;
+            decode_ids(obj.get("known_active_messages"), "known_active_messages")?;
+        let retracted_messages = decode_ids(obj.get("retracted_messages"), "retracted_messages")?;
         let message_retract_frontiers = match obj.get("message_retract_frontiers") {
             None => BTreeMap::new(),
             Some(val) => decode_id_vec_map(val, "message_retract_frontiers")?,
@@ -143,7 +142,8 @@ pub(super) fn decode_watched_threads(
         let actionable_handles =
             decode_str_vec(obj.get("actionable_handles"), "actionable_handles")?;
         let caller_actionable = require_bool(obj, "caller_actionable")?;
-        let caller_handoffs = decode_handoffs(obj.get("caller_handoffs"))?;
+        let caller_handoffs =
+            parse_await_answer(obj.get("caller_handoffs").unwrap_or(&Value::Null))?;
         let caller_tag_ids = decode_id_vec(obj.get("caller_tag_ids"), "caller_tag_ids")?;
         let caller_requesters = decode_str_vec(obj.get("caller_requesters"), "caller_requesters")?;
         let await_frontier = match obj.get("await_frontier") {
@@ -209,14 +209,6 @@ fn decode_delivered_escalations(
     Ok(delivered)
 }
 
-fn encode_ids<'a>(ids: impl IntoIterator<Item = &'a EventId>) -> Value {
-    Value::Array(
-        ids.into_iter()
-            .map(|id| Value::from(id.to_string()))
-            .collect(),
-    )
-}
-
 fn encode_id_vec_map(map: &BTreeMap<EventId, Vec<EventId>>) -> Value {
     let mut obj = Object::new();
     for (msg_uid, ops) in map {
@@ -264,30 +256,11 @@ fn optional_id(
     }
 }
 
-fn decode_id_set(
-    val: Option<&Value>,
-    field: &'static str,
-) -> Result<BTreeSet<EventId>, WatchCursorError> {
-    let ids = decode_id_vec(val, field)?;
-    Ok(ids.into_iter().collect())
-}
-
 fn decode_id_vec(
     val: Option<&Value>,
     field: &'static str,
 ) -> Result<Vec<EventId>, WatchCursorError> {
-    let Some(Value::Array(items)) = val else {
-        return Err(invalid(format!("wait cursor `{field}` must be an array")));
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(text) = item.as_str() else {
-            return Err(invalid(format!(
-                "wait cursor `{field}` must contain event id strings"
-            )));
-        };
-        out.push(parse_id(text, field)?);
-    }
+    let mut out: Vec<_> = decode_ids(val, field)?;
     out.sort_unstable();
     out.dedup();
     Ok(out)
@@ -312,25 +285,14 @@ fn decode_str_vec(
     Ok(out)
 }
 
-fn decode_handoffs(val: Option<&Value>) -> Result<Option<AwaitAnswerKind>, WatchCursorError> {
-    let items = decode_str_vec(val, "caller_handoffs")?;
-    let mut has_explicit = false;
-    let mut has_auto = false;
-    for item in items {
-        match item.as_str() {
-            "explicit" => has_explicit = true,
-            "auto" => has_auto = true,
-            other => {
-                return Err(invalid(format!(
-                    "wait cursor has invalid caller_handoffs value {other:?}"
-                )));
-            }
+impl From<AnswerError<'_>> for WatchCursorError {
+    fn from(error: AnswerError<'_>) -> Self {
+        match error {
+            AnswerError::NotArray => invalid("wait cursor `caller_handoffs` must be an array"),
+            AnswerError::NotString => invalid("wait cursor `caller_handoffs` must contain strings"),
+            AnswerError::Unknown(name) => invalid(format!(
+                "wait cursor has invalid caller_handoffs value {name:?}"
+            )),
         }
     }
-    Ok(match (has_explicit, has_auto) {
-        (false, false) => None,
-        (true, false) => Some(AwaitAnswerKind::Explicit),
-        (false, true) => Some(AwaitAnswerKind::Auto),
-        (true, true) => Some(AwaitAnswerKind::Both),
-    })
 }

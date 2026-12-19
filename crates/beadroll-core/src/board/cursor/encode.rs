@@ -1,8 +1,7 @@
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 
+use super::fields::encode_ids;
 use super::{BOARD_CURSOR_VERSION, BoardCursor, CursorError, DepDigest, HeadRef, ThreadCursor};
-use crate::id::EventId;
 use crate::json::{self, Format, Int, Object, Value, WriteError};
 
 impl BoardCursor {
@@ -29,7 +28,7 @@ impl BoardCursor {
         );
         obj.insert(
             "unassigned_unknown".to_owned(),
-            encode_id_set(&self.unassigned_unknown),
+            encode_ids(&self.unassigned_unknown),
         );
         if let Some(digest) = self.unassigned_unknown_overflow_digest {
             obj.insert(
@@ -157,20 +156,16 @@ fn encode_head(head: &HeadRef) -> Value {
     Value::from(obj)
 }
 
-fn encode_id_set(ids: &BTreeSet<EventId>) -> Value {
-    Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
-}
-
 fn encode_thread_cursor(tc: &ThreadCursor) -> Value {
     let mut obj = Object::new();
     obj.insert("heads".to_owned(), encode_head_list(&tc.heads));
     obj.insert(
         "deferred_retracted".to_owned(),
-        encode_id_set(&tc.deferred_retracted),
+        encode_ids(&tc.deferred_retracted),
     );
     obj.insert(
         "deferred_unknown".to_owned(),
-        encode_id_set(&tc.deferred_unknown),
+        encode_ids(&tc.deferred_unknown),
     );
     if let Some(digest) = tc.retracted_overflow_digest {
         obj.insert(

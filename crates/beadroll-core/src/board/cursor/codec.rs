@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::fields::{FieldError, decode_ids, parse_id, require_str, require_u64};
 use super::{BOARD_CURSOR_VERSION, BoardCaller, BoardCursor, DepDigest, HeadRef, ThreadCursor};
 use crate::board::digest::Digest128;
 use crate::board::grammar::BOARD_MAX_DEPS;
@@ -68,8 +69,7 @@ impl BoardCursor {
         validate_caller_and_handle(&caller, &handle)?;
         let last_used_ms = require_u64(obj, "last_used_ms")?;
         let baseline_heads = decode_head_list(obj.get("baseline_heads"), "baseline_heads")?;
-        let unassigned_unknown =
-            decode_id_set(obj.get("unassigned_unknown"), "unassigned_unknown")?;
+        let unassigned_unknown = decode_ids(obj.get("unassigned_unknown"), "unassigned_unknown")?;
         let unassigned_unknown_overflow_digest = optional_digest(
             obj.get("unassigned_unknown_overflow_digest"),
             "unassigned_unknown_overflow_digest",
@@ -170,35 +170,22 @@ fn validate_head_list(heads: &[HeadRef], field: &'static str) -> Result<(), Curs
     Ok(())
 }
 
-fn require_str<'a>(obj: &'a Object, field: &'static str) -> Result<&'a str, CursorError> {
-    obj.get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| CursorError::InvalidField {
-            field,
-            reason: "missing or non-string".to_owned(),
-        })
-}
-
-fn require_u64(obj: &Object, field: &'static str) -> Result<u64, CursorError> {
-    match obj.get(field) {
-        Some(Value::Int(int)) => {
-            u64::try_from(int.as_i128()).map_err(|_| CursorError::InvalidField {
-                field,
-                reason: "must be a non-negative u64".to_owned(),
-            })
-        }
-        _ => Err(CursorError::InvalidField {
-            field,
-            reason: "missing or non-integer".to_owned(),
-        }),
+impl From<FieldError> for CursorError {
+    fn from(error: FieldError) -> Self {
+        let (field, reason) = match error {
+            FieldError::MissingString(field) => (field, "missing or non-string".to_owned()),
+            FieldError::MissingInteger(field) => (field, "missing or non-integer".to_owned()),
+            FieldError::IntegerOutOfRange(field) => {
+                (field, "must be a non-negative u64".to_owned())
+            }
+            FieldError::MissingArray(field) => (field, "must be an array".to_owned()),
+            FieldError::NonStringId(field) => {
+                (field, "entries must be event id strings".to_owned())
+            }
+            FieldError::InvalidId(field, text) => (field, format!("invalid event id {text:?}")),
+        };
+        Self::InvalidField { field, reason }
     }
-}
-
-fn parse_id(text: &str, field: &'static str) -> Result<EventId, CursorError> {
-    EventId::parse(text).ok_or_else(|| CursorError::InvalidField {
-        field,
-        reason: format!("invalid event id {text:?}"),
-    })
 }
 
 fn parse_digest(text: &str, field: &'static str) -> Result<Digest128, CursorError> {
@@ -281,29 +268,6 @@ fn decode_head_list(
     Ok(heads)
 }
 
-fn decode_id_set(
-    value: Option<&Value>,
-    field: &'static str,
-) -> Result<BTreeSet<EventId>, CursorError> {
-    let Some(Value::Array(items)) = value else {
-        return Err(CursorError::InvalidField {
-            field,
-            reason: "must be an array".to_owned(),
-        });
-    };
-    let mut out = BTreeSet::new();
-    for item in items {
-        let Some(text) = item.as_str() else {
-            return Err(CursorError::InvalidField {
-                field,
-                reason: "entries must be event id strings".to_owned(),
-            });
-        };
-        out.insert(parse_id(text, field)?);
-    }
-    Ok(out)
-}
-
 fn decode_threads(value: Option<&Value>) -> Result<BTreeMap<EventId, ThreadCursor>, CursorError> {
     let Some(Value::Object(map)) = value else {
         return Err(CursorError::InvalidField {
@@ -322,8 +286,8 @@ fn decode_threads(value: Option<&Value>) -> Result<BTreeMap<EventId, ThreadCurso
         };
         let heads = decode_head_list(tc_obj.get("heads"), "threads.heads")?;
         let deferred_retracted =
-            decode_id_set(tc_obj.get("deferred_retracted"), "deferred_retracted")?;
-        let deferred_unknown = decode_id_set(tc_obj.get("deferred_unknown"), "deferred_unknown")?;
+            decode_ids(tc_obj.get("deferred_retracted"), "deferred_retracted")?;
+        let deferred_unknown = decode_ids(tc_obj.get("deferred_unknown"), "deferred_unknown")?;
         let retracted_overflow_digest = optional_digest(
             tc_obj.get("retracted_overflow_digest"),
             "retracted_overflow_digest",

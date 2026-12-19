@@ -3,6 +3,7 @@ mod baseline;
 mod codec;
 mod commit;
 mod encode;
+pub(super) mod fields;
 mod flaws;
 mod inbox;
 

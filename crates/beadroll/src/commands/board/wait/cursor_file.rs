@@ -25,7 +25,7 @@ impl From<WatchCursorError> for Failure {
         match error {
             WatchCursorError::Invalid(message) => Self::new(Code::Config, message),
             WatchCursorError::CallerMismatch { .. } => {
-                Self::new(Code::Validation, error.to_string())
+                Self::new(Code::Validation, format!("--cursor-file {error}"))
             }
             WatchCursorError::Write(err) => err.into(),
         }

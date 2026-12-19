@@ -352,7 +352,15 @@ fn parse_message_await_delta(data: &Object) -> Result<MessageAwaitDelta, String>
     }
     let await_answer = match data.get("await_answer") {
         None => None,
-        Some(value) => parse_await_answer(value)?,
+        Some(value) => parse_await_answer(value).map_err(|error| {
+            match error {
+                AnswerError::NotArray => "await_answer must be an array",
+                AnswerError::NotString | AnswerError::Unknown(_) => {
+                    r#"await_answer entries must be "explicit" or "auto""#
+                }
+            }
+            .to_owned()
+        })?,
     };
     let await_add = match data.get("await_add") {
         None => Vec::new(),
@@ -370,17 +378,30 @@ fn parse_message_await_delta(data: &Object) -> Result<MessageAwaitDelta, String>
     })
 }
 
-fn parse_await_answer(value: &Value) -> Result<Option<AwaitAnswerKind>, String> {
-    let items = value
-        .as_array()
-        .ok_or_else(|| "await_answer must be an array".to_owned())?;
+pub(super) enum AnswerError<'a> {
+    NotArray,
+    NotString,
+    Unknown(&'a str),
+}
+
+pub(super) fn parse_await_answer(
+    value: &Value,
+) -> Result<Option<AwaitAnswerKind>, AnswerError<'_>> {
+    let items = value.as_array().ok_or(AnswerError::NotArray)?;
     let (mut explicit, mut auto) = (false, false);
+    let mut unknown = None;
     for item in items {
-        match item.as_str() {
-            Some("explicit") => explicit = true,
-            Some("auto") => auto = true,
-            _ => return Err("await_answer entries must be \"explicit\" or \"auto\"".to_owned()),
+        match item.as_str().ok_or(AnswerError::NotString)? {
+            "explicit" => explicit = true,
+            "auto" => auto = true,
+            name => {
+                unknown.get_or_insert(name);
+            }
         }
+    }
+    // Private cursors validate the string types before reporting an unknown name.
+    if let Some(name) = unknown {
+        return Err(AnswerError::Unknown(name));
     }
     Ok(match (explicit, auto) {
         (false, false) => None,

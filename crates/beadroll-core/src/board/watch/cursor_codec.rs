@@ -4,6 +4,7 @@ mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::board::cursor::fields::{FieldError, parse_id, require_str, require_u64};
 use crate::board::cursor::write_bounded_cursor;
 use crate::board::{AwaitAnswerKind, BoardCursor, Digest128, ThreadStatus, is_valid_board_channel};
 use crate::id::EventId;
@@ -15,7 +16,7 @@ use threads::{decode_watched_threads, encode_watched_thread};
 pub enum WatchCursorError {
     #[error("{0}")]
     Invalid(String),
-    #[error("--cursor-file board entry caller {actual:?} does not match {expected:?}")]
+    #[error("board entry caller {actual:?} does not match {expected:?}")]
     CallerMismatch { actual: String, expected: String },
     #[error(transparent)]
     Write(#[from] json::WriteError),
@@ -354,24 +355,21 @@ fn decode_boards(
     Ok(boards)
 }
 
-fn require_str<'a>(obj: &'a Object, field: &'static str) -> Result<&'a str, WatchCursorError> {
-    obj.get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid(format!("wait cursor missing string `{field}`")))
-}
-
-fn require_u64(obj: &Object, field: &'static str) -> Result<u64, WatchCursorError> {
-    match obj.get(field) {
-        Some(Value::Int(int)) => u64::try_from(int.as_i128())
-            .map_err(|_| invalid(format!("wait cursor `{field}` must be non-negative"))),
-        _ => Err(invalid(format!("wait cursor missing integer `{field}`"))),
+impl From<FieldError> for WatchCursorError {
+    fn from(error: FieldError) -> Self {
+        invalid(match error {
+            FieldError::MissingString(field) => format!("wait cursor missing string `{field}`"),
+            FieldError::MissingInteger(field) => format!("wait cursor missing integer `{field}`"),
+            FieldError::IntegerOutOfRange(field) => {
+                format!("wait cursor `{field}` must be non-negative")
+            }
+            FieldError::MissingArray(field) => format!("wait cursor `{field}` must be an array"),
+            FieldError::NonStringId(field) => {
+                format!("wait cursor `{field}` must contain event id strings")
+            }
+            FieldError::InvalidId(field, text) => {
+                format!("wait cursor invalid event id {text:?} in `{field}`")
+            }
+        })
     }
-}
-
-fn parse_id(text: &str, field: &'static str) -> Result<EventId, WatchCursorError> {
-    EventId::parse(text).ok_or_else(|| {
-        invalid(format!(
-            "wait cursor invalid event id {text:?} in `{field}`"
-        ))
-    })
 }
