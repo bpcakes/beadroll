@@ -11,13 +11,11 @@ use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::{RegistryEntry, Settings, TerminalPresence};
 
-use super::cursor_codec::{
-    BoardKey, BoardWatchState, WaitCursorFile, WaitFilter, WatchedThreadState,
-};
-use super::cursor_file::{BoardAdvanceCommit, BoundCursorFile, CursorPersistCtx};
+use super::cursor_codec::{BoardKey, BoardWatchState, WaitCursorFile, WaitFilter};
+use super::cursor_file::{BoardAdvanceCommit, BoardUpdates, BoundCursorFile};
 use super::detect::{
-    CollectBoardInput, OwnedActiveSync, WatchAdvance, WatchEvent,
-    apply_owned_active_sync_in_memory, apply_watch_advance, collect_board_events,
+    CollectBoardInput, WatchEvent, apply_owned_active_sync_in_memory, apply_watch_advance,
+    collect_board_events,
 };
 use super::poll::{
     BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
@@ -62,18 +60,11 @@ pub(super) struct WatchSession {
     pub(super) next_wake_hint: Option<Duration>,
 }
 
-pub(super) type SilentTrackMap = BTreeMap<BoardKey, Vec<(EventId, WatchedThreadState)>>;
-pub(super) type OwnedSyncMap = BTreeMap<BoardKey, Vec<(EventId, Vec<OwnedActiveSync>)>>;
-
-#[derive(Default)]
-pub(super) struct SilentUpdates {
-    pub(super) silent_tracks: SilentTrackMap,
-    pub(super) owned_active_sync: OwnedSyncMap,
-}
+pub(super) type SessionUpdates = BTreeMap<BoardKey, BoardUpdates>;
 
 pub(super) struct CollectedSession {
     pub(super) events: Vec<WatchEvent>,
-    pub(super) silent: SilentUpdates,
+    pub(super) silent: SessionUpdates,
 }
 
 pub(super) fn wait_next_tick(session: &WatchSession) -> Result<(), Failure> {
@@ -192,7 +183,7 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
         .tighten_limits(session.overall_deadline, None);
     let current_project = session.boards.first().and_then(|b| b.project.as_deref());
     let mut all_events: Vec<WatchEvent> = Vec::new();
-    let mut silent = SilentUpdates::default();
+    let mut silent = SessionUpdates::new();
 
     for board in &session.boards {
         let collected = collect_board_events(
@@ -210,14 +201,13 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
         )?;
         all_events.extend(collected.events);
         if !collected.silent_tracks.is_empty() {
-            silent
-                .silent_tracks
-                .insert(board.key.clone(), collected.silent_tracks);
+            silent.entry(board.key.clone()).or_default().silent_tracks = collected.silent_tracks;
         }
         if !collected.owned_active_sync.is_empty() {
             silent
-                .owned_active_sync
-                .insert(board.key.clone(), collected.owned_active_sync);
+                .entry(board.key.clone())
+                .or_default()
+                .owned_active_sync = collected.owned_active_sync;
         }
     }
 
@@ -264,95 +254,61 @@ fn order_event_groups(events: Vec<WatchEvent>, filter: &WaitFilter) -> Vec<Watch
     groups.into_iter().flat_map(|g| g.4).collect()
 }
 
-pub(super) fn apply_silent_updates(
-    session: &mut WatchSession,
-    mut updates: SilentUpdates,
-    now: u64,
-) -> Result<(), Failure> {
-    let mut disk_commits: Vec<BoardAdvanceCommit> = Vec::new();
-    for board in &mut session.boards {
-        let silent = updates.silent_tracks.remove(&board.key).unwrap_or_default();
-        let owned = updates
-            .owned_active_sync
-            .remove(&board.key)
-            .unwrap_or_default();
-        if silent.is_empty() && owned.is_empty() {
-            continue;
-        }
-        for (tid, state) in &silent {
-            board
-                .watch_state
-                .watched_threads
-                .entry(*tid)
-                .or_insert_with(|| state.clone());
-        }
-        for (tid, items) in &owned {
+impl TrackedBoard {
+    fn apply_silent(&mut self, updates: &BoardUpdates) {
+        updates.track_missing_threads(&mut self.watch_state);
+        for (tid, items) in &updates.owned_active_sync {
             apply_owned_active_sync_in_memory(
-                &mut board.watch_state,
-                &board.last_projection,
+                &mut self.watch_state,
+                &self.last_projection,
                 *tid,
                 items,
             );
         }
-        if session.cursor_file.is_some() {
-            disk_commits.push(BoardAdvanceCommit {
-                board_key: board.key.clone(),
-                store_dir: board.target.entry.dir.clone(),
-                detached: Arc::clone(&session.detached),
-                caller: board.caller.clone(),
-                advances: Vec::new(),
-                silent_tracks: silent,
-                owned_active_sync: owned,
-                fallback_seed: None,
-            });
+    }
+
+    fn commit(&self, updates: BoardUpdates) -> BoardAdvanceCommit {
+        BoardAdvanceCommit {
+            board_key: self.key.clone(),
+            store_dir: self.target.entry.dir.clone(),
+            caller: self.caller.clone(),
+            updates,
         }
     }
-    if let Some(bound) = &session.cursor_file
-        && !disk_commits.is_empty()
-    {
-        let cancel = session.detached.git.cancellation().map(Arc::as_ref);
-        let persist_ctx = CursorPersistCtx {
-            expected_caller: &bound.caller_binding,
-            expected_filter: &session.filter,
-            now_ms: now,
-            deadline: session.overall_deadline,
-            cancel,
-            failpoints: &session.detached.failpoints,
+}
+
+pub(super) fn apply_silent_updates(
+    session: &mut WatchSession,
+    mut updates: SessionUpdates,
+    now: u64,
+) -> Result<(), Failure> {
+    let mut disk_commits = Vec::new();
+    for board in &mut session.boards {
+        let Some(update) = updates.remove(&board.key) else {
+            continue;
         };
-        bound.handle.persist_advances(&persist_ctx, &disk_commits)?;
+        board.apply_silent(&update);
+        if session.cursor_file.is_some() {
+            disk_commits.push(board.commit(update));
+        }
+    }
+    if let Some(bound) = &session.cursor_file {
+        bound.persist_advances(now, &disk_commits)?;
     }
     Ok(())
 }
 
 pub(super) fn commit_flushed_event(
     session: &mut WatchSession,
-    event: &WatchEvent,
-    updates: &mut SilentUpdates,
+    event: WatchEvent,
+    updates: &mut SessionUpdates,
     now: u64,
 ) -> Result<(), Failure> {
     let Some(board) = session.boards.iter_mut().find(|b| b.key == event.board_key) else {
         return Ok(());
     };
-    let silent = updates.silent_tracks.remove(&board.key).unwrap_or_default();
-    let owned = updates
-        .owned_active_sync
-        .remove(&board.key)
-        .unwrap_or_default();
-    for (tid, state) in &silent {
-        board
-            .watch_state
-            .watched_threads
-            .entry(*tid)
-            .or_insert_with(|| state.clone());
-    }
-    for (tid, items) in &owned {
-        apply_owned_active_sync_in_memory(
-            &mut board.watch_state,
-            &board.last_projection,
-            *tid,
-            items,
-        );
-    }
+    let mut update = updates.remove(&board.key).unwrap_or_default();
+    board.apply_silent(&update);
     apply_watch_advance(
         &mut board.watch_state,
         &board.last_projection,
@@ -361,65 +317,31 @@ pub(super) fn commit_flushed_event(
         now,
     );
     if let Some(bound) = &session.cursor_file {
-        let commit = BoardAdvanceCommit {
-            board_key: board.key.clone(),
-            store_dir: board.target.entry.dir.clone(),
-            detached: Arc::clone(&session.detached),
-            caller: board.caller.clone(),
-            advances: vec![event.advance.clone()],
-            silent_tracks: silent,
-            owned_active_sync: owned,
-            fallback_seed: None,
-        };
-        let cancel = session.detached.git.cancellation().map(Arc::as_ref);
-        let persist_ctx = CursorPersistCtx {
-            expected_caller: &bound.caller_binding,
-            expected_filter: &session.filter,
-            now_ms: now,
-            deadline: session.overall_deadline,
-            cancel,
-            failpoints: &session.detached.failpoints,
-        };
-        bound.handle.persist_advances(&persist_ctx, &[commit])?;
+        update.advances.push(event.advance);
+        bound.persist_advances(now, &[board.commit(update)])?;
     }
     Ok(())
 }
 
 pub(super) fn build_batch_commits(
     session: &WatchSession,
-    events: &[WatchEvent],
-    mut updates: SilentUpdates,
+    collected: CollectedSession,
 ) -> Vec<BoardAdvanceCommit> {
-    let mut by_board: BTreeMap<BoardKey, Vec<WatchAdvance>> = BTreeMap::new();
-    for event in events {
-        by_board
-            .entry(event.board_key.clone())
+    let mut updates = collected.silent;
+    for event in collected.events {
+        updates
+            .entry(event.board_key)
             .or_default()
-            .push(event.advance.clone());
+            .advances
+            .push(event.advance);
     }
     session
         .boards
         .iter()
         .filter_map(|board| {
-            let advances = by_board.remove(&board.key).unwrap_or_default();
-            let silent = updates.silent_tracks.remove(&board.key).unwrap_or_default();
-            let owned = updates
-                .owned_active_sync
+            updates
                 .remove(&board.key)
-                .unwrap_or_default();
-            if advances.is_empty() && silent.is_empty() && owned.is_empty() {
-                return None;
-            }
-            Some(BoardAdvanceCommit {
-                board_key: board.key.clone(),
-                store_dir: board.target.entry.dir.clone(),
-                detached: Arc::clone(&session.detached),
-                caller: board.caller.clone(),
-                advances,
-                silent_tracks: silent,
-                owned_active_sync: owned,
-                fallback_seed: None,
-            })
+                .map(|update| board.commit(update))
         })
         .collect()
 }

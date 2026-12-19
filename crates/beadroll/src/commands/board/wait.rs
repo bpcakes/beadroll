@@ -19,9 +19,7 @@ use super::{
 };
 use crate::commands::{Delivered, Failure, StreamSink, StreamWrite, Streamed};
 use cursor_codec::{BoardKey, BoardWatchState, WaitCursorFile, WaitFilter};
-use cursor_file::{
-    BoundCursorFile, CursorFileHandle, CursorPersistCtx, PerBoardFallback, compute_caller_binding,
-};
+use cursor_file::{BoundCursorFile, CursorFileHandle, PerBoardFallback, compute_caller_binding};
 use detect::{SeedBoardInput, seed_board_watch_state};
 use poll::{
     BackoffKind, PollContext, check_wait_limits, is_fatal_limit_error, open_board_with_limits,
@@ -72,16 +70,12 @@ pub(crate) fn wait(
         &init,
         args.as_handle.as_deref(),
         selected.machine_handle.as_deref(),
+        &resolved.filter,
         overall_deadline,
     )?;
 
     let loaded_file = match &cursor_file {
-        Some(bound) => bound.handle.load(
-            &bound.caller_binding,
-            &resolved.filter,
-            overall_deadline,
-            cancel,
-        )?,
+        Some(bound) => bound.load()?,
         None => None,
     };
 
@@ -102,18 +96,7 @@ pub(crate) fn wait(
     })?;
 
     if let Some(bound) = &cursor_file {
-        let persist_ctx = CursorPersistCtx {
-            expected_caller: &bound.caller_binding,
-            expected_filter: &resolved.filter,
-            now_ms: now,
-            deadline: overall_deadline,
-            cancel,
-            failpoints: &ctx.detached.failpoints,
-        };
-        let seeds: Vec<&BoardWatchState> = boards.iter().map(|b| &b.watch_state).collect();
-        bound
-            .handle
-            .persist_missing_baselines(&persist_ctx, &seeds)?;
+        bound.persist_missing_baselines(boards.iter().map(|b| &b.watch_state))?;
     }
 
     ctx.detached.failpoints.hit("wait.after-initial-seed");
@@ -157,6 +140,7 @@ fn bind_cursor_file(
     init: &setup::InitialPreparation,
     as_handle: Option<&std::ffi::OsStr>,
     machine_handle: Option<&str>,
+    filter: &WaitFilter,
     overall_deadline: Deadline,
 ) -> Result<Option<BoundCursorFile>, Failure> {
     let Some(handle) = cursor_handle else {
@@ -174,10 +158,12 @@ fn bind_cursor_file(
     };
     let caller_binding =
         compute_caller_binding(ctx, as_handle, machine_handle, fallback, overall_deadline)?;
-    Ok(Some(BoundCursorFile {
-        handle,
+    Ok(Some(handle.bind(
         caller_binding,
-    }))
+        filter,
+        Arc::clone(&ctx.detached),
+        overall_deadline,
+    )))
 }
 
 struct BuildTrackedInput<'a> {
@@ -368,22 +354,10 @@ fn run_single_batch(
                 freshness,
                 skipped: &session.skipped,
             });
-            if let Some(bound) = session.cursor_file.clone() {
-                let commits = build_batch_commits(session, &collected.events, collected.silent);
-                let filter = session.filter.clone();
-                let detached = Arc::clone(&session.detached);
-                let overall_deadline = session.overall_deadline;
+            if let Some(bound) = session.cursor_file.take() {
+                let commits = build_batch_commits(session, collected);
                 reply = reply.once_delivered(Some(Delivered::new(move || {
-                    let cancel = detached.git.cancellation().map(Arc::as_ref);
-                    let persist_ctx = CursorPersistCtx {
-                        expected_caller: &bound.caller_binding,
-                        expected_filter: &filter,
-                        now_ms: now,
-                        deadline: overall_deadline,
-                        cancel,
-                        failpoints: &detached.failpoints,
-                    };
-                    bound.handle.persist_advances(&persist_ctx, &commits)
+                    bound.persist_advances(now, &commits)
                 })));
             }
             return Ok(BoardCommandOutput::ok(reply));
@@ -409,7 +383,7 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
                 StreamWrite::Closed => return Ok(()),
                 StreamWrite::Written => {
                     let now = now_ms(&session.detached.clock);
-                    commit_flushed_event(session, &event, &mut collected.silent, now)?;
+                    commit_flushed_event(session, event, &mut collected.silent, now)?;
                 }
             }
         }

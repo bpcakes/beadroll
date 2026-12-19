@@ -4,8 +4,7 @@ use std::time::Duration;
 use beadroll_core::code::Code;
 use beadroll_store::{BoardIdentityMode, RegistryEntry};
 
-use super::super::cursor_codec::{BoardKey, BoardWatchState};
-use super::super::cursor_file::CursorPersistCtx;
+use super::super::cursor_codec::BoardKey;
 use super::super::detect::{SeedBoardInput, seed_board_watch_state};
 use super::super::poll::{
     BackoffKind, BoardPollOutcome, LoadedBoard, PollContext, PollTracker, is_fatal_limit_error,
@@ -41,7 +40,7 @@ pub(super) fn retry_pending_boards(
         parent_pid: session.parent_pid,
     };
     let mut still_pending = Vec::new();
-    let mut newly_seeded = Vec::new();
+    let first_new = session.boards.len();
     let now = now_ms(&session.detached.clock);
 
     for ((mut item, tracker), outcome) in pending.into_iter().zip(trackers).zip(outcomes) {
@@ -54,7 +53,6 @@ pub(super) fn retry_pending_boards(
                         if let Some(hint) = wake_hint {
                             *min_wake_hint = Some(min_wake_hint.map_or(hint, |cur| cur.min(hint)));
                         }
-                        newly_seeded.push(tracked.watch_state.clone());
                         session.skipped.retain(|s| s.board != tracked.target.alias);
                         session.boards.push(*tracked);
                     }
@@ -82,22 +80,9 @@ pub(super) fn retry_pending_boards(
     }
 
     session.pending_boards = still_pending;
-    if !newly_seeded.is_empty()
-        && let Some(bound) = &session.cursor_file
-    {
-        let cancel = session.detached.git.cancellation().map(Arc::as_ref);
-        let persist_ctx = CursorPersistCtx {
-            expected_caller: &bound.caller_binding,
-            expected_filter: &session.filter,
-            now_ms: now,
-            deadline: session.overall_deadline,
-            cancel,
-            failpoints: &session.detached.failpoints,
-        };
-        let refs: Vec<&BoardWatchState> = newly_seeded.iter().collect();
-        bound
-            .handle
-            .persist_missing_baselines(&persist_ctx, &refs)?;
+    if let Some(bound) = &session.cursor_file {
+        let newly_seeded = &session.boards[first_new..];
+        bound.persist_missing_baselines(newly_seeded.iter().map(|b| &b.watch_state))?;
     }
     Ok(())
 }

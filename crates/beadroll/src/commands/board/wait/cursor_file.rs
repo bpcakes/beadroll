@@ -8,10 +8,8 @@ use std::time::Duration;
 use beadroll_core::board::BoardCaller;
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::{Cancel, Deadline};
-use beadroll_store::{
-    BoardIdentityMode, BoardStore, Failpoints, Settings, load_board_snapshot_readonly,
-};
+use beadroll_git::Deadline;
+use beadroll_store::{BoardIdentityMode, BoardStore, Settings, load_board_snapshot_readonly};
 
 use super::cursor_codec::{
     BoardKey, BoardWatchState, WAIT_CURSOR_VERSION, WaitCursorFile, WaitFilter, WatchedThreadState,
@@ -22,7 +20,7 @@ use super::detect::{
 };
 use crate::commands::Failure;
 use crate::commands::board::{BoardContext, derive_identity_with_deadline};
-use fs_guard::PinnedCursorDir;
+use fs_guard::{DirLockGuard, PinnedCursorDir};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PerBoardFallback {
@@ -65,36 +63,41 @@ pub(super) fn compute_caller_binding(
 
 const CURSOR_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Debug)]
 pub(super) struct CursorFileHandle {
-    dir: Arc<PinnedCursorDir>,
+    dir: PinnedCursorDir,
 }
 
-#[derive(Clone, Debug)]
 pub(super) struct BoundCursorFile {
-    pub(super) handle: CursorFileHandle,
-    pub(super) caller_binding: String,
+    dir: PinnedCursorDir,
+    caller_binding: String,
+    filter: WaitFilter,
+    detached: Arc<Settings>,
+    deadline: Deadline,
 }
 
-#[derive(Clone)]
 pub(super) struct BoardAdvanceCommit {
     pub(super) board_key: BoardKey,
     pub(super) store_dir: String,
-    pub(super) detached: Arc<Settings>,
     pub(super) caller: BoardCaller,
+    pub(super) updates: BoardUpdates,
+}
+
+#[derive(Default)]
+pub(super) struct BoardUpdates {
     pub(super) advances: Vec<WatchAdvance>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
     pub(super) owned_active_sync: Vec<(EventId, Vec<OwnedActiveSync>)>,
-    pub(super) fallback_seed: Option<BoardWatchState>,
 }
 
-pub(super) struct CursorPersistCtx<'a> {
-    pub(super) expected_caller: &'a str,
-    pub(super) expected_filter: &'a WaitFilter,
-    pub(super) now_ms: u64,
-    pub(super) deadline: Deadline,
-    pub(super) cancel: Option<&'a Cancel>,
-    pub(super) failpoints: &'a Failpoints,
+impl BoardUpdates {
+    pub(super) fn track_missing_threads(&self, state: &mut BoardWatchState) {
+        for (tid, thread) in &self.silent_tracks {
+            state
+                .watched_threads
+                .entry(*tid)
+                .or_insert_with(|| thread.clone());
+        }
+    }
 }
 
 impl CursorFileHandle {
@@ -103,56 +106,66 @@ impl CursorFileHandle {
         caller_cwd: &Path,
         detached: &Settings,
     ) -> Result<Self, Failure> {
-        let bead_home = detached.home()?;
-        let pinned = PinnedCursorDir::resolve(raw_path, caller_cwd, bead_home)?;
-        Ok(Self {
-            dir: Arc::new(pinned),
-        })
+        let dir = PinnedCursorDir::resolve(raw_path, caller_cwd, detached.home()?)?;
+        Ok(Self { dir })
     }
 
-    pub(super) fn load(
-        &self,
-        expected_caller: &str,
-        expected_filter: &WaitFilter,
+    pub(super) fn bind(
+        self,
+        caller_binding: String,
+        filter: &WaitFilter,
+        detached: Arc<Settings>,
         deadline: Deadline,
-        cancel: Option<&Cancel>,
-    ) -> Result<Option<WaitCursorFile>, Failure> {
-        let lock_deadline = Deadline::after(CURSOR_LOCK_TIMEOUT).min(deadline);
-        let _guard = self.dir.lock_sibling(lock_deadline, cancel)?;
-        self.read_validated_locked(expected_caller, expected_filter)
+    ) -> BoundCursorFile {
+        BoundCursorFile {
+            dir: self.dir,
+            caller_binding,
+            filter: filter.clone(),
+            detached,
+            deadline,
+        }
+    }
+}
+
+impl BoundCursorFile {
+    fn lock(&self) -> Result<DirLockGuard, Failure> {
+        let lock_deadline = Deadline::after(CURSOR_LOCK_TIMEOUT).min(self.deadline);
+        let cancel = self.detached.git.cancellation().map(Arc::as_ref);
+        self.dir.lock_sibling(lock_deadline, cancel)
+    }
+
+    pub(super) fn load(&self) -> Result<Option<WaitCursorFile>, Failure> {
+        let _guard = self.lock()?;
+        self.read_validated_locked()
+    }
+
+    fn load_or_create_locked(&self) -> Result<WaitCursorFile, Failure> {
+        Ok(self
+            .read_validated_locked()?
+            .unwrap_or_else(|| WaitCursorFile {
+                version: WAIT_CURSOR_VERSION,
+                caller_binding: self.caller_binding.clone(),
+                filter: self.filter.clone(),
+                boards: BTreeMap::new(),
+            }))
     }
 
     /// Persist initial seeded baselines for any tracked boards absent from the cursor file so
     /// quiet or interrupted runs never lose their starting frontier on restart.
-    pub(super) fn persist_missing_baselines(
+    pub(super) fn persist_missing_baselines<'a>(
         &self,
-        ctx: &CursorPersistCtx<'_>,
-        seeds: &[&BoardWatchState],
+        seeds: impl ExactSizeIterator<Item = &'a BoardWatchState>,
     ) -> Result<(), Failure> {
-        if seeds.is_empty() {
+        if seeds.len() == 0 {
             return Ok(());
         }
-        let lock_deadline = Deadline::after(CURSOR_LOCK_TIMEOUT).min(ctx.deadline);
-        let _guard = self.dir.lock_sibling(lock_deadline, ctx.cancel)?;
-        let (mut file, existed) =
-            match self.read_validated_locked(ctx.expected_caller, ctx.expected_filter)? {
-                Some(existing) => (existing, true),
-                None => (
-                    WaitCursorFile {
-                        version: WAIT_CURSOR_VERSION,
-                        caller_binding: ctx.expected_caller.to_owned(),
-                        filter: ctx.expected_filter.clone(),
-                        boards: BTreeMap::new(),
-                    },
-                    false,
-                ),
-            };
-
-        let mut changed = !existed;
+        let _guard = self.lock()?;
+        let mut file = self.load_or_create_locked()?;
+        let mut changed = false;
         for seed in seeds {
             match file.boards.entry(seed.key.clone()) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert((*seed).clone());
+                    slot.insert(seed.clone());
                     changed = true;
                 }
                 std::collections::btree_map::Entry::Occupied(slot) => {
@@ -173,33 +186,25 @@ impl CursorFileHandle {
             return Ok(());
         }
         let bytes = encode_wait_cursor_file(&file)?;
-        self.dir.write_atomic_locked(&bytes, ctx.failpoints)
+        self.dir
+            .write_atomic_locked(&bytes, &self.detached.failpoints)
     }
 
     pub(super) fn persist_advances(
         &self,
-        ctx: &CursorPersistCtx<'_>,
+        now_ms: u64,
         commits: &[BoardAdvanceCommit],
     ) -> Result<(), Failure> {
         if commits.is_empty() {
             return Ok(());
         }
-        ctx.failpoints.hit("wait.cursor.before-persist");
-        let lock_deadline = Deadline::after(CURSOR_LOCK_TIMEOUT).min(ctx.deadline);
-        let _guard = self.dir.lock_sibling(lock_deadline, ctx.cancel)?;
-        let mut file = match self.read_validated_locked(ctx.expected_caller, ctx.expected_filter)? {
-            Some(existing) => existing,
-            None => WaitCursorFile {
-                version: WAIT_CURSOR_VERSION,
-                caller_binding: ctx.expected_caller.to_owned(),
-                filter: ctx.expected_filter.clone(),
-                boards: BTreeMap::new(),
-            },
-        };
+        self.detached.failpoints.hit("wait.cursor.before-persist");
+        let _guard = self.lock()?;
+        let mut file = self.load_or_create_locked()?;
 
         for commit in commits {
-            let mut settings = (*commit.detached).clone();
-            settings.git = commit.detached.git.tighten_limits(ctx.deadline, None);
+            let mut settings = (*self.detached).clone();
+            settings.git = self.detached.git.tighten_limits(self.deadline, None);
             let store = BoardStore::open(
                 Arc::new(settings),
                 &commit.store_dir,
@@ -219,21 +224,12 @@ impl CursorFileHandle {
             }
 
             let entry = match file.boards.entry(commit.board_key.clone()) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    let seed = commit
-                        .fallback_seed
-                        .clone()
-                        .unwrap_or_else(|| BoardWatchState {
-                            key: commit.board_key.clone(),
-                            caller_key: commit.caller.key().to_owned(),
-                            cursor: beadroll_core::board::BoardCursor::empty(
-                                &commit.caller,
-                                ctx.now_ms,
-                            ),
-                            watched_threads: BTreeMap::new(),
-                        });
-                    slot.insert(seed)
-                }
+                std::collections::btree_map::Entry::Vacant(slot) => slot.insert(BoardWatchState {
+                    key: commit.board_key.clone(),
+                    caller_key: commit.caller.key().to_owned(),
+                    cursor: beadroll_core::board::BoardCursor::empty(&commit.caller, now_ms),
+                    watched_threads: BTreeMap::new(),
+                }),
                 std::collections::btree_map::Entry::Occupied(slot) => {
                     let existing = slot.into_mut();
                     if existing.caller_key != commit.caller.key() {
@@ -250,35 +246,21 @@ impl CursorFileHandle {
                 }
             };
 
-            for (tid, silent_thread) in &commit.silent_tracks {
-                entry
-                    .watched_threads
-                    .entry(*tid)
-                    .or_insert_with(|| silent_thread.clone());
-            }
-            for (tid, owned_msgs) in &commit.owned_active_sync {
+            commit.updates.track_missing_threads(entry);
+            for (tid, owned_msgs) in &commit.updates.owned_active_sync {
                 apply_owned_active_sync_monotonic(entry, &fresh_proj, *tid, owned_msgs);
             }
-            for advance in &commit.advances {
-                apply_watch_advance_monotonic(
-                    entry,
-                    &fresh_proj,
-                    &commit.caller,
-                    advance,
-                    ctx.now_ms,
-                );
+            for advance in &commit.updates.advances {
+                apply_watch_advance_monotonic(entry, &fresh_proj, &commit.caller, advance, now_ms);
             }
         }
 
         let bytes = encode_wait_cursor_file(&file)?;
-        self.dir.write_atomic_locked(&bytes, ctx.failpoints)
+        self.dir
+            .write_atomic_locked(&bytes, &self.detached.failpoints)
     }
 
-    fn read_validated_locked(
-        &self,
-        expected_caller: &str,
-        expected_filter: &WaitFilter,
-    ) -> Result<Option<WaitCursorFile>, Failure> {
+    fn read_validated_locked(&self) -> Result<Option<WaitCursorFile>, Failure> {
         let Some(bytes) = self.dir.read_locked()? else {
             return Ok(None);
         };
@@ -287,25 +269,25 @@ impl CursorFileHandle {
             err.message = format!("{}: {}", display.display(), err.message);
             err
         })?;
-        if file.caller_binding != expected_caller {
+        if file.caller_binding != self.caller_binding {
             return Err(Failure::new(
                 Code::Validation,
                 format!(
                     "--cursor-file {} is bound to caller {:?}, not {:?}",
                     display.display(),
                     file.caller_binding,
-                    expected_caller
+                    self.caller_binding
                 ),
             ));
         }
-        if file.filter != *expected_filter {
+        if file.filter != self.filter {
             return Err(Failure::new(
                 Code::Validation,
                 format!(
                     "--cursor-file {} is bound to filter {:?}, not {:?}",
                     display.display(),
                     file.filter.describe(),
-                    expected_filter.describe()
+                    self.filter.describe()
                 ),
             ));
         }
