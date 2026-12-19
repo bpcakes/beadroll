@@ -344,15 +344,19 @@ fn conflicting_remote_message_is_not_a_bridge_even_when_one_variant_matches() {
     assert_eq!(plan.quarantined[0].event_id, Some(child));
 }
 
+fn malformed_event(bytes: Vec<u8>) -> Vec<u8> {
+    String::from_utf8(bytes)
+        .unwrap()
+        .replace(r#""deps":[]"#, r#""deps":false"#)
+        .into_bytes()
+}
+
 #[test]
 fn malformed_local_records_cannot_supply_or_obscure_a_surviving_identity() {
     let old = ReplicaId::from_u32(1);
     let [root, child] = [1, 2].map(|n| minted_id(100, n));
     let remote = enc(root, old, vec![], thread_open("dev", "remote"));
-    let malformed = String::from_utf8(enc(root, old, vec![], thread_open("dev", "local")))
-        .unwrap()
-        .replace(r#""deps":[]"#, r#""deps":false"#)
-        .into_bytes();
+    let malformed = malformed_event(enc(root, old, vec![], thread_open("dev", "local")));
     let response = enc(child, old, vec![root], reply(root, "reply"));
     let mixed = rekey_divergent_lines(
         [malformed.clone(), remote.clone(), response.clone()].concat(),
@@ -367,4 +371,42 @@ fn malformed_local_records_cannot_supply_or_obscure_a_surviving_identity() {
     assert!(invalid.reemitted_lines.is_empty());
     assert_eq!(invalid.quarantined.len(), 2);
     assert_eq!(invalid.quarantined[1].event_id, Some(child));
+}
+
+#[test]
+fn malformed_local_id_cannot_bridge_via_a_conflict_across_remote_replicas() {
+    let old = ReplicaId::from_u32(1);
+    let new = ReplicaId::from_u32(2);
+    let other = ReplicaId::from_u32(3);
+    let [root, msg, child] = [1, 2, 3].map(|n| minted_id(100, n));
+    let remote = SegmentData {
+        file: "000001.jsonl".to_owned(),
+        bytes: [
+            enc(root, old, vec![], thread_open("dev", "shared")),
+            enc(msg, old, vec![root], reply(root, "first")),
+        ]
+        .concat(),
+    };
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&remote.bytes, old, &remote.file);
+    journal.add_segment(
+        &enc(msg, other, vec![root], reply(root, "second")),
+        other,
+        "foreign",
+    );
+    let surviving = journal.replay();
+    assert!(surviving.ancestry().reaches(msg, root));
+    let local = SegmentData {
+        file: remote.file.clone(),
+        bytes: [
+            malformed_event(enc(msg, old, vec![], thread_open("dev", "local"))),
+            enc(child, old, vec![msg], reply(root, "local reply")),
+        ]
+        .concat(),
+    };
+    let diff = diff_replica_segments(&[local], &[remote]);
+    let plan = plan_board_rekey(&surviving, old, new, &diff, |ms| minted_id(ms, 4));
+    assert!(plan.reemitted_lines.is_empty());
+    assert_eq!(plan.quarantined.len(), 2);
+    assert_eq!(plan.quarantined[1].event_id, Some(child));
 }

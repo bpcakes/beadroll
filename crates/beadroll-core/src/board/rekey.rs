@@ -3,6 +3,8 @@ mod remap;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use indexmap::IndexMap;
+
 use super::ancestry::{PlacedKind, StrictPastClock, maximal_ids};
 use super::batch::{BoardBatch, encode_board_batch};
 use super::digest::normal_content_digest;
@@ -49,6 +51,8 @@ impl BoardRekeyPlan {
             .count()
     }
 }
+
+type HomeRecords = IndexMap<EventId, BTreeMap<[u8; 32], HomeVariant>>;
 
 struct HomeVariant {
     record: ParsedHomeRecord,
@@ -158,20 +162,8 @@ fn collect_candidates(
 ) -> CollectedCandidates {
     let mut quarantined = Vec::new();
     let mut blocked_survivors = BTreeSet::new();
-    let mut seen_order: Vec<EventId> = Vec::new();
-    let mut home_by_id: BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>> = BTreeMap::new();
-
-    for line in &diff.lines {
-        collect_candidate_line(
-            line,
-            old_replica,
-            &mut seen_order,
-            &mut home_by_id,
-            &mut blocked_survivors,
-            &mut quarantined,
-        );
-    }
-
+    let home_by_id =
+        collect_home_records(diff, old_replica, &mut blocked_survivors, &mut quarantined);
     let mut own_deps: BTreeMap<EventId, Box<[EventId]>> = BTreeMap::new();
     let mut candidate_ids: BTreeSet<EventId> = BTreeSet::new();
     let mut candidates: Vec<CandidateEvent> = Vec::new();
@@ -180,13 +172,10 @@ fn collect_candidates(
         !home_by_id.contains_key(id)
             && ancestry
                 .get(*id)
-                .is_some_and(|ev| ev.replica == Some(old_replica))
+                .is_some_and(|ev| ev.kind == PlacedKind::StandIn || ev.replica == Some(old_replica))
     });
 
-    for id in seen_order {
-        let Some(variants) = home_by_id.remove(&id) else {
-            continue;
-        };
+    for (id, variants) in home_by_id {
         candidate_ids.insert(id);
         let placed = ancestry.get(id);
         if variants.len() > 1 {
@@ -274,54 +263,53 @@ fn collect_candidates(
     }
 }
 
-fn collect_candidate_line(
-    line: &CandidateLine,
+fn collect_home_records(
+    diff: &ReplicaSegmentDiff,
     old_replica: ReplicaId,
-    seen_order: &mut Vec<EventId>,
-    home_by_id: &mut BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>>,
     invalid_ids: &mut BTreeSet<EventId>,
     quarantined: &mut Vec<QuarantinedLine>,
-) {
-    match parse_board_line(&line.raw, old_replica) {
-        ParsedLine::Blank => {}
-        ParsedLine::Invalid { event, problem } => {
-            invalid_ids.extend(event);
-            if line.origin == CandidateOrigin::UnpublishedSuffix {
-                quarantined.push(QuarantinedLine {
-                    file: line.file.clone(),
-                    event_id: event,
-                    raw: line.raw.clone(),
-                    reason: problem,
-                });
-            }
-        }
-        ParsedLine::Home(record) => {
-            let record = *record;
-            let id = record.id;
-            let digest = normal_content_digest(&record.raw);
-            let entry = home_by_id.entry(id).or_insert_with(|| {
-                seen_order.push(id);
-                BTreeMap::new()
-            });
-            if let Some(existing) = entry.get_mut(&digest) {
-                if line.origin == CandidateOrigin::PublishedPrefix {
-                    existing.origin = CandidateOrigin::PublishedPrefix;
+) -> HomeRecords {
+    let mut home_by_id = HomeRecords::new();
+    for line in &diff.lines {
+        match parse_board_line(&line.raw, old_replica) {
+            ParsedLine::Blank => {}
+            ParsedLine::Invalid { event, problem } => {
+                invalid_ids.extend(event);
+                if line.origin == CandidateOrigin::UnpublishedSuffix {
+                    quarantined.push(QuarantinedLine {
+                        file: line.file.clone(),
+                        event_id: event,
+                        raw: line.raw.clone(),
+                        reason: problem,
+                    });
                 }
-                existing.matches_remote |= line.matches_remote;
-                return;
             }
-            entry.insert(
-                digest,
-                HomeVariant {
-                    record,
-                    file: line.file.clone(),
-                    raw: line.raw.clone(),
-                    origin: line.origin,
-                    matches_remote: line.matches_remote,
-                },
-            );
+            ParsedLine::Home(record) => {
+                let record = *record;
+                let id = record.id;
+                let digest = normal_content_digest(&record.raw);
+                let entry = home_by_id.entry(id).or_default();
+                if let Some(existing) = entry.get_mut(&digest) {
+                    if line.origin == CandidateOrigin::PublishedPrefix {
+                        existing.origin = CandidateOrigin::PublishedPrefix;
+                    }
+                    existing.matches_remote |= line.matches_remote;
+                    continue;
+                }
+                entry.insert(
+                    digest,
+                    HomeVariant {
+                        record,
+                        file: line.file.clone(),
+                        raw: line.raw.clone(),
+                        origin: line.origin,
+                        matches_remote: line.matches_remote,
+                    },
+                );
+            }
         }
     }
+    home_by_id
 }
 
 fn walk_own_past(
