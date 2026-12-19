@@ -131,6 +131,7 @@ fn a_board_line_can_span_multiple_socket_datagrams() {
     let mut buf = [0; 4096];
     while received.len() < line.len() {
         let n = reader.recv(&mut buf).unwrap();
+        assert!((1..line.len()).contains(&n), "expected several datagrams");
         received.extend_from_slice(&buf[..n]);
     }
     assert_eq!(received, line.as_bytes());
