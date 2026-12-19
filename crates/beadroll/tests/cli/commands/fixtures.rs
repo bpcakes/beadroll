@@ -1,6 +1,7 @@
 pub(crate) mod races;
 
 use std::collections::BTreeSet;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,16 @@ use beadroll_test_support::{
     GIT_IDENTITY, Json, Machine, Run, Sandbox, code, compact_json, git, git_command, json,
     json_line, parse_json, path_text, run_within,
 };
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+pub(super) fn make_pty_pair() -> (OwnedFd, PathBuf) {
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
+    grantpt(&master).expect("grantpt");
+    unlockpt(&master).expect("unlockpt");
+    let name = ptsname(&master, Vec::new()).expect("ptsname");
+    let path = PathBuf::from(name.to_str().expect("utf-8 pts path"));
+    (master, path)
+}
 
 pub(crate) const HELP_COMMANDS: [&str; 44] = [
     "init",

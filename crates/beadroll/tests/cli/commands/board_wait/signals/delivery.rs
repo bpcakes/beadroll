@@ -1,5 +1,6 @@
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use rustix::process::{Signal, kill_process};
 
 use super::super::BoardEnv;
 use super::{ReapOnDrop, board_dir, init_board, populate_large_backlog, post_msg};
+use crate::commands::fixtures::make_pty_pair;
 
 fn board_args(command: &str) -> [&str; 7] {
     [
@@ -105,6 +107,52 @@ fn structured_wait_and_read_honor_signals_on_stalled_stdout() {
             }
         }
     }
+}
+
+fn batch_on_terminal(sandbox: &Sandbox, env: &BoardEnv, timeout: &str) -> (ReapOnDrop, File) {
+    let (master, path) = make_pty_pair();
+    let slave = File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(path)
+        .unwrap();
+    let child = board_command(sandbox, env, "wait")
+        .args(["--json", "--inbox", "--timeout", timeout])
+        .stdin(Stdio::null())
+        .stdout(slave)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    (ReapOnDrop::new(child), File::from(master))
+}
+
+#[test]
+fn wait_delivers_a_large_batch_to_a_draining_terminal_and_interrupts_a_stalled_one() {
+    let sandbox = crate::sandbox();
+    let env = init_board(&sandbox.root().join("batch-tty"), "alpha", "alp");
+    populate_large_backlog(&env.work, &env.home, 8, 50_000);
+    let (mut child, terminal) = batch_on_terminal(&sandbox, &env, "3s");
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        BufReader::new(terminal).read_line(&mut line).unwrap();
+        line
+    });
+    let status = exited_within(child.as_mut(), Duration::from_secs(8)).unwrap();
+    assert!(status.success(), "{status}");
+    let line = reader.join().unwrap();
+    assert!(line.len() > 400_000);
+    assert_eq!(parse_json(line.trim()).unwrap()["count"].as_i64(), Some(9));
+
+    let (mut child, mut terminal) = batch_on_terminal(&sandbox, &env, "inf");
+    let flags = fcntl_getfl(&terminal).unwrap();
+    fcntl_setfl(&terminal, flags | OFlags::NONBLOCK).unwrap();
+    wait_until("terminal output", Duration::from_secs(6), || {
+        matches!(terminal.read(&mut [0]), Ok(1))
+    });
+    kill_process(child.pid(), Signal::TERM).unwrap();
+    let status = exited_within(child.as_mut(), Duration::from_secs(6)).unwrap();
+    assert_eq!(status.code(), Some(130));
 }
 
 fn paused_delivery(

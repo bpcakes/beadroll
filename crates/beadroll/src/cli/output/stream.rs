@@ -16,14 +16,8 @@ use crate::cli::report::format_warning;
 use crate::commands::{Failure, OutputMode, StreamSink, StreamWrite, Streamed};
 
 const DIRECT_CHUNK_BYTES: usize = 64 * 1024;
-const PIPE_CHUNK_BYTES: usize = 512;
+const WORKER_CHUNK_BYTES: usize = 512;
 const STDERR_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WritePolicy {
-    Direct { chunk: usize },
-    Worker { chunk: usize },
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkerState {
@@ -35,29 +29,6 @@ enum WorkerState {
 enum ReadinessMode {
     PollBeforeWrite,
     DirectWrite,
-}
-
-fn write_policy_for(fd: BorrowedFd<'_>) -> WritePolicy {
-    let file_type = rustix::fs::fstat(fd)
-        .map(|stat| FileType::from_raw_mode(stat.st_mode))
-        .ok();
-    match file_type {
-        Some(FileType::RegularFile) => WritePolicy::Direct {
-            chunk: DIRECT_CHUNK_BYTES,
-        },
-        Some(FileType::CharacterDevice) => {
-            if rustix::termios::isatty(fd) {
-                WritePolicy::Worker { chunk: 1 }
-            } else {
-                WritePolicy::Direct {
-                    chunk: DIRECT_CHUNK_BYTES,
-                }
-            }
-        }
-        Some(FileType::Fifo | FileType::Socket) | None | Some(_) => WritePolicy::Worker {
-            chunk: PIPE_CHUNK_BYTES,
-        },
-    }
 }
 
 fn write_chunks(
@@ -214,25 +185,25 @@ impl Drop for WorkerWriter {
     }
 }
 
-enum FdWriterBackend {
-    Direct { chunk: usize },
+enum CancellableFdWriter {
+    Direct,
     Worker(Box<WorkerWriter>),
-}
-
-struct CancellableFdWriter {
-    backend: FdWriterBackend,
 }
 
 impl CancellableFdWriter {
     fn new(fd: BorrowedFd<'_>) -> Result<Self, Failure> {
-        let backend =
-            match write_policy_for(fd) {
-                WritePolicy::Direct { chunk } => FdWriterBackend::Direct { chunk },
-                WritePolicy::Worker { chunk } => FdWriterBackend::Worker(Box::new(
-                    WorkerWriter::new(fd, chunk, ReadinessMode::PollBeforeWrite)?,
-                )),
-            };
-        Ok(Self { backend })
+        let file_type = rustix::fs::fstat(fd)
+            .map(|stat| FileType::from_raw_mode(stat.st_mode))
+            .ok();
+        match file_type {
+            Some(FileType::RegularFile) => Ok(Self::Direct),
+            Some(FileType::CharacterDevice) if !rustix::termios::isatty(fd) => Ok(Self::Direct),
+            _ => Ok(Self::Worker(Box::new(WorkerWriter::new(
+                fd,
+                WORKER_CHUNK_BYTES,
+                ReadinessMode::PollBeforeWrite,
+            )?))),
+        }
     }
 
     fn write_all(
@@ -241,11 +212,15 @@ impl CancellableFdWriter {
         git_env: &Env,
         payload: Vec<u8>,
     ) -> Result<StreamWrite, Failure> {
-        match &mut self.backend {
-            FdWriterBackend::Direct { chunk } => {
-                write_chunks(fd, git_env, &payload, *chunk, ReadinessMode::DirectWrite)
-            }
-            FdWriterBackend::Worker(worker) => worker.write_all(git_env, payload),
+        match self {
+            Self::Direct => write_chunks(
+                fd,
+                git_env,
+                &payload,
+                DIRECT_CHUNK_BYTES,
+                ReadinessMode::DirectWrite,
+            ),
+            Self::Worker(worker) => worker.write_all(git_env, payload),
         }
     }
 }
@@ -432,9 +407,12 @@ mod tests {
         let env = Env::new([], None, std::env::temp_dir())
             .unwrap()
             .with_deadline(Deadline::after(Duration::from_millis(80)), cancel);
-        let mut worker =
-            WorkerWriter::new(writer.as_fd(), PIPE_CHUNK_BYTES, ReadinessMode::DirectWrite)
-                .unwrap();
+        let mut worker = WorkerWriter::new(
+            writer.as_fd(),
+            WORKER_CHUNK_BYTES,
+            ReadinessMode::DirectWrite,
+        )
+        .unwrap();
         let err = worker
             .write_all(&env, b"{\"type\":\"message\"}\n".to_vec())
             .unwrap_err();

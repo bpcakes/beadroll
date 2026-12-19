@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::process::Stdio;
@@ -10,21 +10,12 @@ use beadroll_store::layout;
 use beadroll_test_support::{Sandbox, exited_within};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{Errno, dup, write};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
 use super::{init_board, init_git_checkout, make_bare_remote, store_dir_for};
+use crate::commands::fixtures::make_pty_pair;
 
 fn has_nonblock(fd: impl AsFd) -> bool {
     fcntl_getfl(fd).unwrap().contains(OFlags::NONBLOCK)
-}
-
-pub(super) fn make_pty_pair() -> (OwnedFd, std::path::PathBuf) {
-    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
-    grantpt(&master).expect("grantpt");
-    unlockpt(&master).expect("unlockpt");
-    let name = ptsname(&master, Vec::new()).expect("ptsname");
-    let path = std::path::PathBuf::from(name.to_str().expect("utf-8 pts path"));
-    (master, path)
 }
 
 fn fill_nonblocking_fd(fd: impl AsFd) {

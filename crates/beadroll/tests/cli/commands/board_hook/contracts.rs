@@ -12,8 +12,9 @@ use beadroll_test_support::{
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
-use super::io_bounds::{make_pty_pair, run_hook_with_stdio, setup_hook_board};
+use super::io_bounds::{run_hook_with_stdio, setup_hook_board};
 use super::{backdate_last_sync, init_board, init_git_checkout, make_bare_remote, store_dir_for};
+use crate::commands::fixtures::make_pty_pair;
 
 fn prepend_path(dir: &Path) -> String {
     let existing = std::env::var("PATH").unwrap_or_default();
