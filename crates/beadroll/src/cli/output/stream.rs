@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::mpsc;
@@ -16,7 +19,7 @@ use crate::cli::report::format_warning;
 use crate::commands::{Failure, OutputMode, StreamSink, StreamWrite, Streamed};
 
 const DIRECT_CHUNK_BYTES: usize = 64 * 1024;
-const WORKER_CHUNK_BYTES: usize = 16 * 1024;
+const WORKER_CHUNK_BYTES: usize = 512;
 const STDERR_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,12 +43,12 @@ fn write_chunks(
 ) -> Result<StreamWrite, Failure> {
     let mut remaining = data;
     while !remaining.is_empty() {
-        git_env.check().map_err(beadroll_store::Error::from)?;
         if mode == ReadinessMode::PollBeforeWrite {
             git_env
                 .wait_fd(&fd, PollFlags::OUT)
                 .map_err(beadroll_store::Error::from)?;
         }
+        git_env.check().map_err(beadroll_store::Error::from)?;
         let want = remaining.len().min(chunk_limit);
         match rustix::io::write(fd, &remaining[..want]) {
             Ok(0) => {
@@ -195,15 +198,20 @@ impl CancellableFdWriter {
         let file_type = rustix::fs::fstat(fd)
             .map(|stat| FileType::from_raw_mode(stat.st_mode))
             .ok();
-        match file_type {
-            Some(FileType::RegularFile) => Ok(Self::Direct),
-            Some(FileType::CharacterDevice) if !rustix::termios::isatty(fd) => Ok(Self::Direct),
-            _ => Ok(Self::Worker(Box::new(WorkerWriter::new(
-                fd,
-                WORKER_CHUNK_BYTES,
-                ReadinessMode::PollBeforeWrite,
-            )?))),
-        }
+        let chunk = match file_type {
+            Some(FileType::RegularFile) => return Ok(Self::Direct),
+            Some(FileType::CharacterDevice) if !rustix::termios::isatty(fd) => {
+                return Ok(Self::Direct);
+            }
+            // A larger blocking write can finish a line after its deadline when the pipe drains.
+            Some(FileType::Fifo) => rustix::pipe::PIPE_BUF,
+            _ => WORKER_CHUNK_BYTES,
+        };
+        Ok(Self::Worker(Box::new(WorkerWriter::new(
+            fd,
+            chunk,
+            ReadinessMode::PollBeforeWrite,
+        )?)))
     }
 
     fn write_all(
@@ -330,148 +338,4 @@ pub(crate) fn run_stream(
         stdout_writer: None,
     };
     streamed.run(&mut sink)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::Read as _;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use beadroll_core::code::Code;
-    use beadroll_git::{Cancel, Deadline, Env};
-    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-
-    use super::*;
-    use crate::commands::ExitKind;
-
-    fn write_fd_cancellable(
-        fd: BorrowedFd<'_>,
-        git_env: &Env,
-        data: &[u8],
-    ) -> Result<StreamWrite, Failure> {
-        let mut writer = CancellableFdWriter::new(fd)?;
-        writer.write_all(fd, git_env, data.to_vec())
-    }
-
-    fn fill_pipe(writer: BorrowedFd<'_>) {
-        let orig = fcntl_getfl(writer).unwrap();
-        fcntl_setfl(writer, orig | OFlags::NONBLOCK).unwrap();
-        let chunk = [b'x'; 4096];
-        loop {
-            match rustix::io::write(writer, &chunk) {
-                Ok(0) | Err(Errno::AGAIN) => break,
-                Ok(_) | Err(Errno::INTR) => continue,
-                Err(err) => panic!("unexpected error filling pipe: {err}"),
-            }
-        }
-        fcntl_setfl(writer, orig).unwrap();
-    }
-
-    #[test]
-    fn write_fd_cancellable_wakes_immediately_on_cancel_when_pipe_is_full() {
-        let (reader, writer) = rustix::pipe::pipe().unwrap();
-        fill_pipe(writer.as_fd());
-
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let env = Env::new([], None, std::env::temp_dir())
-            .unwrap()
-            .with_deadline(
-                Deadline::after(Duration::from_secs(30)),
-                Arc::clone(&cancel),
-            );
-        let (sync_r, sync_w) = rustix::pipe::pipe().unwrap();
-
-        let err = std::thread::scope(|scope| {
-            let cancel_bg = Arc::clone(&cancel);
-            scope.spawn(move || {
-                let mut byte = [0u8; 1];
-                let _ = rustix::io::read(&sync_r, &mut byte);
-                cancel_bg.cancel();
-            });
-            let _ = rustix::io::write(&sync_w, b"1");
-            write_fd_cancellable(writer.as_fd(), &env, b"{\"type\":\"message\"}\n").unwrap_err()
-        });
-        drop(reader);
-        assert_eq!(err.exit_kind(), ExitKind::Interrupted, "{err:?}");
-    }
-
-    #[test]
-    fn worker_writer_cancels_even_when_blocking_write_stalls_after_readiness_race() {
-        let (reader, writer) = rustix::pipe::pipe().unwrap();
-        fill_pipe(writer.as_fd());
-
-        // Simulate the shared-pipe readiness race: worker enters blocking `write(2)` directly
-        // on a full blocking pipe without `poll` stopping it first.
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let env = Env::new([], None, std::env::temp_dir())
-            .unwrap()
-            .with_deadline(Deadline::after(Duration::from_millis(80)), cancel);
-        let mut worker = WorkerWriter::new(
-            writer.as_fd(),
-            WORKER_CHUNK_BYTES,
-            ReadinessMode::DirectWrite,
-        )
-        .unwrap();
-        let err = worker
-            .write_all(&env, b"{\"type\":\"message\"}\n".to_vec())
-            .unwrap_err();
-        drop(reader);
-        assert_eq!(err.code, Code::Timeout, "{err:?}");
-    }
-
-    #[test]
-    fn write_fd_cancellable_times_out_when_pipe_stays_full() {
-        let (reader, writer) = rustix::pipe::pipe().unwrap();
-        fill_pipe(writer.as_fd());
-
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let env = Env::new([], None, std::env::temp_dir())
-            .unwrap()
-            .with_deadline(Deadline::after(Duration::from_millis(60)), cancel);
-
-        let err =
-            write_fd_cancellable(writer.as_fd(), &env, b"{\"type\":\"message\"}\n").unwrap_err();
-        drop(reader);
-        assert_eq!(err.code, Code::Timeout, "{err:?}");
-    }
-
-    #[test]
-    fn write_fd_cancellable_returns_closed_on_epipe() {
-        let (reader, writer) = rustix::pipe::pipe().unwrap();
-        drop(reader);
-
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let env = Env::new([], None, std::env::temp_dir())
-            .unwrap()
-            .with_deadline(Deadline::after(Duration::from_secs(5)), cancel);
-
-        let result =
-            write_fd_cancellable(writer.as_fd(), &env, b"{\"type\":\"message\"}\n").unwrap();
-        assert_eq!(result, StreamWrite::Closed);
-    }
-
-    #[test]
-    fn write_fd_cancellable_delivers_large_multi_chunk_payload_intact() {
-        let (reader, writer) = rustix::pipe::pipe().unwrap();
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let env = Env::new([], None, std::env::temp_dir())
-            .unwrap()
-            .with_deadline(Deadline::after(Duration::from_secs(10)), cancel);
-
-        let payload = format!("{}\n", "a".repeat(70_000));
-        let received = std::thread::scope(|scope| {
-            let reader_handle = scope.spawn(move || {
-                let mut file = std::fs::File::from(reader);
-                let mut out = Vec::new();
-                file.read_to_end(&mut out).unwrap();
-                out
-            });
-            let written = write_fd_cancellable(writer.as_fd(), &env, payload.as_bytes()).unwrap();
-            assert_eq!(written, StreamWrite::Written);
-            drop(writer);
-            reader_handle.join().unwrap()
-        });
-        assert_eq!(received, payload.as_bytes());
-    }
 }
