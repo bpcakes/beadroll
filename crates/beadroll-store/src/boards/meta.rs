@@ -8,7 +8,8 @@ use beadroll_git::Oid;
 use super::binding::BoardBinding;
 use super::io::{
     MAX_BOARD_META_BYTES, PreparedBoardFile, encode_u64, has_control, optional_str,
-    read_regular_json, remove_existing_atomic, require_str, require_u64, write_existing_atomic,
+    read_regular_json, regular_file_exists, remove_existing_atomic, require_str, require_u64,
+    write_existing_atomic,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
@@ -232,6 +233,14 @@ pub struct UncertainPush {
 }
 
 impl UncertainPush {
+    pub(super) fn exists(store_dir: &Path) -> Result<bool, Error> {
+        regular_file_exists(
+            store_dir,
+            layout::BOARD_UNCERTAIN_PUSH,
+            layout::BOARD_UNCERTAIN_PUSH,
+        )
+    }
+
     pub fn read(store_dir: &Path) -> Result<Option<Self>, Error> {
         let path = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
         let Some(obj) = read_regular_json(&path, MAX_BOARD_META_BYTES)? else {

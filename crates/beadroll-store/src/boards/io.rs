@@ -125,18 +125,7 @@ impl PreparedBoardFile {
                 )));
             }
         }
-        match rustix::fs::statat(&dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {}
-            Ok(_) => {
-                return Err(IoError::at(
-                    &io::Error::new(io::ErrorKind::InvalidInput, "target is not a regular file"),
-                    &target_path,
-                )
-                .into());
-            }
-            Err(rustix::io::Errno::NOENT) => {}
-            Err(err) => return Err(IoError::at(&io::Error::from(err), &target_path).into()),
-        }
+        regular_file_exists_at(&dir_fd, file_name, &target_path, "target")?;
         let (file, temp) = TempFile::create_private(
             dir_fd,
             Path::new(file_name),
@@ -246,18 +235,29 @@ pub(super) fn write_existing_cache_parts(
     write_existing_cache_parts_in_dir(&dir_fd, dir, file_name, parts, failpoints)
 }
 
-pub(super) fn regular_file_exists(dir: &Path, file_name: &str) -> Result<bool, Error> {
+pub(super) fn regular_file_exists(dir: &Path, file_name: &str, label: &str) -> Result<bool, Error> {
     let dir_fd = open_existing_dir_nofollow(dir)?;
-    let path = dir.join(file_name);
-    match rustix::fs::statat(&dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+    regular_file_exists_at(&dir_fd, file_name, &dir.join(file_name), label)
+}
+
+fn regular_file_exists_at(
+    dir_fd: &OwnedFd,
+    file_name: &str,
+    path: &Path,
+    label: &str,
+) -> Result<bool, Error> {
+    match rustix::fs::statat(dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => Ok(true),
         Ok(_) => Err(IoError::at(
-            &io::Error::new(io::ErrorKind::InvalidInput, "target is not a regular file"),
-            &path,
+            &io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{label} is not a regular file"),
+            ),
+            path,
         )
         .into()),
         Err(rustix::io::Errno::NOENT) => Ok(false),
-        Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
+        Err(err) => Err(IoError::at(&io::Error::from(err), path).into()),
     }
 }
 

@@ -320,6 +320,8 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
         .clear_uncertain_push()
         .unwrap();
 
+    write_dummy_uncertain(&store, &binding, Oid::parse(&"cd".repeat(32)).unwrap());
+    let marker = UncertainPush::read(store.dir()).unwrap().unwrap();
     let fresh_pin = PublishedState::empty_for(&binding);
     let ReattachOutcome::Attached {
         store: reattached, ..
@@ -334,6 +336,7 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
     else {
         panic!("expected Attached");
     };
+    assert_eq!(UncertainPush::read(reattached.dir()).unwrap(), Some(marker));
     assert_eq!(
         BoardMeta::read(reattached.dir()).unwrap().published_state,
         Some(fresh_pin)

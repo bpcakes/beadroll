@@ -1,10 +1,9 @@
-use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::is_valid_board_alias;
-use beadroll_git::{Cancel, Deadline, IoError};
+use beadroll_git::{Cancel, Deadline};
 
 use super::binding::BoardBinding;
 use super::io::{PreparedBoardFile, validate_handle_text};
@@ -14,7 +13,6 @@ use super::registry::{AliasChoice, BoardRegistryLock, RegistryEntry, SetDefault}
 use super::staging::active_alias_for_board;
 use super::{BoardStore, BoardTransportLock, BoardWsLock};
 use crate::error::Error;
-use crate::layout;
 use crate::settings::Settings;
 
 const REATTACH_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,7 +52,7 @@ pub enum ReattachOutcome {
 struct PreparedRebind {
     meta: PreparedBoardFile,
     binding: Option<(PreparedBoardFile, BoardBinding)>,
-    clear_uncertain: bool,
+    force_uncertain: ForceMode,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,23 +67,7 @@ fn preflight_uncertain_push(
     cur: &BoardBinding,
     change: EndpointChange,
 ) -> Result<(), Error> {
-    let uncertain = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
-    match std::fs::symlink_metadata(&uncertain) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(IoError::at(&err, &uncertain).into()),
-        Ok(meta) if !meta.file_type().is_file() => {
-            return Err(IoError::at(
-                &io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "uncertain-push.json is not a regular file",
-                ),
-                &uncertain,
-            )
-            .into());
-        }
-        Ok(_) => {}
-    }
-    if force == ForceMode::Force {
+    if !UncertainPush::exists(store_dir)? || force == ForceMode::Force {
         return Ok(());
     }
     if change == EndpointChange::Changed {
@@ -163,7 +145,7 @@ fn prepare_rebind(
     Ok(PreparedRebind {
         meta: prep_meta,
         binding: prep_binding,
-        clear_uncertain: rebind.force_uncertain == ForceMode::Force,
+        force_uncertain: rebind.force_uncertain,
     })
 }
 
@@ -253,7 +235,7 @@ pub fn reattach_retained_store(
         let committed_meta = rebind.meta.commit_rename(&settings.failpoints)?;
         committed_meta.flush(&settings.failpoints)?;
         let _ = transport_lock.clear_publication_dirty();
-        if rebind.clear_uncertain {
+        if rebind.force_uncertain == ForceMode::Force {
             ws_lock.clear_uncertain_push()?;
         }
         if let Some((prep_binding, updated)) = rebind.binding {

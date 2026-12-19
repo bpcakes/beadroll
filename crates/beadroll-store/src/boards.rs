@@ -106,7 +106,7 @@ struct PendingRebind {
     meta: io::CommittedBoardFile,
     binding: io::PreparedBoardFile,
     next: BoardBinding,
-    clear_uncertain: bool,
+    force_uncertain: ForceMode,
 }
 
 impl Drop for BoardTransportLock<'_> {
@@ -125,7 +125,7 @@ impl BoardTransportLock<'_> {
     }
 
     pub fn is_publication_dirty(&self) -> Result<bool, Error> {
-        io::regular_file_exists(self.store.dir(), layout::BOARD_PUBLICATION_DIRTY)
+        io::regular_file_exists(self.store.dir(), layout::BOARD_PUBLICATION_DIRTY, "target")
     }
 
     pub fn flush_publication_dirty_dir(&self) -> Result<(), Error> {
@@ -245,28 +245,16 @@ impl<'a> BoardWsLock<'a> {
                 "rebind published_state pin does not match target board binding".to_owned(),
             ));
         }
-        let uncertain = self.store.dir().join(layout::BOARD_UNCERTAIN_PUSH);
-        let has_uncertain = match std::fs::symlink_metadata(&uncertain) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-            Err(err) => return Err(beadroll_git::IoError::at(&err, &uncertain).into()),
-            Ok(st) if !st.file_type().is_file() => {
-                return Err(beadroll_git::IoError::at(
-                    &std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "uncertain-push.json is not a regular file",
-                    ),
-                    &uncertain,
-                )
-                .into());
+        let force_uncertain = match (UncertainPush::exists(self.store.dir())?, force) {
+            (false, _) => ForceMode::Safe,
+            (true, ForceMode::Force) => force,
+            (true, ForceMode::Safe) => {
+                return Err(Error::Config(
+                    "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force` to rebind"
+                        .to_owned(),
+                ));
             }
-            Ok(_) => true,
         };
-        if has_uncertain && force == ForceMode::Safe {
-            return Err(Error::Config(
-                "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force` to rebind"
-                    .to_owned(),
-            ));
-        }
         let failpoints = &self.store.workspace.settings.failpoints;
         let prep_meta = meta.prepare_existing(self.store.dir(), failpoints)?;
         let prep_binding = self.prepare_binding_replacement(transport, &next)?;
@@ -274,7 +262,7 @@ impl<'a> BoardWsLock<'a> {
             meta: prep_meta.commit_rename(failpoints)?,
             binding: prep_binding,
             next,
-            clear_uncertain: has_uncertain && force == ForceMode::Force,
+            force_uncertain,
         })
     }
 
@@ -285,7 +273,7 @@ impl<'a> BoardWsLock<'a> {
     ) -> Result<(), Error> {
         let failpoints = &self.store.workspace.settings.failpoints;
         pending.meta.flush(failpoints)?;
-        if pending.clear_uncertain {
+        if pending.force_uncertain == ForceMode::Force {
             self.clear_uncertain_push()?;
         }
         self.commit_binding_replacement(transport, pending.binding, pending.next)
