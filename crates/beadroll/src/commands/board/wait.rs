@@ -1,6 +1,4 @@
-mod cursor_codec;
 mod cursor_file;
-mod detect;
 mod poll;
 mod render;
 mod session;
@@ -9,6 +7,10 @@ mod setup;
 use std::sync::Arc;
 
 use beadroll_core::board::BoardProjection;
+use beadroll_core::board::watch::{
+    BoardKey, BoardWatchState, SeedBoardInput, WaitCursorFile, WaitFilter, WatchBaseline,
+    seed_board_watch_state,
+};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
@@ -18,9 +20,7 @@ use super::{
     WaitTimeout, now_ms,
 };
 use crate::commands::{Delivered, Failure, StreamSink, StreamWrite, Streamed};
-use cursor_codec::{BoardKey, BoardWatchState, WaitCursorFile, WaitFilter};
 use cursor_file::{BoundCursorFile, CursorFileHandle, PerBoardFallback, compute_caller_binding};
-use detect::{SeedBoardInput, seed_board_watch_state};
 use poll::{
     BackoffKind, PollContext, check_wait_limits, is_fatal_limit_error, open_board_with_limits,
 };
@@ -84,8 +84,9 @@ pub(crate) fn wait(
         prepared: init.prepared,
         loaded_file: loaded_file.as_ref(),
         filter: &resolved.filter,
-        after_anchor: resolved.after_anchor,
-        anchor_projection: resolved.anchor_projection.as_ref(),
+        anchor: resolved
+            .after_anchor
+            .zip(resolved.anchor_projection.as_ref()),
         scope,
         interval: args.interval,
         overall_deadline,
@@ -167,8 +168,7 @@ struct BuildTrackedInput<'a> {
     prepared: Vec<PreparedBoard>,
     loaded_file: Option<&'a WaitCursorFile>,
     filter: &'a WaitFilter,
-    after_anchor: Option<EventId>,
-    anchor_projection: Option<&'a BoardProjection>,
+    anchor: Option<(EventId, &'a BoardProjection)>,
     scope: BoardScope,
     interval: std::time::Duration,
     overall_deadline: Deadline,
@@ -240,7 +240,7 @@ fn seed_or_load_board(
     {
         existing
             .validate_caller(board.caller.key())
-            .map_err(SeedBoardErr::Fatal)?;
+            .map_err(|err| SeedBoardErr::Fatal(err.into()))?;
         return Ok(existing);
     }
     let classify = |err: Failure| {
@@ -257,18 +257,44 @@ fn seed_or_load_board(
         None,
     )
     .map_err(&classify)?;
-    seed_board_watch_state(SeedBoardInput {
-        key: key.clone(),
-        filter: input.filter,
-        after_anchor: input.after_anchor,
-        anchor_projection: input.anchor_projection,
-        store: &store,
-        projection: &board.projection,
-        caller: &board.caller,
-        current_project: board.project.as_deref(),
-        now_ms: input.now,
-    })
+    seed_watch(
+        &store,
+        input.filter,
+        input.anchor,
+        SeedBoardInput {
+            key: key.clone(),
+            projection: &board.projection,
+            caller: &board.caller,
+            current_project: board.project.as_deref(),
+            now_ms: input.now,
+        },
+    )
     .map_err(classify)
+}
+
+fn seed_watch(
+    store: &beadroll_store::BoardStore,
+    filter: &WaitFilter,
+    anchor: Option<(EventId, &BoardProjection)>,
+    input: SeedBoardInput<'_>,
+) -> Result<BoardWatchState, Failure> {
+    let baseline = match (filter, anchor) {
+        (WaitFilter::Thread { thread_uid, .. }, Some((anchor_uid, projection))) => {
+            WatchBaseline::After {
+                thread_uid: *thread_uid,
+                anchor_uid,
+                projection,
+            }
+        }
+        (WaitFilter::Inbox, _) => WatchBaseline::Inbox(beadroll_store::load_board_cursor_readonly(
+            store,
+            input.projection,
+            input.caller,
+            input.now_ms,
+        )?),
+        _ => WatchBaseline::Current(filter),
+    };
+    Ok(seed_board_watch_state(input, baseline))
 }
 
 fn skip_seed_board(

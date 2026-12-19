@@ -13,6 +13,7 @@ mod parse;
 pub mod rekey;
 pub mod snapshot;
 pub mod state;
+pub mod watch;
 
 #[cfg(test)]
 mod tests;

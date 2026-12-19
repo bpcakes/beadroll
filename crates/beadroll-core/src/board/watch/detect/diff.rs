@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::{
+use crate::board::{
     AwaitKindTag, BoardAncestry, BoardMessage, BoardThread, InboxPriority, ThreadContext,
     ValidatedCoverage, classify_standalone_await_tag, is_unseen_event, message_priority,
 };
-use beadroll_core::id::EventId;
+use crate::id::EventId;
 
 use super::super::cursor_codec::{BoardWatchState, WaitFilter, WatchedThreadState};
 use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
@@ -13,7 +13,7 @@ use super::{
     CollectBoardInput, CollectedBoard, MessageAdvance, RetractionFrontier, WatchAdvance,
     WatchEvent, WatchEventPayload,
 };
-use crate::commands::board::StreamMode;
+use crate::board::watch::StreamMode;
 
 #[derive(Clone, Copy)]
 enum ThreadCandidate {

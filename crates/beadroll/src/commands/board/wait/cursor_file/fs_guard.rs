@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use beadroll_core::board::watch::MAX_WAIT_CURSOR_BYTES;
 use beadroll_core::code::Code;
 use beadroll_git::{Cancel, Deadline, Env, IoError, realpath};
 use beadroll_store::Failpoints;
@@ -16,7 +17,6 @@ use rustix::fs::{
     statat, unlinkat,
 };
 
-use super::super::cursor_codec::MAX_WAIT_CURSOR_BYTES;
 use crate::commands::Failure;
 
 static CURSOR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);

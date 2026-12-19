@@ -5,18 +5,17 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
+use beadroll_core::board::watch::{
+    BoardKey, BoardWatchState, CollectBoardInput, WaitCursorFile, WaitFilter, WatchEvent,
+    apply_owned_active_sync_in_memory, apply_watch_advance, collect_board_events,
+};
 use beadroll_core::board::{BoardCaller, BoardProjection, InboxPriority};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::RegistryEntry;
 
-use super::cursor_codec::{BoardKey, BoardWatchState, WaitCursorFile, WaitFilter};
 use super::cursor_file::{BoardAdvanceCommit, BoardUpdates, BoundCursorFile};
-use super::detect::{
-    CollectBoardInput, WatchEvent, apply_owned_active_sync_in_memory, apply_watch_advance,
-    collect_board_events,
-};
 use super::poll::{
     BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
     poll_boards_parallel, sleep_poll_interval,
@@ -194,9 +193,9 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
                 current_project,
                 filter: &session.filter,
                 stream_mode: session.stream_mode,
-                git_env: &git_env,
             },
             &board.watch_state,
+            || git_env.check().map_err(beadroll_store::Error::from),
         )?;
         all_events.extend(collected.events);
         if !collected.silent_tracks.is_empty() {

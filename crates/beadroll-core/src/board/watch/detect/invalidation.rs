@@ -1,5 +1,5 @@
-use beadroll_core::board::{AwaitKindTag, BoardMessage, InboxPriority};
-use beadroll_core::id::EventId;
+use crate::board::{AwaitKindTag, BoardMessage, InboxPriority};
+use crate::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
 use super::diff::{Emitted, SeedState, StandaloneEmitted, ThreadScan};

@@ -1,19 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::{
+use crate::board::{
     AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardProjection, BoardThread, HeadRef,
     ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage, classify_standalone_await_tag,
     is_unseen_event, maximal_ids, recompute_awaiting,
 };
-use beadroll_core::id::EventId;
-use beadroll_core::state::IdMap;
-use beadroll_store::{BoardStore, load_board_cursor_readonly};
+use crate::id::EventId;
+use crate::state::IdMap;
 
 use super::super::cursor_codec::{
     AwaitStateSnapshot, BoardKey, BoardWatchState, WaitFilter, WatchedThreadState,
 };
 use super::thread_matches_filter;
-use crate::commands::Failure;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RootVisibility {
@@ -21,16 +19,22 @@ enum RootVisibility {
     Retracted,
 }
 
-pub(in super::super) struct SeedBoardInput<'a> {
-    pub(in super::super) key: BoardKey,
-    pub(in super::super) filter: &'a WaitFilter,
-    pub(in super::super) after_anchor: Option<EventId>,
-    pub(in super::super) anchor_projection: Option<&'a BoardProjection>,
-    pub(in super::super) store: &'a BoardStore,
-    pub(in super::super) projection: &'a BoardProjection,
-    pub(in super::super) caller: &'a BoardCaller,
-    pub(in super::super) current_project: Option<&'a str>,
-    pub(in super::super) now_ms: u64,
+pub struct SeedBoardInput<'a> {
+    pub key: BoardKey,
+    pub projection: &'a BoardProjection,
+    pub caller: &'a BoardCaller,
+    pub current_project: Option<&'a str>,
+    pub now_ms: u64,
+}
+
+pub enum WatchBaseline<'a> {
+    Inbox(BoardCursor),
+    Current(&'a WaitFilter),
+    After {
+        thread_uid: EventId,
+        anchor_uid: EventId,
+        projection: &'a BoardProjection,
+    },
 }
 
 fn compute_await_frontier(projection: &BoardProjection, thread: &BoardThread) -> Vec<EventId> {
@@ -137,84 +141,75 @@ pub(super) fn snapshot_thread_state(
     }
 }
 
-pub(in super::super) fn seed_board_watch_state(
+pub fn seed_board_watch_state(
     input: SeedBoardInput<'_>,
-) -> Result<BoardWatchState, Failure> {
+    baseline: WatchBaseline<'_>,
+) -> BoardWatchState {
     let ancestry = input.projection.ancestry();
     let mut watched_threads = BTreeMap::new();
-
-    if let Some(anchor_uid) = input.after_anchor {
-        let mut cursor = BoardCursor::empty(input.caller, input.now_ms);
-        if let WaitFilter::Thread { thread_uid, .. } = input.filter {
+    let cursor = match baseline {
+        WatchBaseline::After {
+            thread_uid,
+            anchor_uid,
+            projection,
+        } => {
+            let mut cursor = BoardCursor::empty(input.caller, input.now_ms);
             if let Some(head) = HeadRef::from_ancestry(ancestry, anchor_uid) {
                 cursor.threads.insert(
-                    *thread_uid,
+                    thread_uid,
                     ThreadCursor {
                         heads: vec![head],
                         ..ThreadCursor::default()
                     },
                 );
             }
-            if let Some(anchor_proj) = input.anchor_projection
-                && let Some(anchor_thread) = anchor_proj.thread(*thread_uid)
-            {
+            if let Some(thread) = projection.thread(thread_uid) {
                 watched_threads.insert(
-                    *thread_uid,
-                    snapshot_thread_state(anchor_proj, anchor_thread, input.caller),
+                    thread_uid,
+                    snapshot_thread_state(projection, thread, input.caller),
                 );
             }
+            cursor
         }
-        return Ok(BoardWatchState {
-            key: input.key,
-            caller_key: input.caller.key().to_owned(),
-            cursor,
-            watched_threads,
-        });
-    }
-
-    if *input.filter == WaitFilter::Inbox {
-        let cursor =
-            load_board_cursor_readonly(input.store, input.projection, input.caller, input.now_ms)?;
-        let coverage = ValidatedCoverage::validate_with_projection(&cursor, input.projection);
-        for (&thread_uid, thread) in input.projection.threads() {
-            let state = seed_inbox_thread_state(
-                input.projection,
-                thread,
-                input.caller,
-                input.current_project,
-                &cursor,
-                &coverage,
-            );
-            watched_threads.insert(thread_uid, state);
+        WatchBaseline::Inbox(cursor) => {
+            let coverage = ValidatedCoverage::validate_with_projection(&cursor, input.projection);
+            for (&thread_uid, thread) in input.projection.threads() {
+                let state = seed_inbox_thread_state(
+                    input.projection,
+                    thread,
+                    input.caller,
+                    input.current_project,
+                    &cursor,
+                    &coverage,
+                );
+                watched_threads.insert(thread_uid, state);
+            }
+            cursor
         }
-        return Ok(BoardWatchState {
-            key: input.key,
-            caller_key: input.caller.key().to_owned(),
-            cursor,
-            watched_threads,
-        });
-    }
-
-    let mut cursor = BoardCursor::empty(input.caller, input.now_ms);
-    for (&thread_uid, thread) in input.projection.threads() {
-        if !thread_matches_filter(input.filter, &input.key, thread) {
-            continue;
+        WatchBaseline::Current(filter) => {
+            let mut cursor = BoardCursor::empty(input.caller, input.now_ms);
+            for (&thread_uid, thread) in input.projection.threads() {
+                if !thread_matches_filter(filter, &input.key, thread) {
+                    continue;
+                }
+                let thread_cursor = ThreadCursor::at_frontier(ancestry, thread);
+                if !thread_cursor.is_empty() {
+                    cursor.threads.insert(thread_uid, thread_cursor);
+                }
+                watched_threads.insert(
+                    thread_uid,
+                    snapshot_thread_state(input.projection, thread, input.caller),
+                );
+            }
+            cursor
         }
-        let thread_cursor = ThreadCursor::at_frontier(ancestry, thread);
-        if !thread_cursor.is_empty() {
-            cursor.threads.insert(thread_uid, thread_cursor);
-        }
-        watched_threads.insert(
-            thread_uid,
-            snapshot_thread_state(input.projection, thread, input.caller),
-        );
-    }
-    Ok(BoardWatchState {
+    };
+    BoardWatchState {
         key: input.key,
         caller_key: input.caller.key().to_owned(),
         cursor,
         watched_threads,
-    })
+    }
 }
 
 impl WatchedThreadState {

@@ -6,22 +6,31 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::BoardCaller;
+use beadroll_core::board::watch::{
+    BoardKey, BoardWatchState, RetractionFrontier, WAIT_CURSOR_VERSION, WaitCursorFile, WaitFilter,
+    WatchAdvance, WatchCursorError, WatchedThreadState, apply_owned_active_sync_monotonic,
+    apply_watch_advances_monotonic, decode_wait_cursor_file, encode_wait_cursor_file,
+};
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, Env};
 use beadroll_store::{BoardIdentityMode, BoardStore, Settings, load_board_snapshot_readonly};
 
-use super::cursor_codec::{
-    BoardKey, BoardWatchState, WAIT_CURSOR_VERSION, WaitCursorFile, WaitFilter, WatchedThreadState,
-    decode_wait_cursor_file, encode_wait_cursor_file,
-};
-use super::detect::{
-    RetractionFrontier, WatchAdvance, apply_owned_active_sync_monotonic,
-    apply_watch_advances_monotonic,
-};
 use crate::commands::Failure;
 use crate::commands::board::{BoardContext, derive_identity_with_deadline};
 use fs_guard::{DirLockGuard, PinnedCursorDir};
+
+impl From<WatchCursorError> for Failure {
+    fn from(error: WatchCursorError) -> Self {
+        match error {
+            WatchCursorError::Invalid(message) => Self::new(Code::Config, message),
+            WatchCursorError::CallerMismatch { .. } => {
+                Self::new(Code::Validation, error.to_string())
+            }
+            WatchCursorError::Write(err) => err.into(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PerBoardFallback {
@@ -253,7 +262,8 @@ impl BoundCursorFile {
             return Ok(None);
         };
         let display = self.dir.display_path();
-        let file = decode_wait_cursor_file(&bytes).map_err(|mut err| {
+        let file = decode_wait_cursor_file(&bytes).map_err(|error| {
+            let mut err = Failure::from(error);
             err.message = format!("{}: {}", display.display(), err.message);
             err
         })?;

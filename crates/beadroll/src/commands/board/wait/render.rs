@@ -1,9 +1,8 @@
+use beadroll_core::board::watch::{WaitFilter, WatchEvent, WatchEventPayload};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::time::event_time;
 
-use super::cursor_codec::WaitFilter;
-use super::detect::{WatchEvent, WatchEventPayload};
 use crate::cli::{visible, visible_multiline};
 use crate::commands::board::{BoardScope, Freshness, SkippedBoard, skipped_to_values, u64_value};
 use crate::commands::{Failure, Line, Reply, Tone};

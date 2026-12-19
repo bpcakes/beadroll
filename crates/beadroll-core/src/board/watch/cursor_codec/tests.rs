@@ -1,5 +1,5 @@
 use super::*;
-use beadroll_core::board::{BoardCaller, DepDigest, HeadRef, ThreadCursor};
+use crate::board::{BoardCaller, DepDigest, HeadRef, ThreadCursor};
 
 #[test]
 fn private_cursor_canonicalizes_frontiers_and_caller_tags_before_comparison() {
@@ -25,6 +25,56 @@ fn private_cursor_canonicalizes_frontiers_and_caller_tags_before_comparison() {
     assert_eq!(state.message_retract_frontiers[&a], [a, b]);
     assert_eq!(state.awaiting.await_frontier, [a, b]);
     assert_eq!(state.awaiting.caller_tag_ids, [a, b]);
+    let both = raw.replace(
+        r#""caller_handoffs":[]"#,
+        r#""caller_handoffs":["auto","explicit","auto"]"#,
+    );
+    let parsed = json::parse_strict(both.as_bytes()).unwrap();
+    let states = decode_watched_threads(Some(&parsed.value)).unwrap();
+    assert_eq!(
+        states[&a].awaiting.caller_handoffs,
+        Some(AwaitAnswerKind::Both)
+    );
+    for (names, expected) in [
+        (
+            r#"["other"]"#,
+            r#"wait cursor has invalid caller_handoffs value "other""#,
+        ),
+        (
+            r#"["other", true]"#,
+            "wait cursor `caller_handoffs` must contain strings",
+        ),
+    ] {
+        let raw = raw.replace(
+            r#""caller_handoffs":[]"#,
+            &format!(r#""caller_handoffs":{names}"#),
+        );
+        let parsed = json::parse_strict(raw.as_bytes()).unwrap();
+        let err = decode_watched_threads(Some(&parsed.value)).unwrap_err();
+        assert_eq!(err, WatchCursorError::Invalid(expected.to_owned()));
+    }
+}
+
+#[test]
+fn private_cursor_field_errors_identify_the_invalid_value() {
+    for (raw, expected) in [
+        ("{}", "wait cursor missing integer `version`"),
+        (
+            r#"{"version":-1}"#,
+            "wait cursor `version` must be non-negative",
+        ),
+        (
+            r#"{"version":1,"caller":false}"#,
+            "wait cursor missing string `caller`",
+        ),
+        (
+            r#"{"version":1,"caller":"handle:georg","filter":{"mode":"thread","store_id":"x","generation":"y","thread_uid":"bad"}}"#,
+            r#"wait cursor invalid event id "bad" in `filter.thread_uid`"#,
+        ),
+    ] {
+        let err = decode_wait_cursor_file(raw.as_bytes()).unwrap_err();
+        assert_eq!(err, WatchCursorError::Invalid(expected.to_owned()));
+    }
 }
 
 #[test]
@@ -86,9 +136,8 @@ fn private_cursor_compacts_all_boards_without_shedding_coverage() {
     }
     assert_eq!(decode_wait_cursor_file(&shed).unwrap(), file);
     let error = encode_wait_cursor_bounded(&file, 1).unwrap_err();
-    assert_eq!(error.code, Code::Config);
     assert_eq!(
-        error.message,
-        "wait cursor file exceeds maximum size of 1 bytes"
+        error,
+        WatchCursorError::Invalid("wait cursor file exceeds maximum size of 1 bytes".to_owned())
     );
 }

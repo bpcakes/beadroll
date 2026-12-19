@@ -1,14 +1,14 @@
 use std::time::Duration;
 
+use beadroll_core::board::watch::{BoardKey, SeedBoardInput};
 use beadroll_core::code::Code;
 use beadroll_store::{BoardIdentityMode, RegistryEntry};
 
-use super::super::cursor_codec::BoardKey;
-use super::super::detect::{SeedBoardInput, seed_board_watch_state};
 use super::super::poll::{
     BackoffKind, BoardPollOutcome, LoadedBoard, PollContext, PollTracker, is_fatal_limit_error,
     open_board_with_limits, poll_boards_parallel,
 };
+use super::super::seed_watch;
 use super::super::setup::PendingBoard;
 use super::{TrackedBoard, WatchSession};
 use crate::commands::Failure;
@@ -148,17 +148,18 @@ fn promote_pending_board(
             existing.validate_caller(identity.caller.key())?;
             existing
         }
-        None => match seed_board_watch_state(SeedBoardInput {
-            key: key.clone(),
-            filter: &session.filter,
-            after_anchor: None,
-            anchor_projection: None,
-            store: &store,
-            projection: &loaded.projection,
-            caller: &identity.caller,
-            current_project: identity.project.as_deref(),
-            now_ms: now,
-        }) {
+        None => match seed_watch(
+            &store,
+            &session.filter,
+            None,
+            SeedBoardInput {
+                key: key.clone(),
+                projection: &loaded.projection,
+                caller: &identity.caller,
+                current_project: identity.project.as_deref(),
+                now_ms: now,
+            },
+        ) {
             Ok(seeded) => seeded,
             Err(err) => {
                 if is_fatal_limit_error(&err, session.overall_deadline) {

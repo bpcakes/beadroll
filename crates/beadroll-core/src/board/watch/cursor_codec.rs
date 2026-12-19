@@ -4,34 +4,44 @@ mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::cursor::write_bounded_cursor;
-use beadroll_core::board::{
-    AwaitAnswerKind, BoardCursor, Digest128, ThreadStatus, is_valid_board_channel,
-};
-use beadroll_core::code::Code;
-use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Int, Object, Value};
+use crate::board::cursor::write_bounded_cursor;
+use crate::board::{AwaitAnswerKind, BoardCursor, Digest128, ThreadStatus, is_valid_board_channel};
+use crate::id::EventId;
+use crate::json::{self, Int, Object, Value};
 
-use crate::commands::Failure;
 use threads::{decode_watched_threads, encode_watched_thread};
 
-pub(super) const WAIT_CURSOR_VERSION: u64 = 1;
-pub(super) const MAX_WAIT_CURSOR_BYTES: usize = 16 * 1024 * 1024;
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WatchCursorError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("--cursor-file board entry caller {actual:?} does not match {expected:?}")]
+    CallerMismatch { actual: String, expected: String },
+    #[error(transparent)]
+    Write(#[from] json::WriteError),
+}
+
+fn invalid(message: impl Into<String>) -> WatchCursorError {
+    WatchCursorError::Invalid(message.into())
+}
+
+pub const WAIT_CURSOR_VERSION: u64 = 1;
+pub const MAX_WAIT_CURSOR_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct BoardKey {
-    pub(super) store_id: String,
-    pub(super) generation: String,
+pub struct BoardKey {
+    pub store_id: String,
+    pub generation: String,
 }
 
 impl BoardKey {
-    pub(super) fn as_map_key(&self) -> String {
+    fn as_map_key(&self) -> String {
         format!("{}:{}", self.store_id, self.generation)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum WaitFilter {
+pub enum WaitFilter {
     All,
     Inbox,
     Channel(String),
@@ -43,7 +53,7 @@ pub(super) enum WaitFilter {
 }
 
 impl WaitFilter {
-    pub(super) fn mode_name(&self) -> &'static str {
+    pub fn mode_name(&self) -> &'static str {
         match self {
             Self::All => "all",
             Self::Inbox => "inbox",
@@ -51,7 +61,7 @@ impl WaitFilter {
             Self::Thread { .. } => "thread",
         }
     }
-    pub(super) fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         match self {
             Self::All => "all".to_owned(),
             Self::Inbox => "inbox".to_owned(),
@@ -66,7 +76,7 @@ impl WaitFilter {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct AwaitStateSnapshot {
+pub struct AwaitStateSnapshot {
     pub(super) actionable_handles: Vec<String>,
     pub(super) caller_actionable: bool,
     pub(super) caller_handoffs: Option<AwaitAnswerKind>,
@@ -86,7 +96,7 @@ impl AwaitStateSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct WatchedThreadState {
+pub struct WatchedThreadState {
     pub(super) status: ThreadStatus,
     pub(super) status_winner_id: Option<EventId>,
     pub(super) status_frontier: Vec<EventId>,
@@ -111,41 +121,41 @@ impl WatchedThreadState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct BoardWatchState {
-    pub(super) key: BoardKey,
-    pub(super) caller_key: String,
-    pub(super) cursor: BoardCursor,
-    pub(super) watched_threads: BTreeMap<EventId, WatchedThreadState>,
+pub struct BoardWatchState {
+    pub key: BoardKey,
+    pub caller_key: String,
+    pub cursor: BoardCursor,
+    pub watched_threads: BTreeMap<EventId, WatchedThreadState>,
 }
 
 impl BoardWatchState {
-    pub(super) fn validate_caller(&self, expected: &str) -> Result<(), Failure> {
+    pub fn validate_caller(&self, expected: &str) -> Result<(), WatchCursorError> {
         if self.caller_key != expected {
-            return Err(Failure::new(
-                Code::Validation,
-                format!(
-                    "--cursor-file board entry caller {:?} does not match {expected:?}",
-                    self.caller_key
-                ),
-            ));
+            return Err(WatchCursorError::CallerMismatch {
+                actual: self.caller_key.clone(),
+                expected: expected.to_owned(),
+            });
         }
         Ok(())
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct WaitCursorFile {
-    pub(super) version: u64,
-    pub(super) caller_binding: String,
-    pub(super) filter: WaitFilter,
-    pub(super) boards: BTreeMap<BoardKey, BoardWatchState>,
+pub struct WaitCursorFile {
+    pub version: u64,
+    pub caller_binding: String,
+    pub filter: WaitFilter,
+    pub boards: BTreeMap<BoardKey, BoardWatchState>,
 }
 
-pub(super) fn encode_wait_cursor_file(file: &WaitCursorFile) -> Result<Vec<u8>, Failure> {
+pub fn encode_wait_cursor_file(file: &WaitCursorFile) -> Result<Vec<u8>, WatchCursorError> {
     encode_wait_cursor_bounded(file, MAX_WAIT_CURSOR_BYTES)
 }
 
-fn encode_wait_cursor_bounded(file: &WaitCursorFile, max_bytes: usize) -> Result<Vec<u8>, Failure> {
+fn encode_wait_cursor_bounded(
+    file: &WaitCursorFile,
+    max_bytes: usize,
+) -> Result<Vec<u8>, WatchCursorError> {
     let mut boards_obj = Object::new();
     for (key, entry) in &file.boards {
         boards_obj.insert(key.as_map_key(), encode_board_entry(entry)?);
@@ -162,10 +172,9 @@ fn encode_wait_cursor_bounded(file: &WaitCursorFile, max_bytes: usize) -> Result
     root.insert("filter".to_owned(), encode_filter(&file.filter));
     root.insert("boards".to_owned(), Value::from(boards_obj));
     write_bounded_cursor(Value::from(root), max_bytes, shed_board_dependencies)?.ok_or_else(|| {
-        Failure::new(
-            Code::Config,
-            format!("wait cursor file exceeds maximum size of {max_bytes} bytes"),
-        )
+        invalid(format!(
+            "wait cursor file exceeds maximum size of {max_bytes} bytes"
+        ))
     })
 }
 
@@ -185,35 +194,24 @@ fn shed_board_dependencies(value: &mut Value) -> bool {
     changed
 }
 
-pub(super) fn decode_wait_cursor_file(bytes: &[u8]) -> Result<WaitCursorFile, Failure> {
+pub fn decode_wait_cursor_file(bytes: &[u8]) -> Result<WaitCursorFile, WatchCursorError> {
     if std::str::from_utf8(bytes).is_err() {
-        return Err(Failure::new(
-            Code::Config,
-            "wait cursor file is not valid UTF-8",
-        ));
+        return Err(invalid("wait cursor file is not valid UTF-8"));
     }
-    let parsed = json::parse_strict(bytes).map_err(|err| {
-        Failure::new(Code::Config, format!("wait cursor JSON parse error: {err}"))
-    })?;
+    let parsed = json::parse_strict(bytes)
+        .map_err(|err| invalid(format!("wait cursor JSON parse error: {err}")))?;
     let Value::Object(obj) = parsed.value else {
-        return Err(Failure::new(
-            Code::Config,
-            "wait cursor file root must be a JSON object",
-        ));
+        return Err(invalid("wait cursor file root must be a JSON object"));
     };
     let version = require_u64(&obj, "version")?;
     if version != WAIT_CURSOR_VERSION {
-        return Err(Failure::new(
-            Code::Config,
-            format!("unsupported wait cursor file version {version}"),
-        ));
+        return Err(invalid(format!(
+            "unsupported wait cursor file version {version}"
+        )));
     }
     let caller_binding = require_str(&obj, "caller")?.to_owned();
     if caller_binding.is_empty() {
-        return Err(Failure::new(
-            Code::Config,
-            "wait cursor file `caller` must not be empty",
-        ));
+        return Err(invalid("wait cursor file `caller` must not be empty"));
     }
     let filter = decode_filter(obj.get("filter"))?;
     let boards = decode_boards(obj.get("boards"))?;
@@ -246,12 +244,9 @@ fn encode_filter(filter: &WaitFilter) -> Value {
     Value::from(obj)
 }
 
-fn decode_filter(val: Option<&Value>) -> Result<WaitFilter, Failure> {
+fn decode_filter(val: Option<&Value>) -> Result<WaitFilter, WatchCursorError> {
     let Some(Value::Object(obj)) = val else {
-        return Err(Failure::new(
-            Code::Config,
-            "wait cursor file `filter` must be an object",
-        ));
+        return Err(invalid("wait cursor file `filter` must be an object"));
     };
     match require_str(obj, "mode")? {
         "all" => Ok(WaitFilter::All),
@@ -259,10 +254,9 @@ fn decode_filter(val: Option<&Value>) -> Result<WaitFilter, Failure> {
         "channel" => {
             let ch = require_str(obj, "channel")?.to_owned();
             if !is_valid_board_channel(&ch) {
-                return Err(Failure::new(
-                    Code::Config,
-                    format!("wait cursor file has invalid channel {ch:?}"),
-                ));
+                return Err(invalid(format!(
+                    "wait cursor file has invalid channel {ch:?}"
+                )));
             }
             Ok(WaitFilter::Channel(ch))
         }
@@ -276,20 +270,17 @@ fn decode_filter(val: Option<&Value>) -> Result<WaitFilter, Failure> {
                 thread_uid,
             })
         }
-        other => Err(Failure::new(
-            Code::Config,
-            format!("wait cursor file has unknown filter mode {other:?}"),
-        )),
+        other => Err(invalid(format!(
+            "wait cursor file has unknown filter mode {other:?}"
+        ))),
     }
 }
 
-fn encode_board_entry(entry: &BoardWatchState) -> Result<Value, Failure> {
-    let cursor_val = entry.cursor.to_value().map_err(|err| {
-        Failure::new(
-            Code::Config,
-            format!("invalid board cursor in wait cursor file: {err}"),
-        )
-    })?;
+fn encode_board_entry(entry: &BoardWatchState) -> Result<Value, WatchCursorError> {
+    let cursor_val = entry
+        .cursor
+        .to_value()
+        .map_err(|err| invalid(format!("invalid board cursor in wait cursor file: {err}")))?;
     let mut threads_obj = Object::new();
     for (&uid, state) in &entry.watched_threads {
         threads_obj.insert(uid.to_string(), encode_watched_thread(state));
@@ -309,20 +300,18 @@ fn encode_board_entry(entry: &BoardWatchState) -> Result<Value, Failure> {
     Ok(Value::from(obj))
 }
 
-fn decode_boards(val: Option<&Value>) -> Result<BTreeMap<BoardKey, BoardWatchState>, Failure> {
+fn decode_boards(
+    val: Option<&Value>,
+) -> Result<BTreeMap<BoardKey, BoardWatchState>, WatchCursorError> {
     let Some(Value::Object(map)) = val else {
-        return Err(Failure::new(
-            Code::Config,
-            "wait cursor file `boards` must be an object",
-        ));
+        return Err(invalid("wait cursor file `boards` must be an object"));
     };
     let mut boards = BTreeMap::new();
     for (raw_key, entry_val) in map.iter() {
         let Value::Object(obj) = entry_val else {
-            return Err(Failure::new(
-                Code::Config,
-                format!("wait cursor board entry {raw_key:?} must be an object"),
-            ));
+            return Err(invalid(format!(
+                "wait cursor board entry {raw_key:?} must be an object"
+            )));
         };
         let store_id = require_str(obj, "store_id")?.to_owned();
         let generation = require_str(obj, "generation")?.to_owned();
@@ -331,29 +320,25 @@ fn decode_boards(val: Option<&Value>) -> Result<BTreeMap<BoardKey, BoardWatchSta
             generation,
         };
         if key.as_map_key() != *raw_key {
-            return Err(Failure::new(
-                Code::Config,
-                format!("wait cursor board key {raw_key:?} does not match store_id/generation"),
-            ));
+            return Err(invalid(format!(
+                "wait cursor board key {raw_key:?} does not match store_id/generation"
+            )));
         }
         let caller_key = require_str(obj, "caller")?.to_owned();
         let Some(Value::Object(cursor_obj)) = obj.get("cursor") else {
-            return Err(Failure::new(
-                Code::Config,
-                format!("wait cursor board entry {raw_key:?} missing `cursor` object"),
-            ));
+            return Err(invalid(format!(
+                "wait cursor board entry {raw_key:?} missing `cursor` object"
+            )));
         };
         let cursor = BoardCursor::decode_object(cursor_obj).map_err(|err| {
-            Failure::new(
-                Code::Config,
-                format!("wait cursor board entry {raw_key:?} has invalid cursor: {err}"),
-            )
+            invalid(format!(
+                "wait cursor board entry {raw_key:?} has invalid cursor: {err}"
+            ))
         })?;
         if cursor.caller != caller_key {
-            return Err(Failure::new(
-                Code::Config,
-                format!("wait cursor board entry {raw_key:?} caller mismatch"),
-            ));
+            return Err(invalid(format!(
+                "wait cursor board entry {raw_key:?} caller mismatch"
+            )));
         }
         let watched_threads = decode_watched_threads(obj.get("watched_threads"))?;
         boards.insert(
@@ -369,35 +354,24 @@ fn decode_boards(val: Option<&Value>) -> Result<BTreeMap<BoardKey, BoardWatchSta
     Ok(boards)
 }
 
-fn require_str<'a>(obj: &'a Object, field: &'static str) -> Result<&'a str, Failure> {
-    obj.get(field).and_then(Value::as_str).ok_or_else(|| {
-        Failure::new(
-            Code::Config,
-            format!("wait cursor missing string `{field}`"),
-        )
-    })
+fn require_str<'a>(obj: &'a Object, field: &'static str) -> Result<&'a str, WatchCursorError> {
+    obj.get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("wait cursor missing string `{field}`")))
 }
 
-fn require_u64(obj: &Object, field: &'static str) -> Result<u64, Failure> {
+fn require_u64(obj: &Object, field: &'static str) -> Result<u64, WatchCursorError> {
     match obj.get(field) {
-        Some(Value::Int(int)) => u64::try_from(int.as_i128()).map_err(|_| {
-            Failure::new(
-                Code::Config,
-                format!("wait cursor `{field}` must be non-negative"),
-            )
-        }),
-        _ => Err(Failure::new(
-            Code::Config,
-            format!("wait cursor missing integer `{field}`"),
-        )),
+        Some(Value::Int(int)) => u64::try_from(int.as_i128())
+            .map_err(|_| invalid(format!("wait cursor `{field}` must be non-negative"))),
+        _ => Err(invalid(format!("wait cursor missing integer `{field}`"))),
     }
 }
 
-fn parse_id(text: &str, field: &'static str) -> Result<EventId, Failure> {
+fn parse_id(text: &str, field: &'static str) -> Result<EventId, WatchCursorError> {
     EventId::parse(text).ok_or_else(|| {
-        Failure::new(
-            Code::Config,
-            format!("wait cursor invalid event id {text:?} in `{field}`"),
-        )
+        invalid(format!(
+            "wait cursor invalid event id {text:?} in `{field}`"
+        ))
     })
 }

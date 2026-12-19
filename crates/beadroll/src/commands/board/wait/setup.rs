@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use beadroll_core::board::watch::WaitFilter;
 use beadroll_core::board::{BoardCaller, BoardProjection, TargetMatch};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
@@ -10,7 +11,6 @@ use beadroll_store::{
     load_board_snapshot_with_anchor_readonly,
 };
 
-use super::cursor_codec::WaitFilter;
 use super::poll::{
     BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
     open_board_with_limits, poll_boards_parallel,

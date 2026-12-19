@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::{AwaitAnswerKind, Digest128, ThreadStatus};
-use beadroll_core::code::Code;
-use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use crate::board::{AwaitAnswerKind, Digest128, ThreadStatus};
+use crate::id::EventId;
+use crate::json::{Object, Value};
 
-use super::{AwaitStateSnapshot, WatchedThreadState, parse_id, require_str};
-use crate::commands::Failure;
+use super::{
+    AwaitStateSnapshot, WatchCursorError, WatchedThreadState, invalid, parse_id, require_str,
+};
 
 pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     let handoffs: Vec<Value> = match state.awaiting.caller_handoffs {
@@ -104,29 +104,21 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
 
 pub(super) fn decode_watched_threads(
     val: Option<&Value>,
-) -> Result<BTreeMap<EventId, WatchedThreadState>, Failure> {
+) -> Result<BTreeMap<EventId, WatchedThreadState>, WatchCursorError> {
     let Some(Value::Object(map)) = val else {
-        return Err(Failure::new(
-            Code::Config,
-            "wait cursor `watched_threads` must be an object",
-        ));
+        return Err(invalid("wait cursor `watched_threads` must be an object"));
     };
     let mut out = BTreeMap::new();
     for (raw_uid, entry) in map.iter() {
         let uid = parse_id(raw_uid, "watched_threads")?;
         let Value::Object(obj) = entry else {
-            return Err(Failure::new(
-                Code::Config,
-                format!("watched thread entry {raw_uid:?} must be an object"),
-            ));
+            return Err(invalid(format!(
+                "watched thread entry {raw_uid:?} must be an object"
+            )));
         };
         let status_raw = require_str(obj, "status")?;
-        let status = ThreadStatus::parse(status_raw).ok_or_else(|| {
-            Failure::new(
-                Code::Config,
-                format!("invalid watched thread status {status_raw:?}"),
-            )
-        })?;
+        let status = ThreadStatus::parse(status_raw)
+            .ok_or_else(|| invalid(format!("invalid watched thread status {status_raw:?}")))?;
         let status_winner_id = optional_id(obj.get("status_winner_id"), "status_winner_id")?;
         let status_frontier = match obj.get("status_frontier") {
             None => status_winner_id.into_iter().collect(),
@@ -188,7 +180,7 @@ pub(super) fn decode_watched_threads(
 
 fn decode_delivered_escalations(
     obj: &Object,
-) -> Result<BTreeMap<EventId, Option<Digest128>>, Failure> {
+) -> Result<BTreeMap<EventId, Option<Digest128>>, WatchCursorError> {
     let mut delivered = BTreeMap::new();
     if let Some(ids) = obj.get("delivered_escalate_ops") {
         for id in decode_id_vec(Some(ids), "delivered_escalate_ops")? {
@@ -196,25 +188,20 @@ fn decode_delivered_escalations(
         }
     }
     if let Some(value) = obj.get("delivered_escalate_digests") {
-        let digests = value.as_object().ok_or_else(|| {
-            Failure::new(
-                Code::Config,
-                "wait cursor `delivered_escalate_digests` must be an object",
-            )
-        })?;
+        let digests = value
+            .as_object()
+            .ok_or_else(|| invalid("wait cursor `delivered_escalate_digests` must be an object"))?;
         for (key, raw) in digests {
             let id = parse_id(key, "delivered_escalate_digests")?;
             let slot = delivered.get_mut(&id).ok_or_else(|| {
-                Failure::new(
-                    Code::Config,
-                    format!("wait cursor has a digest for undelivered escalation {id}"),
-                )
+                invalid(format!(
+                    "wait cursor has a digest for undelivered escalation {id}"
+                ))
             })?;
             let digest = raw.as_str().and_then(Digest128::from_hex).ok_or_else(|| {
-                Failure::new(
-                    Code::Config,
-                    format!("wait cursor has an invalid escalation digest for {id}"),
-                )
+                invalid(format!(
+                    "wait cursor has an invalid escalation digest for {id}"
+                ))
             })?;
             *slot = Some(digest);
         }
@@ -241,12 +228,9 @@ fn encode_id_vec_map(map: &BTreeMap<EventId, Vec<EventId>>) -> Value {
 fn decode_id_vec_map(
     val: &Value,
     field: &'static str,
-) -> Result<BTreeMap<EventId, Vec<EventId>>, Failure> {
+) -> Result<BTreeMap<EventId, Vec<EventId>>, WatchCursorError> {
     let Value::Object(obj) = val else {
-        return Err(Failure::new(
-            Code::Config,
-            format!("wait cursor `{field}` must be an object"),
-        ));
+        return Err(invalid(format!("wait cursor `{field}` must be an object")));
     };
     let mut out = BTreeMap::new();
     for (raw_msg, raw_ops) in obj.iter() {
@@ -261,42 +245,46 @@ fn encode_str_slice(items: &[String]) -> Value {
     Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
 }
 
-fn require_bool(obj: &Object, field: &'static str) -> Result<bool, Failure> {
+fn require_bool(obj: &Object, field: &'static str) -> Result<bool, WatchCursorError> {
     obj.get(field)
         .and_then(Value::as_bool)
-        .ok_or_else(|| Failure::new(Code::Config, format!("wait cursor missing bool `{field}`")))
+        .ok_or_else(|| invalid(format!("wait cursor missing bool `{field}`")))
 }
 
-fn optional_id(val: Option<&Value>, field: &'static str) -> Result<Option<EventId>, Failure> {
+fn optional_id(
+    val: Option<&Value>,
+    field: &'static str,
+) -> Result<Option<EventId>, WatchCursorError> {
     match val {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Str(s)) => Ok(Some(parse_id(s, field)?)),
-        Some(_) => Err(Failure::new(
-            Code::Config,
-            format!("wait cursor `{field}` must be string or null"),
-        )),
+        Some(_) => Err(invalid(format!(
+            "wait cursor `{field}` must be string or null"
+        ))),
     }
 }
 
-fn decode_id_set(val: Option<&Value>, field: &'static str) -> Result<BTreeSet<EventId>, Failure> {
+fn decode_id_set(
+    val: Option<&Value>,
+    field: &'static str,
+) -> Result<BTreeSet<EventId>, WatchCursorError> {
     let ids = decode_id_vec(val, field)?;
     Ok(ids.into_iter().collect())
 }
 
-fn decode_id_vec(val: Option<&Value>, field: &'static str) -> Result<Vec<EventId>, Failure> {
+fn decode_id_vec(
+    val: Option<&Value>,
+    field: &'static str,
+) -> Result<Vec<EventId>, WatchCursorError> {
     let Some(Value::Array(items)) = val else {
-        return Err(Failure::new(
-            Code::Config,
-            format!("wait cursor `{field}` must be an array"),
-        ));
+        return Err(invalid(format!("wait cursor `{field}` must be an array")));
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let Some(text) = item.as_str() else {
-            return Err(Failure::new(
-                Code::Config,
-                format!("wait cursor `{field}` must contain event id strings"),
-            ));
+            return Err(invalid(format!(
+                "wait cursor `{field}` must contain event id strings"
+            )));
         };
         out.push(parse_id(text, field)?);
     }
@@ -305,27 +293,26 @@ fn decode_id_vec(val: Option<&Value>, field: &'static str) -> Result<Vec<EventId
     Ok(out)
 }
 
-fn decode_str_vec(val: Option<&Value>, field: &'static str) -> Result<Vec<String>, Failure> {
+fn decode_str_vec(
+    val: Option<&Value>,
+    field: &'static str,
+) -> Result<Vec<String>, WatchCursorError> {
     let Some(Value::Array(items)) = val else {
-        return Err(Failure::new(
-            Code::Config,
-            format!("wait cursor `{field}` must be an array"),
-        ));
+        return Err(invalid(format!("wait cursor `{field}` must be an array")));
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let Some(text) = item.as_str() else {
-            return Err(Failure::new(
-                Code::Config,
-                format!("wait cursor `{field}` must contain strings"),
-            ));
+            return Err(invalid(format!(
+                "wait cursor `{field}` must contain strings"
+            )));
         };
         out.push(text.to_owned());
     }
     Ok(out)
 }
 
-fn decode_handoffs(val: Option<&Value>) -> Result<Option<AwaitAnswerKind>, Failure> {
+fn decode_handoffs(val: Option<&Value>) -> Result<Option<AwaitAnswerKind>, WatchCursorError> {
     let items = decode_str_vec(val, "caller_handoffs")?;
     let mut has_explicit = false;
     let mut has_auto = false;
@@ -334,10 +321,9 @@ fn decode_handoffs(val: Option<&Value>) -> Result<Option<AwaitAnswerKind>, Failu
             "explicit" => has_explicit = true,
             "auto" => has_auto = true,
             other => {
-                return Err(Failure::new(
-                    Code::Config,
-                    format!("wait cursor has invalid caller_handoffs value {other:?}"),
-                ));
+                return Err(invalid(format!(
+                    "wait cursor has invalid caller_handoffs value {other:?}"
+                )));
             }
         }
     }

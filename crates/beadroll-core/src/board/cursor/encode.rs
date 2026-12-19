@@ -43,7 +43,7 @@ impl BoardCursor {
 
     /// Clear optional dependency hints in a value produced by `to_value`. Validated heads and
     /// deferred state survive, but losing a head later may cause conservative redelivery.
-    pub fn shed_encoded_dependencies(value: &mut Value) -> bool {
+    pub(in super::super) fn shed_encoded_dependencies(value: &mut Value) -> bool {
         let Value::Object(cursor) = value else {
             return false;
         };
@@ -82,7 +82,7 @@ impl BoardCursor {
 }
 
 /// Prefer readable JSON, then compact JSON, before shedding optional dependency hints.
-pub fn write_bounded_cursor(
+pub(in super::super) fn write_bounded_cursor(
     mut value: Value,
     max_bytes: usize,
     shed_deps: impl FnOnce(&mut Value) -> bool,

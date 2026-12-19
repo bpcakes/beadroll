@@ -1,8 +1,8 @@
-use beadroll_core::board::{
+use crate::board::{
     BoardAncestry, BoardCaller, BoardInboxDelta, BoardProjection, Digest128, PlacedKind,
     RetractState,
 };
-use beadroll_core::id::EventId;
+use crate::id::EventId;
 
 use super::super::cursor_codec::{BoardWatchState, WatchedThreadState};
 use super::{MessageAdvance, RetractionFrontier, WatchAdvance};
@@ -13,7 +13,7 @@ enum ApplyMode {
     OnDiskMonotonic,
 }
 
-pub(in super::super) fn apply_watch_advance(
+pub fn apply_watch_advance(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     caller: &BoardCaller,
@@ -30,7 +30,7 @@ pub(in super::super) fn apply_watch_advance(
     );
 }
 
-pub(in super::super) fn apply_watch_advances_monotonic(
+pub fn apply_watch_advances_monotonic(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     caller: &BoardCaller,
@@ -47,7 +47,7 @@ pub(in super::super) fn apply_watch_advances_monotonic(
     );
 }
 
-pub(in super::super) fn apply_owned_active_sync_in_memory(
+pub fn apply_owned_active_sync_in_memory(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     thread_uid: EventId,
@@ -56,7 +56,7 @@ pub(in super::super) fn apply_owned_active_sync_in_memory(
     apply_owned_active_sync(ApplyMode::InMemory, state, projection, thread_uid, items);
 }
 
-pub(in super::super) fn apply_owned_active_sync_monotonic(
+pub fn apply_owned_active_sync_monotonic(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     thread_uid: EventId,

@@ -39,7 +39,7 @@ pub use super::ancestry::maximal_ids;
 pub use baseline::ValidatedCoverage;
 pub use codec::CursorError;
 pub use commit::{BoardInboxDelta, DeliveryCaps, ThreadDeliveryDelta};
-pub use encode::write_bounded_cursor;
+pub(super) use encode::write_bounded_cursor;
 pub use flaws::resolve_flaw_thread;
 pub use inbox::{
     AwaitKindTag, classify_standalone_await_tag, is_unseen_event, message_priority,

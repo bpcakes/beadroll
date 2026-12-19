@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub(crate) use beadroll_core::board::watch::StreamMode;
 use beadroll_core::board::{BoardProjection, InboxLimit};
 use beadroll_git::ObjectFormat;
 use beadroll_store::{BoardBinding, BoardStore, ForceMode, RegistryEntry, SetDefault};
@@ -61,12 +62,6 @@ pub(crate) enum WaitTarget {
 pub(crate) enum WaitTimeout {
     Finite(Duration),
     Infinite,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StreamMode {
-    SingleBatch,
-    Stream,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

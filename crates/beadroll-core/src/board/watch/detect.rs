@@ -3,46 +3,44 @@ mod diff;
 mod invalidation;
 mod seed;
 
-use beadroll_core::board::{
+use crate::board::{
     AwaitAnswerKind, BoardCaller, BoardMessage, BoardProjection, BoardThread, Digest128,
     InboxPriority, ThreadStatus, ValidatedCoverage,
 };
-use beadroll_core::id::EventId;
-use beadroll_git::Env;
+use crate::id::EventId;
 
-pub(super) use advance::{
+pub use advance::{
     apply_owned_active_sync_in_memory, apply_owned_active_sync_monotonic, apply_watch_advance,
     apply_watch_advances_monotonic,
 };
-pub(super) use seed::{SeedBoardInput, seed_board_watch_state};
+pub use seed::{SeedBoardInput, WatchBaseline, seed_board_watch_state};
 
 use super::cursor_codec::{
     AwaitStateSnapshot, BoardKey, BoardWatchState, WaitFilter, WatchedThreadState,
 };
-use crate::commands::Failure;
-use crate::commands::board::StreamMode;
+use crate::board::watch::StreamMode;
 
 #[derive(Clone, Debug)]
-pub(super) struct WatchEvent {
-    pub(super) board_alias: String,
-    pub(super) board_key: BoardKey,
-    pub(super) thread_uid: EventId,
-    pub(super) thread_id: String,
-    pub(super) channel: String,
-    pub(super) kind: String,
-    pub(super) status: ThreadStatus,
-    pub(super) root_retracted: bool,
-    pub(super) awaiting: Vec<String>,
-    pub(super) caller_actionable: bool,
-    pub(super) caller_handoffs: Option<AwaitAnswerKind>,
-    pub(super) payload: WatchEventPayload,
-    pub(super) advance: WatchAdvance,
-    pub(super) sort_priority: InboxPriority,
-    pub(super) sort_event_id: EventId,
+pub struct WatchEvent {
+    pub board_alias: String,
+    pub board_key: BoardKey,
+    pub thread_uid: EventId,
+    pub thread_id: String,
+    pub channel: String,
+    pub kind: String,
+    pub status: ThreadStatus,
+    pub root_retracted: bool,
+    pub awaiting: Vec<String>,
+    pub caller_actionable: bool,
+    pub caller_handoffs: Option<AwaitAnswerKind>,
+    pub payload: WatchEventPayload,
+    pub advance: WatchAdvance,
+    pub sort_priority: InboxPriority,
+    pub sort_event_id: EventId,
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum WatchEventPayload {
+pub enum WatchEventPayload {
     Message {
         msg_uid: EventId,
         id: String,
@@ -103,7 +101,7 @@ pub(super) enum WatchEventPayload {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct MessageAdvance {
+pub struct MessageAdvance {
     thread_uid: EventId,
     message: RetractionFrontier,
     ancestry_digest: Digest128,
@@ -111,7 +109,7 @@ pub(super) struct MessageAdvance {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum WatchAdvance {
+pub enum WatchAdvance {
     Message(MessageAdvance),
     Await {
         thread_uid: EventId,
@@ -146,19 +144,18 @@ pub(super) enum WatchAdvance {
     },
 }
 
-pub(super) struct CollectBoardInput<'a> {
-    pub(super) alias: &'a str,
-    pub(super) prefix: &'a str,
-    pub(super) projection: &'a BoardProjection,
-    pub(super) caller: &'a BoardCaller,
-    pub(super) current_project: Option<&'a str>,
-    pub(super) filter: &'a WaitFilter,
-    pub(super) stream_mode: StreamMode,
-    pub(super) git_env: &'a Env,
+pub struct CollectBoardInput<'a> {
+    pub alias: &'a str,
+    pub prefix: &'a str,
+    pub projection: &'a BoardProjection,
+    pub caller: &'a BoardCaller,
+    pub current_project: Option<&'a str>,
+    pub filter: &'a WaitFilter,
+    pub stream_mode: StreamMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct RetractionFrontier {
+pub struct RetractionFrontier {
     msg_uid: EventId,
     is_root: bool,
     heads: Vec<EventId>,
@@ -174,17 +171,13 @@ impl From<&BoardMessage> for RetractionFrontier {
     }
 }
 
-pub(super) struct CollectedBoard {
-    pub(super) events: Vec<WatchEvent>,
-    pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
-    pub(super) owned_active_sync: Vec<(EventId, Vec<RetractionFrontier>)>,
+pub struct CollectedBoard {
+    pub events: Vec<WatchEvent>,
+    pub silent_tracks: Vec<(EventId, WatchedThreadState)>,
+    pub owned_active_sync: Vec<(EventId, Vec<RetractionFrontier>)>,
 }
 
-pub(super) fn thread_matches_filter(
-    filter: &WaitFilter,
-    board_key: &BoardKey,
-    thread: &BoardThread,
-) -> bool {
+fn thread_matches_filter(filter: &WaitFilter, board_key: &BoardKey, thread: &BoardThread) -> bool {
     match filter {
         WaitFilter::All | WaitFilter::Inbox => true,
         WaitFilter::Channel(ch) => thread.channel == *ch,
@@ -200,11 +193,12 @@ pub(super) fn thread_matches_filter(
     }
 }
 
-pub(super) fn collect_board_events(
+pub fn collect_board_events<E>(
     input: &CollectBoardInput<'_>,
     state: &BoardWatchState,
-) -> Result<CollectedBoard, Failure> {
-    input.git_env.check().map_err(beadroll_store::Error::from)?;
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<CollectedBoard, E> {
+    check()?;
     let ancestry = input.projection.ancestry();
     let coverage = ValidatedCoverage::validate_with_projection(&state.cursor, input.projection);
     let mut out = CollectedBoard {
@@ -214,7 +208,7 @@ pub(super) fn collect_board_events(
     };
     for (idx, thread) in input.projection.threads().values().enumerate() {
         if idx % 32 == 0 {
-            input.git_env.check().map_err(beadroll_store::Error::from)?;
+            check()?;
         }
         if !thread_matches_filter(input.filter, &state.key, thread) {
             continue;
