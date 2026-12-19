@@ -2,6 +2,7 @@ mod cold;
 mod extension;
 mod file;
 mod groups;
+pub(crate) mod parts;
 mod sources;
 mod texts;
 mod writeback;

@@ -7,6 +7,7 @@ use beadroll_core::projection::{ContentSum, sum};
 use rustix::fs::{Mode, OFlags};
 
 use crate::memo::FileKey;
+use crate::projection::parts::{Fields, read_part, write_text};
 
 const MAGIC: &[u8; 16] = b"bead board proj\n";
 const LAYOUT: u32 = 1;
@@ -35,7 +36,7 @@ pub(super) struct StoredBoardCache {
 
 impl StoredBoardCache {
     pub(super) fn decode_payload(mut self) -> Option<BoardProjection> {
-        let payload = read_part(&mut self.file, self.payload_len, self.payload_sum)?;
+        let payload = read_part(&mut self.file, self.payload_len, self.payload_sum, sum)?;
         BoardProjection::decode(&payload).ok()
     }
 }
@@ -56,13 +57,7 @@ pub(super) fn read_cache_file(path: &Path) -> Option<StoredBoardCache> {
     let written = FileKey::of_meta(&meta)?.written();
     let mut header = [0u8; HEADER_LEN];
     file.read_exact(&mut header).ok()?;
-    let mut at = Fields(&header, 0);
-    let ok = at.take::<16>()? == *MAGIC
-        && u32::from_le_bytes(at.take()?) == BOARD_PROJECTION_ENCODING
-        && u32::from_le_bytes(at.take()?) == LAYOUT;
-    if !ok {
-        return None;
-    }
+    let mut at = Fields::header(&header, MAGIC, BOARD_PROJECTION_ENCODING, LAYOUT)?;
     let made_len = at.u64()?;
     let payload_len = at.u64()?;
     let made_sum = ContentSum::from_bytes(at.take()?);
@@ -73,7 +68,7 @@ pub(super) fn read_cache_file(path: &Path) -> Option<StoredBoardCache> {
     if expected_size != size {
         return None;
     }
-    let made_bytes = read_part(&mut file, made_len, made_sum)?;
+    let made_bytes = read_part(&mut file, made_len, made_sum, sum)?;
     let made = decode_made(&made_bytes)?;
     Some(StoredBoardCache {
         made,
@@ -98,10 +93,6 @@ pub(super) fn encode_header(made: &[u8], payload: &[u8]) -> [u8; HEADER_LEN] {
 
 pub(super) fn encode_made(made: &BoardMade) -> Vec<u8> {
     let mut out = Vec::new();
-    let write_text = |out: &mut Vec<u8>, text: &str| {
-        out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-        out.extend_from_slice(text.as_bytes());
-    };
     write_text(&mut out, &made.build);
     out.extend_from_slice(&(made.files.len() as u64).to_le_bytes());
     for held in &made.files {
@@ -112,17 +103,8 @@ pub(super) fn encode_made(made: &BoardMade) -> Vec<u8> {
     out
 }
 
-fn read_part(file: &mut File, len: u64, expected: ContentSum) -> Option<Vec<u8>> {
-    let len = usize::try_from(len).ok()?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(len).ok()?;
-    bytes.resize(len, 0);
-    file.read_exact(&mut bytes).ok()?;
-    (sum(&bytes) == expected).then_some(bytes)
-}
-
 fn decode_made(bytes: &[u8]) -> Option<BoardMade> {
-    let mut at = Fields(bytes, 0);
+    let mut at = Fields::new(bytes);
     let build = at.text()?;
     let count = usize::try_from(at.u64()?).ok()?;
     let mut files = Vec::with_capacity(count.min(bytes.len()));
@@ -132,32 +114,7 @@ fn decode_made(bytes: &[u8]) -> Option<BoardMade> {
         let key = FileKey::from_bytes(at.take()?);
         files.push(HeldSegment { rel_path, key, sum });
     }
-    (at.1 == bytes.len()).then_some(BoardMade { build, files })
-}
-
-struct Fields<'a>(&'a [u8], usize);
-
-impl Fields<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let end = self.1.checked_add(N)?;
-        let taken = self.0.get(self.1..end)?.try_into().ok()?;
-        self.1 = end;
-        Some(taken)
-    }
-
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take()?))
-    }
-
-    fn text(&mut self) -> Option<String> {
-        let len = usize::try_from(self.u64()?).ok()?;
-        let end = self.1.checked_add(len)?;
-        let text = std::str::from_utf8(self.0.get(self.1..end)?)
-            .ok()?
-            .to_owned();
-        self.1 = end;
-        Some(text)
-    }
+    at.is_empty().then_some(BoardMade { build, files })
 }
 
 #[cfg(test)]
@@ -184,4 +141,33 @@ pub(in super::super) fn encode_forged_cache_for_test(
     out.extend_from_slice(&made_bytes);
     out.extend_from_slice(&payload);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_metadata_accepts_exact_utf8_lengths_and_rejects_trailing_or_missing_bytes() {
+        let made = BoardMade {
+            build: "α".to_owned(),
+            files: Vec::new(),
+        };
+        let mut bytes = encode_made(&made);
+        assert_eq!(
+            bytes,
+            [2, 0, 0, 0, 0, 0, 0, 0, 0xce, 0xb1, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(decode_made(&bytes), Some(made));
+        for n in 0..bytes.len() {
+            assert_eq!(decode_made(&bytes[..n]), None);
+        }
+        bytes.push(0);
+        assert_eq!(decode_made(&bytes), None);
+        bytes.pop();
+        bytes[8] = 0xff;
+        assert_eq!(decode_made(&bytes), None);
+        bytes[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(decode_made(&bytes), None);
+    }
 }

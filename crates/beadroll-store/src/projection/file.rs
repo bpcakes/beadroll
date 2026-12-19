@@ -7,6 +7,7 @@ use std::thread;
 use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration};
 
 use crate::memo::FileKey;
+use crate::projection::parts::{Fields, read_part, write_text};
 use beadroll_core::journal::JournalOrder;
 
 const MAGIC: &[u8; 16] = b"bead projection\n";
@@ -75,7 +76,7 @@ impl Stored {
     fn encoded(mut self, points: &crate::failpoint::Failpoints) -> Option<Encoded> {
         drop(self.made);
         points.hit("projection.read-index");
-        let index = read_part(&mut self.file, self.index_len, self.index_sum)?;
+        let index = read_part(&mut self.file, self.index_len, self.index_sum, sum)?;
         Some(Encoded {
             state: self.state,
             index,
@@ -135,26 +136,14 @@ fn finish_pass(
         .unwrap_or_else(fallback)
 }
 
-fn read_part(file: &mut File, len: u64, expected: ContentSum) -> Option<Vec<u8>> {
-    let mut bytes = vec![0; usize::try_from(len).ok()?];
-    file.read_exact(&mut bytes).ok()?;
-    (sum(&bytes) == expected).then_some(bytes)
-}
-
 pub(super) fn read(path: &Path) -> Option<Stored> {
     let mut file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     let (size, written) = (meta.len(), FileKey::of_meta(&meta)?.written());
     let mut header = [0u8; HEADER];
     file.read_exact(&mut header).ok()?;
-    let mut at = Fields(&header, 0);
-    let ok = at.take::<16>()? == *MAGIC
-        && u32::from_le_bytes(at.take()?) == ENCODING
-        && u32::from_le_bytes(at.take()?) == LAYOUT;
-    if !ok {
-        return None;
-    }
-    let (made_len, state_len, index_len) = (at.number()?, at.number()?, at.number()?);
+    let mut at = Fields::header(&header, MAGIC, ENCODING, LAYOUT)?;
+    let (made_len, state_len, index_len) = (at.u64()?, at.u64()?, at.u64()?);
     let [made_sum, state_sum, index_sum] = [
         ContentSum::from_bytes(at.take()?),
         ContentSum::from_bytes(at.take()?),
@@ -166,7 +155,7 @@ pub(super) fn read(path: &Path) -> Option<Stored> {
     if index_at.checked_add(index_len)? != size {
         return None;
     }
-    let metadata = read_part(&mut file, made_len, made_sum)?;
+    let metadata = read_part(&mut file, made_len, made_sum, sum)?;
     let (flag, sources) = metadata.split_last()?;
     let catch_up = match flag {
         0 => CatchUp::Verify,
@@ -178,7 +167,7 @@ pub(super) fn read(path: &Path) -> Option<Stored> {
         catch_up,
         written,
         size,
-        state: read_part(&mut file, state_len, state_sum)?,
+        state: read_part(&mut file, state_len, state_sum, sum)?,
         file,
         index_len,
         index_sum,
@@ -214,14 +203,10 @@ pub(super) fn parts<'a>(head: &'a [u8], encoded: &'a Encoded) -> [&'a [u8]; 3] {
 
 fn made_bytes(made: &Made) -> Vec<u8> {
     let mut out = Vec::new();
-    let text = |out: &mut Vec<u8>, text: &str| {
-        out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-        out.extend_from_slice(text.as_bytes());
-    };
-    text(&mut out, &made.build);
+    write_text(&mut out, &made.build);
     out.extend_from_slice(&(made.files.len() as u64).to_le_bytes());
     for held in &made.files {
-        text(&mut out, &held.path);
+        write_text(&mut out, &held.path);
         out.push(u8::from(held.kind == JournalOrder::Sequenced));
         match held.sum {
             Some(sum) => {
@@ -237,9 +222,9 @@ fn made_bytes(made: &Made) -> Vec<u8> {
 }
 
 fn unmade(bytes: &[u8]) -> Option<Made> {
-    let mut at = Fields(bytes, 0);
+    let mut at = Fields::new(bytes);
     let build = at.text()?;
-    let count = usize::try_from(at.number()?).ok()?;
+    let count = usize::try_from(at.u64()?).ok()?;
     let mut files = Vec::with_capacity(count.min(bytes.len()));
     for _ in 0..count {
         let path = at.text()?;
@@ -262,36 +247,11 @@ fn unmade(bytes: &[u8]) -> Option<Made> {
         });
     }
     let texts = TextsGeneration::from_bytes(at.take::<16>()?);
-    (at.1 == bytes.len()).then_some(Made {
+    at.is_empty().then_some(Made {
         build,
         files,
         texts,
     })
-}
-
-struct Fields<'a>(&'a [u8], usize);
-
-impl Fields<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let end = self.1.checked_add(N)?;
-        let taken = self.0.get(self.1..end)?.try_into().ok()?;
-        self.1 = end;
-        Some(taken)
-    }
-
-    fn number(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take()?))
-    }
-
-    fn text(&mut self) -> Option<String> {
-        let len = usize::try_from(self.number()?).ok()?;
-        let end = self.1.checked_add(len)?;
-        let text = std::str::from_utf8(self.0.get(self.1..end)?)
-            .ok()?
-            .to_owned();
-        self.1 = end;
-        Some(text)
-    }
 }
 
 #[cfg(test)]
@@ -299,6 +259,14 @@ mod tests {
     use std::io::{Seek as _, SeekFrom, Write as _};
 
     use super::*;
+
+    #[test]
+    fn unavailable_or_incomplete_projection_parts_are_cache_misses() {
+        let mut file = tempfile::tempfile().unwrap();
+        let expected = sum(b"x");
+        assert_eq!(read_part(&mut file, 1, expected, sum), None);
+        assert_eq!(read_part(&mut file, u64::MAX, expected, sum), None);
+    }
 
     #[test]
     fn large_parts_use_the_same_checksum_and_reject_a_changed_byte_in_either_half()
@@ -323,14 +291,17 @@ mod tests {
         let mut file = tempfile::tempfile()?;
         file.write_all(&bytes)?;
         file.seek(SeekFrom::Start(0))?;
-        assert_eq!(read_part(&mut file, len, expected), Some(bytes.clone()));
+        assert_eq!(
+            read_part(&mut file, len, expected, sum),
+            Some(bytes.clone())
+        );
 
         for at in [0, 7, 8, 15] {
             let mut changed = expected.into_bytes();
             changed[at] ^= 1;
             file.seek(SeekFrom::Start(0))?;
             assert_eq!(
-                read_part(&mut file, len, ContentSum::from_bytes(changed)),
+                read_part(&mut file, len, ContentSum::from_bytes(changed), sum),
                 None
             );
         }
@@ -339,7 +310,7 @@ mod tests {
             file.seek(SeekFrom::Start(at as u64))?;
             file.write_all(&[bytes[at] ^ 1])?;
             file.seek(SeekFrom::Start(0))?;
-            assert_eq!(read_part(&mut file, len, expected), None);
+            assert_eq!(read_part(&mut file, len, expected, sum), None);
             file.seek(SeekFrom::Start(at as u64))?;
             file.write_all(&[bytes[at]])?;
         }
