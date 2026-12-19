@@ -455,21 +455,21 @@ pub fn verify_detached_endpoint(
             "board remote fetches and pushes to different URLs (pushInsteadOf); join via the push URL directly or use insteadOf",
         ));
     }
-    if input_was_local && fetch_raw != persisted_remote && effective_fetch != persisted_remote {
-        return Err(reject(
-            "local board remote was rewritten by Git insteadOf to a different destination",
-        ));
+    if input_was_local && effective_fetch != persisted_remote {
+        let reason = if fetch_raw != persisted_remote {
+            "local board remote was rewritten by Git insteadOf to a different destination"
+        } else if matches!(check, EndpointCheck::Pinned { .. }) {
+            "local board remote no longer resolves to its canonical path; run `bead board rebind`"
+        } else {
+            "local board remote changed during verification; retry with its canonical path"
+        };
+        return Err(reject(reason));
     }
     if let EndpointCheck::Pinned { expected_endpoint } = check
         && effective_fetch != expected_endpoint
     {
         return Err(reject(
             "effective board remote URL no longer matches its pinned binding; run `bead board rebind`",
-        ));
-    }
-    if input_was_local && effective_fetch != persisted_remote {
-        return Err(reject(
-            "local board remote was rewritten by Git insteadOf to a different destination",
         ));
     }
 

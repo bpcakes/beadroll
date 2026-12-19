@@ -315,6 +315,22 @@ fn pinned_checks_block_git_suffix_fallback_symlink_swap_and_network_drift() {
     std::os::unix::fs::symlink(&repo_b, &team).unwrap();
     assert_team_rejected("bead board rebind");
 
+    // Even when the pin names the new target, the local remote must itself stay canonical.
+    let moved = verify_detached_endpoint(
+        &env,
+        &probe,
+        team.as_os_str(),
+        EndpointCheck::Pinned {
+            expected_endpoint: repo_b.to_str().unwrap(),
+        },
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(moved, EndpointError::Rejected(ref msg) if msg.contains("bead board rebind") && !msg.contains("insteadOf")),
+        "{moved:?}"
+    );
+
     // Pinned network endpoint drift also directs to rebind.
     let net_err = verify_detached_endpoint(
         &env,
