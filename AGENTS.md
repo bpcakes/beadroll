@@ -177,9 +177,9 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
   `sweep::sweep` (`module_inception`), enforced by `xtask`. Workspace `unsafe` is limited to three
   documented `// SAFETY:` blocks: `beadroll::sys`, `beadroll_git::runner`, and
   `xtask::timing::heap`.
-- **Module and file hygiene.** Any remaining intra-doc links are verified by `cargo doc`; no
-  `mod.rs` files; keep Rust files under 500 lines and split by subject well before the 800-line hard
-  cap.
+- **Module and file hygiene.** `cargo doc` verifies intra-doc links. Do not use `mod.rs` files.
+  Aim to keep Rust files under 1,000 lines and split by subject well before the 1,600-line hard cap
+  enforced by `xtask`.
 
 ## Testing and verification
 
