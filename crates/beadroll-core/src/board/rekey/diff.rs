@@ -50,170 +50,104 @@ pub fn diff_replica_segments(local: &[SegmentData], remote: &[SegmentData]) -> R
     let mut remote_sorted: Vec<&SegmentData> = remote.iter().collect();
     remote_sorted.sort_unstable_by(|a, b| a.file.cmp(&b.file));
 
-    if local_sorted.is_empty() {
+    if is_segment_prefix(&local_sorted, &remote_sorted) {
+        let mut lines = Vec::new();
+        let no_lookup = BTreeSet::new();
+        for seg in local_sorted {
+            push_lines(
+                &mut lines,
+                &seg.file,
+                &seg.bytes,
+                CandidateOrigin::PublishedPrefix,
+                &no_lookup,
+            );
+        }
         return ReplicaSegmentDiff {
             relation: ReplicaSegmentRelation::MatchesOrBehindRemote,
-            lines: Vec::new(),
+            lines,
             truncate_old: Vec::new(),
             remove_old: Vec::new(),
         };
     }
 
-    let remote_line_set: BTreeSet<&[u8]> = remote_sorted
+    let remote_line_set = remote_sorted
         .iter()
         .flat_map(|seg| seg.bytes.split(|&byte| byte == b'\n'))
         .filter(|line| !strip_bytes(line).is_empty())
         .collect();
-
-    if remote_sorted.is_empty() {
-        let mut lines = Vec::new();
-        let mut remove_old = Vec::new();
-        for seg in &local_sorted {
-            push_lines(
-                &mut lines,
-                &seg.file,
-                &seg.bytes,
-                CandidateOrigin::UnpublishedSuffix,
-                &remote_line_set,
-            );
-            remove_old.push(seg.file.clone());
-        }
-        return ReplicaSegmentDiff {
-            relation: ReplicaSegmentRelation::LocalExtendsRemote,
-            lines,
-            truncate_old: Vec::new(),
-            remove_old,
-        };
+    if is_segment_prefix(&remote_sorted, &local_sorted) {
+        return build_extended_diff(&local_sorted, &remote_sorted, &remote_line_set);
     }
 
-    let remote_map: BTreeMap<&str, &[u8]> = remote_sorted
+    let remote_map = remote_sorted
         .iter()
         .map(|seg| (seg.file.as_str(), seg.bytes.as_slice()))
         .collect();
-
-    if let Some(diff) = try_matches_or_behind(&local_sorted, &remote_sorted, &remote_line_set) {
-        return diff;
-    }
-    if let Some(diff) = try_local_extends_remote(&local_sorted, &remote_sorted, &remote_line_set) {
-        return diff;
-    }
     build_diverged_diff(&local_sorted, &remote_map, &remote_line_set)
 }
 
-fn try_matches_or_behind(
-    local: &[&SegmentData],
-    remote: &[&SegmentData],
-    remote_lines: &BTreeSet<&[u8]>,
-) -> Option<ReplicaSegmentDiff> {
-    let last_local_idx = local.len().checked_sub(1)?;
-    for (idx, lseg) in local.iter().enumerate() {
-        let rseg = remote.get(idx)?;
-        if lseg.file != rseg.file {
-            return None;
-        }
-        if idx < last_local_idx {
-            if lseg.bytes != rseg.bytes {
-                return None;
-            }
-        } else if !rseg.bytes.starts_with(&lseg.bytes) {
-            return None;
-        }
-    }
-    let mut lines = Vec::new();
-    for seg in local {
-        push_lines(
-            &mut lines,
-            &seg.file,
-            &seg.bytes,
-            CandidateOrigin::PublishedPrefix,
-            remote_lines,
-        );
-    }
-    Some(ReplicaSegmentDiff {
-        relation: ReplicaSegmentRelation::MatchesOrBehindRemote,
-        lines,
-        truncate_old: Vec::new(),
-        remove_old: Vec::new(),
-    })
+fn is_segment_prefix(shorter: &[&SegmentData], longer: &[&SegmentData]) -> bool {
+    let Some((last, rest)) = shorter.split_last() else {
+        return true;
+    };
+    let Some(other) = longer.get(rest.len()) else {
+        return false;
+    };
+    rest == &longer[..rest.len()]
+        && last.file == other.file
+        && (last.bytes.len() == other.bytes.len()
+            || last.bytes.is_empty()
+            || last.bytes.ends_with(b"\n"))
+        && other.bytes.starts_with(&last.bytes)
 }
 
-fn try_local_extends_remote(
+fn build_extended_diff(
     local: &[&SegmentData],
     remote: &[&SegmentData],
     remote_lines: &BTreeSet<&[u8]>,
-) -> Option<ReplicaSegmentDiff> {
-    if local.len() < remote.len() {
-        return None;
-    }
-    let last_remote_idx = remote.len().checked_sub(1)?;
-    for (idx, rseg) in remote.iter().enumerate() {
-        let lseg = local.get(idx)?;
-        if lseg.file != rseg.file {
-            return None;
-        }
-        if idx < last_remote_idx {
-            if lseg.bytes != rseg.bytes {
-                return None;
-            }
-        } else if !lseg.bytes.starts_with(&rseg.bytes) {
-            return None;
-        }
-    }
-
+) -> ReplicaSegmentDiff {
     let mut lines = Vec::new();
     let mut truncate_old = Vec::new();
     let mut remove_old = Vec::new();
 
-    for (idx, lseg) in local.iter().enumerate() {
-        if idx < last_remote_idx {
+    for (idx, seg) in local.iter().enumerate() {
+        let suffix = if let Some(published) = remote.get(idx) {
+            let keep = published.bytes.len();
             push_lines(
                 &mut lines,
-                &lseg.file,
-                &lseg.bytes,
+                &seg.file,
+                &published.bytes,
                 CandidateOrigin::PublishedPrefix,
                 remote_lines,
             );
-        } else if idx == last_remote_idx {
-            let keep = remote[idx].bytes.len();
-            push_lines(
-                &mut lines,
-                &lseg.file,
-                &lseg.bytes[..keep],
-                CandidateOrigin::PublishedPrefix,
-                remote_lines,
-            );
-            if lseg.bytes.len() > keep {
-                push_lines(
-                    &mut lines,
-                    &lseg.file,
-                    &lseg.bytes[keep..],
-                    CandidateOrigin::UnpublishedSuffix,
-                    remote_lines,
-                );
-                truncate_old.push(OldSegmentTruncate {
-                    file: lseg.file.clone(),
-                    keep_len: keep as u64,
-                    orig_len: lseg.bytes.len() as u64,
-                });
+            if keep == seg.bytes.len() {
+                continue;
             }
+            truncate_old.push(OldSegmentTruncate {
+                file: seg.file.clone(),
+                keep_len: keep as u64,
+                orig_len: seg.bytes.len() as u64,
+            });
+            &seg.bytes[keep..]
         } else {
-            push_lines(
-                &mut lines,
-                &lseg.file,
-                &lseg.bytes,
-                CandidateOrigin::UnpublishedSuffix,
-                remote_lines,
-            );
-            remove_old.push(lseg.file.clone());
-        }
+            remove_old.push(seg.file.clone());
+            &seg.bytes[..]
+        };
+        push_lines(
+            &mut lines,
+            &seg.file,
+            suffix,
+            CandidateOrigin::UnpublishedSuffix,
+            remote_lines,
+        );
     }
 
-    Some(ReplicaSegmentDiff {
+    ReplicaSegmentDiff {
         relation: ReplicaSegmentRelation::LocalExtendsRemote,
         lines,
         truncate_old,
         remove_old,
-    })
+    }
 }
 
 fn build_diverged_diff(
@@ -319,12 +253,7 @@ fn common_whole_line_prefix(a: &[u8], b: &[u8]) -> usize {
             last_nl = idx + 1;
         }
     }
-    let min_len = a.len().min(b.len());
-    if min_len > 0 && a[min_len - 1] == b'\n' {
-        min_len
-    } else {
-        last_nl
-    }
+    last_nl
 }
 
 fn push_lines(

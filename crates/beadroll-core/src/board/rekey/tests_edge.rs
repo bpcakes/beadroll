@@ -44,6 +44,35 @@ fn reply(thread_uid: EventId, body: &str) -> BoardOp {
 }
 
 #[test]
+fn a_partial_last_line_is_never_a_shared_segment_prefix() {
+    let segment = |bytes: &[u8]| SegmentData {
+        file: "000001.jsonl".to_owned(),
+        bytes: bytes.to_vec(),
+    };
+    let complete = segment(b"{}\n{\"id\":42}\n");
+    let partial = segment(b"{}\n{\"id\":");
+    for (local, remote) in [(&complete, &partial), (&partial, &complete)] {
+        let diff = diff_replica_segments(std::slice::from_ref(local), std::slice::from_ref(remote));
+        assert_eq!(diff.relation, ReplicaSegmentRelation::Diverged);
+        assert_eq!(diff.truncate_old[0].keep_len, 3);
+        assert_eq!(diff.lines.len(), 2);
+        assert_eq!(diff.lines[0].origin, CandidateOrigin::PublishedPrefix);
+        assert_eq!(diff.lines[1].origin, CandidateOrigin::UnpublishedSuffix);
+        assert_eq!(diff.lines[1].raw, local.bytes[3..].trim_ascii_end());
+    }
+
+    let diff = diff_replica_segments(&[segment(b"{\"id\":42}\n")], &[segment(b"{\"id\":")]);
+    assert!(diff.truncate_old.is_empty());
+    assert_eq!(diff.remove_old, ["000001.jsonl"]);
+    assert_eq!(diff.lines[0].raw, b"{\"id\":42}");
+    let equal = [partial];
+    assert_eq!(
+        diff_replica_segments(&equal, &equal).relation,
+        ReplicaSegmentRelation::MatchesOrBehindRemote
+    );
+}
+
+#[test]
 fn rotated_segments_preserve_local_order_and_skip_false_quarantine() {
     let old_r = ReplicaId::parse("11111111").unwrap();
     let new_r = ReplicaId::parse("22222222").unwrap();
