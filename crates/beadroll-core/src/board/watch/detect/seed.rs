@@ -218,14 +218,13 @@ impl WatchedThreadState {
         projection: &BoardProjection,
         thread_uid: EventId,
         cursor: &BoardCursor,
-        coverage: &ValidatedCoverage,
+        coverage: &ValidatedCoverage<'_>,
         inbox_caller: Option<&BoardCaller>,
     ) {
-        let ancestry = projection.ancestry();
         self.known_active_messages.retain(|&id| {
             projection.message(id).is_some_and(|msg| {
                 inbox_caller.is_some_and(|caller| caller.owns(&msg.actor))
-                    || !is_unseen_event(cursor, coverage, ancestry, thread_uid, id)
+                    || !is_unseen_event(cursor, coverage, thread_uid, id)
             })
         });
         self.message_retract_frontiers.retain(|id, _| {
@@ -240,7 +239,7 @@ fn seed_inbox_thread_state(
     caller: &BoardCaller,
     current_project: Option<&str>,
     cursor: &BoardCursor,
-    coverage: &ValidatedCoverage,
+    coverage: &ValidatedCoverage<'_>,
 ) -> WatchedThreadState {
     let ancestry = projection.ancestry();
     let mut state = snapshot_thread_state(projection, thread, caller);
@@ -254,7 +253,7 @@ fn seed_inbox_thread_state(
     let mut has_unseen_escalate = false;
     let mut has_unseen_await = false;
     for op in &thread.await_ops {
-        if !is_unseen_event(cursor, coverage, ancestry, thread.uid, op.event_id) {
+        if !is_unseen_event(cursor, coverage, thread.uid, op.event_id) {
             continue;
         }
         if let Some((tag, _)) = classify_standalone_await_tag(thread, op, caller, ctx) {
@@ -274,7 +273,7 @@ fn seed_inbox_thread_state(
         let seen_kinds = thread.await_ops.iter().filter(|op| {
             matches!(op.kind, AwaitOpKind::ThreadAwait { kind: Some(_), .. })
                 && (caller.owns(&op.actor)
-                    || !is_unseen_event(cursor, coverage, ancestry, thread.uid, op.event_id))
+                    || !is_unseen_event(cursor, coverage, thread.uid, op.event_id))
         });
         state.kind_frontier = maximal_ids(
             ancestry,
@@ -290,7 +289,7 @@ fn seed_inbox_thread_state(
         let seen_ops: Vec<_> = thread
             .await_ops
             .iter()
-            .filter(|op| !is_unseen_event(cursor, coverage, ancestry, thread.uid, op.event_id))
+            .filter(|op| !is_unseen_event(cursor, coverage, thread.uid, op.event_id))
             .cloned()
             .collect();
         let seen_awaiting = recompute_awaiting(&seen_ops, &state.retracted_messages, ancestry);

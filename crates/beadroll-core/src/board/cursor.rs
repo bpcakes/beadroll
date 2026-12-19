@@ -2,6 +2,7 @@ mod asks;
 mod baseline;
 mod codec;
 mod commit;
+mod coverage;
 mod encode;
 pub(super) mod fields;
 mod flaws;
@@ -37,9 +38,9 @@ use super::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 
 pub use super::ancestry::maximal_ids;
-pub use baseline::ValidatedCoverage;
 pub use codec::CursorError;
 pub use commit::{BoardInboxDelta, DeliveryCaps, ThreadDeliveryDelta};
+pub use coverage::ValidatedCoverage;
 pub(super) use encode::write_bounded_cursor;
 pub use flaws::resolve_flaw_thread;
 pub use inbox::{

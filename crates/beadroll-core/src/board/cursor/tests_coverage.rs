@@ -78,3 +78,75 @@ fn unknown_overflow_digests_are_scoped_to_the_resolved_thread() {
         assert_eq!(coverage.thread_heads(root), &[tail]);
     }
 }
+
+#[test]
+fn wide_coverage_matches_direct_reachability_with_global_and_thread_mismatches() {
+    let mut journal = BoardJournal::new();
+    let mut roots = Vec::new();
+    let mut tips = Vec::new();
+    for index in 0..48 {
+        let r = ReplicaId::from_u32(index);
+        let id = |seq| id_at(1_750_000_000_000 + u64::from(index), seq);
+        let (root, tip) = (id(1), id(2));
+        let deps = if index % 4 == 3 {
+            vec![roots[0]]
+        } else {
+            Vec::new()
+        };
+        let mut bytes = encode(&open_ev(root, r, deps, actor("bob"), "ops", "root"));
+        bytes.extend(encode(&reply_ev(
+            tip,
+            r,
+            vec![root],
+            actor("bob"),
+            root,
+            "reply",
+        )));
+        journal.add_segment(&bytes, r, "seg");
+        roots.push(root);
+        tips.push(tip);
+    }
+    let projection = journal.replay();
+    let ancestry = projection.ancestry();
+    let head = |id| HeadRef::from_ancestry(ancestry, id).unwrap();
+    let stale = |id| HeadRef {
+        ancestry_digest: head(tips[47]).ancestry_digest,
+        ..head(id)
+    };
+    let mut cursor = BoardCursor::empty(&BoardCaller::by_handle("carol").unwrap(), 0);
+    cursor.baseline_heads = baseline::head_refs_from_ids(ancestry, &tips[..24]);
+    let globally_bad = roots[2];
+    let thread_bad = roots[0];
+    cursor.baseline_heads.push(stale(globally_bad));
+    let thread = roots[1];
+    let tc = cursor.threads.entry(thread).or_default();
+    tc.heads = baseline::head_refs_from_ids(ancestry, &tips[16..44]);
+    tc.heads.extend([head(tips[2]), stale(thread_bad)]);
+    let coverage = ValidatedCoverage::validate(&cursor, ancestry);
+    let survives = |&id: &EventId| !ancestry.reaches_or_eq(id, globally_bad);
+    let valid_for_thread = |&id: &EventId| !ancestry.reaches_or_eq(id, thread_bad);
+    let baseline: Vec<_> = tips[..24].iter().copied().filter(survives).collect();
+    let delivered: Vec<_> = tips[16..44]
+        .iter()
+        .copied()
+        .filter(valid_for_thread)
+        .collect();
+    assert_eq!(coverage.baseline_heads(), baseline);
+    assert_eq!(coverage.thread_heads(thread), delivered);
+    let any_thread = coverage.thread_only_filter();
+    for id in ancestry.placed_ids().chain([id_at(1, 1)]) {
+        let reaches = |head| ancestry.reaches_or_eq(head, id);
+        let global = baseline.iter().copied().any(reaches);
+        let local = baseline
+            .iter()
+            .copied()
+            .filter(valid_for_thread)
+            .any(reaches);
+        let seen = delivered.iter().copied().any(reaches);
+        assert_eq!(coverage.covers_by_baseline(roots[4], id), global);
+        assert_eq!(coverage.covers_by_baseline(thread, id), local);
+        assert_eq!(coverage.covers(thread, id), local || seen);
+        assert_eq!(coverage.covers_by_thread_only(thread, id), !local && seen);
+        assert_eq!(any_thread(&id), !global && seen);
+    }
+}

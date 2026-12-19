@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use super::baseline::ValidatedCoverage;
 use super::commit::{BoardInboxDelta, ThreadDeliveryDelta};
+use super::coverage::ValidatedCoverage;
 use super::{
     BoardCaller, BoardCursor, BoardInboxInput, ChannelScope, InboxItem, InboxItemKind,
     InboxOptions, InboxPlan, InboxPriority, Participation, ThreadAwaitingState, ThreadContext,
@@ -44,7 +44,7 @@ struct CandidateEvent {
 struct ThreadScan<'a> {
     projection: &'a BoardProjection,
     cursor: &'a BoardCursor,
-    coverage: &'a ValidatedCoverage,
+    coverage: &'a ValidatedCoverage<'a>,
     caller: &'a BoardCaller,
     thread: &'a BoardThread,
     ctx: ThreadContext,
@@ -286,7 +286,7 @@ fn record_thread_delta(
 
 fn collect_thread_unseen<'a>(
     input: &BoardInboxInput<'a>,
-    coverage: &ValidatedCoverage,
+    coverage: &ValidatedCoverage<'_>,
     current_project: Option<&str>,
     thread: &'a BoardThread,
 ) -> Option<RankedThread<'a>> {
@@ -329,7 +329,6 @@ fn collect_thread_unseen<'a>(
 }
 
 fn collect_unseen_messages(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, CandidateEvent>) {
-    let ancestry = scan.projection.ancestry();
     for &msg_uid in &scan.thread.message_order {
         let Some(msg) = scan.projection.message(msg_uid) else {
             continue;
@@ -337,13 +336,7 @@ fn collect_unseen_messages(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, 
         if msg.is_retracted() || scan.caller.owns(&msg.actor) {
             continue;
         }
-        if !is_unseen_event(
-            scan.cursor,
-            scan.coverage,
-            ancestry,
-            scan.thread.uid,
-            msg_uid,
-        ) {
+        if !is_unseen_event(scan.cursor, scan.coverage, scan.thread.uid, msg_uid) {
             continue;
         }
         let priority = message_priority(scan.projection, scan.caller, msg, scan.ctx);
@@ -360,15 +353,8 @@ fn collect_unseen_messages(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, 
 }
 
 fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, CandidateEvent>) {
-    let ancestry = scan.projection.ancestry();
     for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
-        if !is_unseen_event(
-            scan.cursor,
-            scan.coverage,
-            ancestry,
-            scan.thread.uid,
-            op.event_id,
-        ) {
+        if !is_unseen_event(scan.cursor, scan.coverage, scan.thread.uid, op.event_id) {
             continue;
         }
         let Some((tag, priority)) =
@@ -390,8 +376,7 @@ fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, Ca
 
 pub fn is_unseen_event(
     cursor: &BoardCursor,
-    coverage: &ValidatedCoverage,
-    ancestry: &BoardAncestry,
+    coverage: &ValidatedCoverage<'_>,
     thread_uid: EventId,
     event_id: EventId,
 ) -> bool {
@@ -403,7 +388,7 @@ pub fn is_unseen_event(
     }) {
         return true;
     }
-    !coverage.covers(ancestry, thread_uid, event_id)
+    !coverage.covers(thread_uid, event_id)
 }
 
 pub fn message_priority(

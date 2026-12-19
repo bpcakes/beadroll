@@ -142,10 +142,8 @@ impl Default for BaseCover {
     }
 }
 
-/// Lazy strict-past coverage clock that retains up to `LAZY_PAST_BASE_LIMIT` deduplicated
-/// shared base references without duplicating their entries, flattening into `overlay`
-/// once more than `LAZY_PAST_BASE_LIMIT` distinct bases contribute while preserving base
-/// deduplication so each distinct base is traversed at most once.
+/// Keep at most `LAZY_PAST_BASE_LIMIT` shared bases lazy so testing each
+/// candidate against the combined clock cannot turn into a pairwise scan.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StrictPastClock {
     bases: BaseCover,
@@ -153,11 +151,33 @@ pub(crate) struct StrictPastClock {
 }
 
 impl StrictPastClock {
+    pub(crate) fn overlay_len(&self) -> usize {
+        self.overlay.len()
+    }
+
     pub(crate) fn raise_overlay(&mut self, chain: BoardChainId, pos: u32) {
         self.overlay
             .entry(chain)
             .and_modify(|slot| *slot = (*slot).max(pos))
             .or_insert(pos);
+    }
+
+    pub(super) fn raise_past_overlay(&mut self, ancestry: &BoardAncestry, tip: &PlacedEvent) {
+        if let Some(prev_pos) = tip.pos.checked_sub(1) {
+            self.raise_overlay(tip.chain, prev_pos);
+        }
+        for (chain, pos) in ancestry.clock_view(tip).patch_entries() {
+            self.raise_overlay(chain, pos);
+        }
+    }
+
+    fn flatten_bases(&mut self, ancestry: &BoardAncestry, bases: BTreeSet<(BoardSetId, usize)>) {
+        for &(set_id, start) in &bases {
+            for (chain, pos) in ancestry.base_view(set_id, start).entries() {
+                self.raise_overlay(chain, pos);
+            }
+        }
+        self.bases = BaseCover::Flattened(bases);
     }
 
     pub(crate) fn add_base(&mut self, ancestry: &BoardAncestry, base_ref: (BoardSetId, usize)) {
@@ -183,13 +203,7 @@ impl StrictPastClock {
                 }
                 let mut seen: BTreeSet<(BoardSetId, usize)> = list.drain(..).collect();
                 seen.insert(base_ref);
-                let to_drain: Vec<(BoardSetId, usize)> = seen.iter().copied().collect();
-                self.bases = BaseCover::Flattened(seen);
-                for (set_id, start) in to_drain {
-                    for (chain, pos) in ancestry.base_view(set_id, start).entries() {
-                        self.raise_overlay(chain, pos);
-                    }
-                }
+                self.flatten_bases(ancestry, seen);
             }
         }
     }

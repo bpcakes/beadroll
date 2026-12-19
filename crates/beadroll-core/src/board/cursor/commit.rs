@@ -1,7 +1,8 @@
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::baseline::{ValidatedCoverage, digest_thread_retracted, head_refs_from_ids};
+use super::baseline::{digest_thread_retracted, head_refs_from_ids};
+use super::coverage::{CoveredHeads, ValidatedCoverage};
 use super::flaws::{FlawIndex, resolve_flaw_thread};
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
@@ -72,7 +73,7 @@ impl BoardCursor {
         self.last_used_ms = self.last_used_ms.max(now_ms);
         let flaws = FlawIndex::new(fresh_proj);
         let pre = ValidatedCoverage::validate_with_flaws(self, &flaws);
-        self.baseline_heads = head_refs_from_ids(ancestry, &pre.baseline);
+        self.baseline_heads = head_refs_from_ids(ancestry, pre.baseline_heads());
         clear_invalidated_overflows(self, &pre);
 
         // Normalize every existing thread's heads to its validated coverage BEFORE removing
@@ -135,7 +136,7 @@ impl BoardCursor {
                 },
                 thread_uid,
                 verified_delivered,
-                &surviving_delivered,
+                &CoveredHeads::new(ancestry, surviving_delivered),
             );
         }
 
@@ -145,7 +146,7 @@ impl BoardCursor {
 
 struct CommitContext<'a> {
     caller: &'a BoardCaller,
-    pre: &'a ValidatedCoverage,
+    pre: &'a ValidatedCoverage<'a>,
     flaws: &'a FlawIndex<'a>,
 }
 
@@ -154,10 +155,9 @@ fn record_passed_over_events(
     ctx: &CommitContext<'_>,
     thread_uid: EventId,
     verified_delivered: &BTreeSet<EventId>,
-    surviving_delivered: &[EventId],
+    surviving_delivered: &CoveredHeads<'_>,
 ) {
     let projection = ctx.flaws.projection;
-    let ancestry = projection.ancestry();
     let tc = cursor.threads.entry(thread_uid).or_default();
     if let Some(thread) = projection.thread(thread_uid) {
         for &msg_uid in &thread.message_order {
@@ -169,10 +169,8 @@ fn record_passed_over_events(
             // message restored between plan and commit.
             if let Some(msg) = projection.message(msg_uid)
                 && (msg.is_retracted() || !ctx.caller.owns(&msg.actor))
-                && !ctx.pre.covers(ancestry, thread_uid, msg_uid)
-                && surviving_delivered
-                    .iter()
-                    .any(|&h| ancestry.reaches_or_eq(h, msg_uid))
+                && !ctx.pre.covers(thread_uid, msg_uid)
+                && surviving_delivered.covers(msg_uid)
                 && (tc.retracted_overflow_digest.is_none() || !msg.is_retracted())
             {
                 tc.deferred_retracted.insert(msg_uid);
@@ -181,10 +179,8 @@ fn record_passed_over_events(
         let tctx = ThreadContext::for_thread(projection, thread, ctx.caller, None);
         for op in &thread.await_ops {
             if verified_delivered.contains(&op.event_id)
-                || ctx.pre.covers(ancestry, thread_uid, op.event_id)
-                || !surviving_delivered
-                    .iter()
-                    .any(|&h| ancestry.reaches_or_eq(h, op.event_id))
+                || ctx.pre.covers(thread_uid, op.event_id)
+                || !surviving_delivered.covers(op.event_id)
             {
                 continue;
             }
@@ -196,10 +192,8 @@ fn record_passed_over_events(
 
     let passed_over = |&id: &EventId| {
         !verified_delivered.contains(&id)
-            && !ctx.pre.covers(ancestry, thread_uid, id)
-            && surviving_delivered
-                .iter()
-                .any(|&head| ancestry.reaches_or_eq(head, id))
+            && !ctx.pre.covers(thread_uid, id)
+            && surviving_delivered.covers(id)
     };
     if tc.unknown_overflow_digest.is_none() {
         tc.deferred_unknown
@@ -212,7 +206,7 @@ fn record_passed_over_events(
     }
 }
 
-fn clear_invalidated_overflows(cursor: &mut BoardCursor, pre: &ValidatedCoverage) {
+fn clear_invalidated_overflows(cursor: &mut BoardCursor, pre: &ValidatedCoverage<'_>) {
     if pre.unassigned_overflow_invalidated {
         cursor.unassigned_unknown_overflow_digest = None;
         for tc in cursor.threads.values_mut() {

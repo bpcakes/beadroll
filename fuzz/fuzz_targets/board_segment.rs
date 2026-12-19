@@ -267,7 +267,7 @@ fn check_cursor_for_caller(proj: &BoardProjection, caller: &BoardCaller, now_ms:
         for dep in &head.deps {
             assert!(
                 initial_cov
-                    .baseline
+                    .baseline_heads()
                     .iter()
                     .any(|&h| ancestry.reaches_or_eq(h, dep.id)),
                 "baseline head dep {} not covered",

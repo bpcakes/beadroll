@@ -1,7 +1,8 @@
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
-use super::baseline::{ValidatedCoverage, digest_sorted_ids};
+use super::baseline::digest_sorted_ids;
+use super::coverage::ValidatedCoverage;
 use super::{BoardCaller, asks};
 use crate::board::ancestry::PlacedKind;
 use crate::board::digest::Digest128;
@@ -48,11 +49,10 @@ impl<'a> FlawIndex<'a> {
 
     pub(super) fn digest_thread_unknowns(
         &self,
-        coverage: &ValidatedCoverage,
+        coverage: &ValidatedCoverage<'_>,
         thread_uid: EventId,
         caller: &BoardCaller,
     ) -> Digest128 {
-        let ancestry = self.projection.ancestry();
         let hidden = self
             .projection
             .thread(thread_uid)
@@ -62,16 +62,16 @@ impl<'a> FlawIndex<'a> {
         let mut ids: Vec<_> = self
             .ids(Some(thread_uid))
             .chain(hidden)
-            .filter(|&id| coverage.covers_by_thread_only(ancestry, thread_uid, id))
+            .filter(|&id| coverage.covers_by_thread_only(thread_uid, id))
             .collect();
         ids.sort_unstable();
         digest_sorted_ids(b"beadroll-board-deferred-unknown-v1", &ids)
     }
 
-    pub(super) fn digest_unassigned(&self, coverage: &ValidatedCoverage) -> Digest128 {
+    pub(super) fn digest_unassigned(&self, coverage: &ValidatedCoverage<'_>) -> Digest128 {
         let mut ids: Vec<_> = self
             .ids(None)
-            .filter(|&id| coverage.any_thread_head_covers_only(self.projection.ancestry(), id))
+            .filter(coverage.thread_only_filter())
             .collect();
         ids.sort_unstable();
         digest_sorted_ids(b"beadroll-board-unassigned-unknown-v1", &ids)

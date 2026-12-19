@@ -47,7 +47,7 @@ pub(super) struct StandaloneEmitted {
 pub(super) struct ThreadScan<'a> {
     pub(super) input: &'a CollectBoardInput<'a>,
     pub(super) state: &'a BoardWatchState,
-    pub(super) coverage: &'a ValidatedCoverage,
+    pub(super) coverage: &'a ValidatedCoverage<'a>,
     pub(super) ancestry: &'a BoardAncestry,
     pub(super) thread: &'a BoardThread,
     pub(super) ctx: ThreadContext,
@@ -142,7 +142,7 @@ impl ThreadScan<'_> {
 pub(super) fn collect_thread_events(
     input: &CollectBoardInput<'_>,
     state: &BoardWatchState,
-    coverage: &ValidatedCoverage,
+    coverage: &ValidatedCoverage<'_>,
     ancestry: &BoardAncestry,
     thread: &BoardThread,
     out: &mut CollectedBoard,
@@ -214,13 +214,7 @@ fn collect_causal_candidates(
                     continue;
                 }
                 if include_invalidations
-                    || is_unseen_event(
-                        &scan.state.cursor,
-                        scan.coverage,
-                        scan.ancestry,
-                        scan.thread.uid,
-                        msg_uid,
-                    )
+                    || is_unseen_event(&scan.state.cursor, scan.coverage, scan.thread.uid, msg_uid)
                 {
                     candidates.insert(msg_uid, ThreadCandidate::Restore);
                 }
@@ -235,13 +229,7 @@ fn collect_causal_candidates(
                 }
                 continue;
             }
-            if is_unseen_event(
-                &scan.state.cursor,
-                scan.coverage,
-                scan.ancestry,
-                scan.thread.uid,
-                msg_uid,
-            ) {
+            if is_unseen_event(&scan.state.cursor, scan.coverage, scan.thread.uid, msg_uid) {
                 candidates.insert(msg_uid, ThreadCandidate::Message);
             }
         }
@@ -268,7 +256,6 @@ fn collect_standalone_await_candidates(
         if !is_unseen_event(
             &scan.state.cursor,
             scan.coverage,
-            scan.ancestry,
             scan.thread.uid,
             op.event_id,
         ) {

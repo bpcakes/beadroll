@@ -181,13 +181,7 @@ impl BoardAncestry {
             let Some(tip) = self.events.get(&tip_id) else {
                 continue;
             };
-            if let Some(prev_pos) = tip.pos.checked_sub(1) {
-                cover.raise_overlay(tip.chain, prev_pos);
-            }
-            let view = self.clock_view(tip);
-            for (chain, pos) in view.patch_entries() {
-                cover.raise_overlay(chain, pos);
-            }
+            cover.raise_past_overlay(self, tip);
             cover.add_base(self, (tip.clock_set, tip.clock_start));
         }
         cover
@@ -297,7 +291,6 @@ impl BoardAncestry {
         Digest128::from_bytes(truncated)
     }
 
-    #[cfg(test)]
     pub(crate) fn chain_count(&self) -> usize {
         self.chain_lengths.len()
     }
@@ -313,10 +306,19 @@ impl BoardAncestry {
     }
 }
 
+pub(crate) const DIRECT_FRONTIER_LIMIT: usize = 8;
+
 pub fn maximal_ids(
     ancestry: &BoardAncestry,
     ids: impl IntoIterator<Item = EventId>,
 ) -> Vec<EventId> {
+    maximal_ids_with_clock(ancestry, ids).0
+}
+
+pub(crate) fn maximal_ids_with_clock(
+    ancestry: &BoardAncestry,
+    ids: impl IntoIterator<Item = EventId>,
+) -> (Vec<EventId>, Option<StrictPastClock>) {
     let mut unique: Vec<EventId> = ids
         .into_iter()
         .filter(|id| ancestry.contains(*id))
@@ -324,24 +326,22 @@ pub fn maximal_ids(
     unique.sort_unstable();
     unique.dedup();
     if unique.len() <= 1 {
-        return unique;
+        return (unique, None);
     }
-    if unique.len() <= 8 {
+    if unique.len() <= DIRECT_FRONTIER_LIMIT {
         let mut out = Vec::with_capacity(unique.len());
         for &id in &unique {
             if !unique.iter().any(|&other| ancestry.reaches(other, id)) {
                 out.push(id);
             }
         }
-        return out;
+        return (out, None);
     }
     let cover = ancestry.strict_past_clock(unique.iter().copied());
-    unique
-        .into_iter()
-        .filter(|&id| {
-            ancestry
-                .get(id)
-                .is_some_and(|node| !cover.reaches_chain_pos(ancestry, node.chain, node.pos))
-        })
-        .collect()
+    unique.retain(|&id| {
+        ancestry
+            .get(id)
+            .is_some_and(|node| !cover.reaches_node(ancestry, node))
+    });
+    (unique, Some(cover))
 }
