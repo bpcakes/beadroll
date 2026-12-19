@@ -1,5 +1,5 @@
 use super::super::manifest::BOARD_FORMAT;
-use crate::json::Value;
+use crate::json::{self, Value};
 
 pub(super) enum EnvelopeVersion {
     V2,
@@ -33,7 +33,7 @@ fn extract_top_level_v_token(raw: &[u8]) -> Option<&str> {
     pos = skip_json_ws(raw, pos + 1);
     while pos < raw.len() && raw[pos] != b'}' {
         let key_end = skip_json_string(raw, pos)?;
-        let key: String = serde_json::from_slice(&raw[pos..key_end]).ok()?;
+        let key: String = json::deserialize(&raw[pos..key_end]).ok()?;
         pos = skip_json_ws(raw, key_end);
         if raw.get(pos) != Some(&b':') {
             return None;

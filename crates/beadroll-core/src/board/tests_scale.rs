@@ -61,7 +61,7 @@ fn wide_finite_integer_versions_admit_as_placed_flaws_and_quarantine_conflicts()
         "\"v\":18446744073709551616",
         "\"v\":-9223372036854775809",
         "\"v\":-0",
-        "\"\\u0076\":18446744073709551616",
+        r#""nested":{"v":1.5},"\u0076":18446744073709551616"#,
     ]
     .into_iter()
     .enumerate()
