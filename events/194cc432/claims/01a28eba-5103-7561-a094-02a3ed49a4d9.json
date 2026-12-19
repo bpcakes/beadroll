@@ -1,0 +1,1 @@
+{"v":1,"id":"01a28eba-5103-7561-a094-02a3ed49a4d9","replica":"194cc432","deps":["01a28eb3-313c-774d-a43f-5b1783fed2b1"],"actor":{"agent":"codex","thread":"01a28d36-cdc2-7402-84af-c5b9345b9d52"},"op":"claim","issue":"01a28e60-8d84-72fe-aa9f-8ce3034723b8","data":{"mode":"online","generation":2},"where":{"branch":"boards","commit":"3ec33bdf0555cda49af57d0f9bf514fbecd974c5"}}
