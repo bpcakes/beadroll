@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::ops::Deref;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::time::Duration;
@@ -32,6 +33,22 @@ pub enum OwnerLock {
     Acquired(LockedFile),
     Busy,
     Missing,
+}
+
+fn open_lock_file(
+    create: LockCreate,
+    mut open: impl FnMut(OFlags) -> rustix::io::Result<OwnedFd>,
+) -> rustix::io::Result<OwnedFd> {
+    let flags =
+        OFlags::RDWR | OFlags::APPEND | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    if create == LockCreate::Create {
+        match open(flags | OFlags::CREATE) {
+            // On macOS a concurrent creator can win even when open(O_CREAT) returns ENOENT.
+            Err(rustix::io::Errno::NOENT) => {}
+            result => return result,
+        }
+    }
+    open(flags)
 }
 
 fn check_limits(deadline: Deadline, cancel: Option<&Cancel>) -> Result<(), Error> {
@@ -117,14 +134,11 @@ impl LockedFile {
         mut on_would_block: impl FnMut(),
     ) -> Result<Self, Error> {
         check_limits(deadline, cancel)?;
-        let mut flags =
-            OFlags::RDWR | OFlags::APPEND | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        if create == LockCreate::Create {
-            flags |= OFlags::CREATE;
-        }
-        let file = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
-            .map(File::from)
-            .map_err(|error| IoError::at(&io::Error::from(error), path))?;
+        let file = open_lock_file(create, |flags| {
+            rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
+        })
+        .map(File::from)
+        .map_err(|error| IoError::at(&io::Error::from(error), path))?;
         let meta = ensure_regular_file(&file, path)?;
         if create == LockCreate::Create {
             enforce_private_mode(&file, &meta, path)?;
@@ -232,6 +246,43 @@ impl Drop for LockedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_lock_creation_retries_a_missing_entry_without_recreating_it() {
+        let winner = tempfile::tempfile().unwrap();
+        let mut calls = Vec::new();
+        let file = open_lock_file(LockCreate::Create, |flags| {
+            calls.push(flags);
+            if flags.contains(OFlags::CREATE) {
+                return Err(rustix::io::Errno::NOENT);
+            }
+            Ok(winner.try_clone().unwrap().into())
+        })
+        .unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains(OFlags::NOFOLLOW | OFlags::CLOEXEC));
+        assert_eq!(calls[0] - OFlags::CREATE, calls[1]);
+        assert_eq!(
+            File::from(file).metadata().unwrap().ino(),
+            winner.metadata().unwrap().ino()
+        );
+
+        for (create, error) in [
+            (LockCreate::ExistingOnly, rustix::io::Errno::NOENT),
+            (LockCreate::Create, rustix::io::Errno::ACCESS),
+        ] {
+            let mut attempts = 0;
+            assert_eq!(
+                open_lock_file(create, |_| {
+                    attempts += 1;
+                    Err(error)
+                })
+                .unwrap_err(),
+                error
+            );
+            assert_eq!(attempts, 1);
+        }
+    }
 
     #[test]
     fn waiting_is_called_only_when_another_descriptor_holds_the_lock() {
