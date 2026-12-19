@@ -32,6 +32,8 @@ pub use write::{
     emit_board_event, mutate_board,
 };
 
+use beadroll_core::board::{BoardCauses, BoardProjection};
+use beadroll_core::id::ReplicaId;
 use beadroll_store::BoardWsLock;
 
 use crate::board_sync::BoardValidator;
@@ -72,7 +74,7 @@ impl BoardValidator for BoardStateValidator {
                     "missing board projection during validation".to_owned(),
                 ));
             };
-            check_own_board_chain(projection, ws_lock.binding().replica)?;
+            checked_board_causes(projection, ws_lock.binding().replica)?;
         }
         guard.into_board_validated()
     }
@@ -82,10 +84,10 @@ impl BoardValidator for BoardStateValidator {
     }
 }
 
-pub(crate) fn check_own_board_chain(
-    projection: &beadroll_core::board::BoardProjection,
-    replica: beadroll_core::id::ReplicaId,
-) -> Result<(), Error> {
+fn checked_board_causes(
+    projection: &BoardProjection,
+    replica: ReplicaId,
+) -> Result<BoardCauses, Error> {
     let causes = projection.causes_for(replica);
     if causes.has_chain_break {
         return Err(Error::JournalFork(OWN_BOARD_CHAIN_BREAK.to_owned()));
@@ -95,5 +97,5 @@ pub(crate) fn check_own_board_chain(
             OWN_BOARD_PREDECESSOR_UNPLACED.to_owned(),
         ));
     }
-    Ok(())
+    Ok(causes)
 }

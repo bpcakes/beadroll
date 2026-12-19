@@ -11,8 +11,8 @@ use beadroll_store::{BoardBinding, BoardStore, Fired, append_board_events_locked
 #[cfg(test)]
 pub(super) use publish::publish_after_append_for_test;
 
-use super::batch::build_board_event_batch;
-use super::{BoardStateValidator, check_own_board_chain};
+use super::batch::build_with_causes;
+use super::{BoardStateValidator, checked_board_causes};
 use crate::board_sync::{BoardPublication, SeededTip, pull_board};
 use crate::error::Error;
 use crate::tx::with_board_lock_deferred;
@@ -258,7 +258,7 @@ fn append_under_ws_lock<T>(
             ));
         };
         let binding = ws_lock.binding().clone();
-        check_own_board_chain(projection, binding.replica)?;
+        let causes = checked_board_causes(projection, binding.replica)?;
 
         let (op, output) = match build(projection, &binding)? {
             BoardTxPlan::NoOp { output } => {
@@ -276,7 +276,7 @@ fn append_under_ws_lock<T>(
             BoardTxPlan::Emit { op, output } => (op, output),
         };
 
-        let batch = build_board_event_batch(projection, binding.replica, actor, op, || {
+        let batch = build_with_causes(projection, binding.replica, causes, actor, op, || {
             uuid7(&ws_lock.workspace().settings.clock)
         })?;
 

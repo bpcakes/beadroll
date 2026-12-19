@@ -284,14 +284,24 @@ fn own_predecessor_is_preserved_and_own_chain_break_or_unplaced_predecessor_refu
         let ws_lock = init.store.lock_ws(Deadline::Never, None).unwrap();
         append_board_events_locked(&ws_lock, &[broken_line]).unwrap();
     }
+    let mut planned = false;
     let err = emit_board_event(
         &init.store,
         &actor,
         BoardWriteMode::Offline,
         Deadline::Never,
-        |_, _| Ok((thread_open("alpha", "blocked", vec![]), ())),
+        |_, _| {
+            planned = true;
+            Ok((thread_open("alpha", "blocked", vec![]), ()))
+        },
     )
     .unwrap_err();
+    assert!(matches!(err, Error::JournalFork(_)));
+    assert!(!planned);
+
+    let broken = load_board_projection_readonly(&init.store).unwrap();
+    let err = build_board_event_batch(&broken, own, &actor, BoardOp::Checkpoint, || broken_id)
+        .unwrap_err();
     assert!(matches!(err, Error::JournalFork(_)));
 }
 

@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use beadroll_core::board::{
-    ActorMeta, BOARD_MAX_DEPS, BOARD_MAX_REQUESTED_HANDLES, BoardEvent, BoardOp, BoardProjection,
-    ClearAwaiting, EncodeError, MessageAwaitDelta, ThreadAwaitDelta, ThreadStatus,
+    ActorMeta, BOARD_MAX_DEPS, BOARD_MAX_REQUESTED_HANDLES, BoardCauses, BoardEvent, BoardOp,
+    BoardProjection, ClearAwaiting, EncodeError, MessageAwaitDelta, ThreadAwaitDelta, ThreadStatus,
     encode_board_event, is_valid_board_handle,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 
-use super::check_own_board_chain;
+use super::checked_board_causes;
 use crate::error::Error;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,15 +126,22 @@ pub fn build_board_event_batch(
     replica: ReplicaId,
     actor: &ActorMeta,
     op: BoardOp,
+    mint_id: impl FnMut() -> EventId,
+) -> Result<EncodedBoardBatch, Error> {
+    let causes = checked_board_causes(projection, replica)?;
+    build_with_causes(projection, replica, causes, actor, op, mint_id)
+}
+
+pub(super) fn build_with_causes(
+    projection: &BoardProjection,
+    replica: ReplicaId,
+    causes: BoardCauses,
+    actor: &ActorMeta,
+    op: BoardOp,
     mut mint_id: impl FnMut() -> EventId,
 ) -> Result<EncodedBoardBatch, Error> {
-    check_own_board_chain(projection, replica)?;
     validate_op_targets(projection, &op)?;
-    let causes = projection.causes_for(replica);
-
     let mut remaining_frontier = causes.frontier;
-    remaining_frontier.sort_unstable();
-    remaining_frontier.dedup();
     if let Some(pred) = causes.predecessor
         && let Ok(idx) = remaining_frontier.binary_search(&pred)
     {
