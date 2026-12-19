@@ -1,7 +1,14 @@
-use std::process::Command;
+use std::io::Write as _;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use beadroll_test_support::{Json, parse_json, path_text, shell_quoted};
+use beadroll_test_support::{Json, exited_within, parse_json, path_text, wait_until};
+use rustix::io::ioctl_fionread;
+use rustix::process::{Signal, kill_process};
 
+use super::super::board_fixture::ReapOnDrop;
 use super::init_board_env;
 
 #[test]
@@ -310,29 +317,24 @@ fn board_ask_clear_stays_durable_when_clearing_reply_is_retracted() {
     assert_eq!(pending_bob["count"].as_i64(), Some(0), "{pending_bob:?}");
 }
 
+const POST_STDIN: [&str; 8] = [
+    "board", "post", "general", "--file", "-", "--as", "alice", "--json",
+];
+
 #[test]
-fn board_file_dash_rejects_closed_stdin_as_io_and_cancels_on_first_signal() {
+fn board_post_rejects_closed_stdin_as_io_and_empty_fifo_as_validation() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-stdin-cancel");
     let (work, home, _remote) = init_board_env(&root, "stdin-board", "team");
 
     // Closed stdin (`<&-`) must report IO, not VALIDATION.
-    let bead_path = sandbox.bead().display().to_string();
-    let words = [
-        shell_quoted(&bead_path),
-        shell_quoted("board"),
-        shell_quoted("post"),
-        shell_quoted("general"),
-        shell_quoted("--file"),
-        shell_quoted("-"),
-        shell_quoted("--as"),
-        shell_quoted("alice"),
-        shell_quoted("--json"),
-    ];
-    let script = format!("{} <&-", words.join(" "));
     let closed_out = Command::new("/bin/sh")
-        .args(["-c", &script])
+        .args(["-c", r#"exec "$@" <&-"#, "sh"])
+        .arg(sandbox.bead())
+        .args(POST_STDIN)
         .current_dir(&work)
+        .env_clear()
+        .env("HOME", sandbox.root().join("user-home"))
         .env("BEAD_HOME", &home)
         .output()
         .unwrap();
@@ -346,7 +348,11 @@ fn board_file_dash_rejects_closed_stdin_as_io_and_cancels_on_first_signal() {
 
     // Unattended named FIFO with no writer does not block in `open(2)` — returns VALIDATION.
     let fifo = root.join("empty.fifo");
-    let mk = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    let mk = Command::new("mkfifo")
+        .env_clear()
+        .arg(&fifo)
+        .status()
+        .unwrap();
     assert!(mk.success());
     sandbox
         .cmd([
@@ -371,4 +377,40 @@ fn board_file_dash_rejects_closed_stdin_as_io_and_cancels_on_first_signal() {
         .env("BEAD_HOME", &home)
         .expect_json();
     assert_eq!(threads["threads"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn board_file_dash_cancels_on_the_first_signal_without_appending_a_partial_message() {
+    let sandbox = crate::sandbox();
+    let (work, home, _) = init_board_env(sandbox.root(), "stdin-cancel", "team");
+    for signal in [Signal::INT, Signal::TERM] {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"partial body").unwrap();
+        assert!(ioctl_fionread(&reader).unwrap() > 0);
+        let child = sandbox
+            .cmd(POST_STDIN)
+            .cwd(&work)
+            .env("BEAD_HOME", &home)
+            .command()
+            .stdin(OwnedFd::from(reader.try_clone().unwrap()))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut child = ReapOnDrop::new(child);
+        let limit = Duration::from_secs(5);
+        wait_until("bead to consume the partial body", limit, || {
+            ioctl_fionread(&reader).unwrap() == 0
+        });
+        kill_process(child.pid(), signal).unwrap();
+        let status = exited_within(child.as_mut(), limit).expect("one signal cancels stdin");
+        assert_eq!(status.code(), Some(130), "{signal:?}");
+        drop(writer);
+    }
+    let board = sandbox
+        .cmd(["board", "read", "--local"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home)
+        .expect_json();
+    assert!(board["threads"].as_array().unwrap().is_empty());
 }
