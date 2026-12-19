@@ -1,11 +1,13 @@
 use std::time::Duration;
 
 use beadroll_core::id::EventId;
-use beadroll_test_support::{Json, code, exited_within, parse_json, path_text};
+use beadroll_test_support::{Json, code, path_text};
 use rustix::process::Signal;
 
-use super::regressions_recovery::{append_compound_ask_and_blocker, wait_inbox_cursor};
-use super::{StreamChild, init_board, read_one_line_unbuffered, spawn_raw_stream};
+use super::regressions_recovery::{
+    append_compound_ask_and_blocker, interrupt_after_escalation, wait_inbox_cursor,
+};
+use super::{StreamChild, init_board};
 
 const STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -78,7 +80,7 @@ fn board_wait_inbox_orders_standalone_ask_before_reply_and_delivers_multiple_ask
 
 #[test]
 fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
     let root = sandbox.root().join("board-wait-compound-epipe");
     let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("compound-cursor.json");
@@ -90,51 +92,8 @@ fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
     let dir = env.board_dir("alpha");
     append_compound_ask_and_blocker(&env.home, &dir, thread_uid, thread_uid);
 
-    let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--stream",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "30s",
-            "--as",
-            "georg",
-        ])
-        .command();
-    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
-
-    // Read ONLY line 1 (`escalate`) and immediately close stdout before line 2 (`await`).
-    let line1 = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
-    assert_eq!(line1["type"].as_str(), Some("escalate"), "{line1:?}");
-    drop(stdout);
-
-    let status = exited_within(child.as_mut(), Duration::from_secs(5)).expect("exit after EPIPE");
-    let _ = err_rx.recv_timeout(Duration::from_secs(5));
-    assert_eq!(status.code(), Some(0));
-
-    // Resume on the same cursor file: MUST still deliver `await` (never acknowledged early!).
-    let resumed = env.run_cmd(&[
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--cursor-file",
-        path_text(&cursor_path),
-        "--timeout",
-        "5s",
-        "--as",
-        "georg",
-    ]);
+    interrupt_after_escalation(&machine, &env, &cursor_path);
+    let resumed = wait_inbox_cursor(&env, &cursor_path, "5s").assert_json();
     let types: Vec<&str> = resumed["events"]
         .as_array()
         .unwrap()

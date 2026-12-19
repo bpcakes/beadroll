@@ -20,8 +20,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use beadroll_test_support::{
-    Json, Sandbox, SandboxInvocation, exited_within, git, parse_json, path_text, shell_quoted,
-    timed_script, within,
+    Gate, Invocation, Json, Sandbox, SandboxInvocation, exited_within, git, parse_json, path_text,
+    shell_quoted, timed_script, wait_until, within,
 };
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
@@ -126,6 +126,29 @@ fn read_one_line_unbuffered(stdout: &mut ChildStdout) -> String {
         bytes.push(byte[0]);
     }
     String::from_utf8(bytes).expect("UTF-8 NDJSON line")
+}
+
+fn interrupt_after_first_line(command: Invocation<'_>, cursor: &Path) -> Json {
+    let gate = Gate::from_path(cursor.with_extension("gate"));
+    let cmd = command
+        .failpoints(&gate.at("wait.cursor.before-persist"))
+        .command();
+    let (mut child, stdout, stderr) = spawn_raw_stream(cmd);
+    wait_until("first cursor advance", Duration::from_secs(5), || {
+        gate.ready().exists()
+    });
+
+    // Read exactly what was flushed and close the pipe before the next write.
+    let available = rustix::io::ioctl_fionread(&stdout).unwrap();
+    let mut line = String::new();
+    stdout.take(available).read_to_string(&mut line).unwrap();
+    gate.open();
+
+    let status = exited_within(child.as_mut(), Duration::from_secs(10)).expect("exit on EPIPE");
+    let stderr = stderr.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(line.ends_with('\n'), "missing complete event {line:?}");
+    parse_json(&line).unwrap()
 }
 
 pub(super) struct StreamChild {

@@ -5,13 +5,9 @@ use beadroll_test_support::{Gate, code, exited_within, parse_json, path_text};
 use rustix::process::{Signal, kill_process};
 
 use super::super::board_fixture::pinned_board;
-use super::{BoardEnv, init_board, read_one_line_unbuffered, spawn_raw_stream};
+use super::{init_board, interrupt_after_first_line, read_one_line_unbuffered, spawn_raw_stream};
 
-fn wait_channel_cmd(
-    env: &BoardEnv<'_>,
-    cursor_path: &Path,
-    extra: &[&str],
-) -> std::process::Command {
+fn channel_args<'a>(cursor_path: &'a Path, extra: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec![
         "board",
         "wait",
@@ -25,12 +21,12 @@ fn wait_channel_cmd(
         "georg",
     ];
     args.extend_from_slice(extra);
-    env.cmd(args).command()
+    args
 }
 
 #[test]
 fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_board_epipe() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
     let root = sandbox.root().join("board-wait-cursor-baseline");
     let env = init_board(&sandbox, &root, "alpha", "alp");
     env.init_peer(&root, "beta", "bet");
@@ -39,22 +35,10 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
     // Run 1 times out with zero events on `--channel eng` — must still persist starting baseline.
     env.post_msg("alpha", "eng", "old-alpha", "alice");
     let empty = env
-        .cmd([
-            "board",
-            "wait",
-            "--channel",
-            "eng",
-            "--all-boards",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "1500ms",
-            "--as",
-            "georg",
-        ])
+        .cmd(channel_args(
+            &cursor_path,
+            &["--interval", "50ms", "--timeout", "1500ms"],
+        ))
         .run_json();
     assert_eq!(code(&empty), "TIMEOUT");
     assert!(cursor_path.exists(), "initial baseline must be persisted");
@@ -63,45 +47,29 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
     env.post_msg("alpha", "eng", "new-alpha", "alice");
     env.post_msg("beta", "eng", "new-beta", "bob");
 
-    let cmd = wait_channel_cmd(
-        &env,
+    let args = channel_args(
         &cursor_path,
         &["--stream", "--interval", "50ms", "--timeout", "10s"],
     );
-    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
-
-    let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
-    let first_body = first["body"].as_str().unwrap().to_owned();
+    let cmd = pinned_board(&machine, &env.work, &env.home, args);
+    let first = interrupt_after_first_line(cmd, &cursor_path);
+    let first_body = first["body"].as_str().unwrap();
     assert!(
         first_body == "new-alpha" || first_body == "new-beta",
         "{first:?}"
     );
-    drop(stdout);
-    let status = exited_within(child.as_mut(), Duration::from_secs(5)).expect("exit on EPIPE");
-    let _ = err_rx.recv_timeout(Duration::from_secs(5));
-    assert_eq!(status.code(), Some(0));
 
-    // Restarting must deliver whichever board did NOT flush before EPIPE (never dropped!).
     let expected_second = if first_body == "new-alpha" {
         "new-beta"
     } else {
         "new-alpha"
     };
-    let resumed_out = wait_channel_cmd(&env, &cursor_path, &["--timeout", "5s", "--json"])
-        .output()
-        .unwrap();
-    assert!(resumed_out.status.success());
-    let resumed = parse_json(&String::from_utf8(resumed_out.stdout).unwrap()).unwrap();
-    let bodies: Vec<&str> = resumed["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|e| e["body"].as_str())
-        .collect();
-    assert!(
-        bodies.contains(&expected_second),
-        "unflushed peer board event must replay after EPIPE: {bodies:?}"
-    );
+    let resumed = env
+        .cmd(channel_args(&cursor_path, &["--timeout", "5s"]))
+        .expect_json();
+    let events = resumed["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{resumed:?}");
+    assert_eq!(events[0]["body"].as_str(), Some(expected_second));
 }
 
 #[test]

@@ -3,18 +3,14 @@ mod reuse;
 mod stale;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use beadroll_core::board::{BoardCaller, BoardEvent, BoardOp, ClearAwaiting, ThreadAwaitDelta};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_store::{Clock, cursor_file_name, layout, uuid7};
-use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, Sandbox, code, exited_within, parse_json, path_text,
-    wait_until,
-};
+use beadroll_test_support::{Invocation, Json, Machine, Sandbox, code, parse_json, path_text};
 
 use super::regressions_monotonic::{alice_actor, append_raw_events};
-use super::{BoardEnv, init_board, read_one_line_unbuffered, spawn_raw_stream};
+use super::{BoardEnv, init_board, interrupt_after_first_line};
 
 fn board_replica(home: &Path, dir: &str) -> ReplicaId {
     let binding: Json = parse_json(
@@ -132,23 +128,12 @@ fn inbox_stream<'a>(
         .env("BEAD_HOME", &env.home)
 }
 
-fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv<'_>, cursor: &Path) -> Json {
-    let gate = Gate::from_path(cursor.with_extension("gate"));
-    let cmd = inbox_stream(machine, env, cursor, "15s")
-        .failpoints(&gate.at("wait.cursor.before-persist"))
-        .command();
-    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
-
-    wait_until("escalation flushed", Duration::from_secs(5), || {
-        gate.ready().exists()
-    });
-    let line = read_one_line_unbuffered(&mut stdout);
-    drop(stdout);
-    gate.open();
-    let status = exited_within(child.as_mut(), Duration::from_secs(10)).expect("exit on EPIPE");
-    let _ = err_rx.recv_timeout(Duration::from_secs(5));
-    assert_eq!(status.code(), Some(0));
-    let event = parse_json(&line).unwrap();
+pub(super) fn interrupt_after_escalation(
+    machine: &Machine,
+    env: &BoardEnv<'_>,
+    cursor: &Path,
+) -> Json {
+    let event = interrupt_after_first_line(inbox_stream(machine, env, cursor, "15s"), cursor);
     assert_eq!(event["type"].as_str(), Some("escalate"), "{event:?}");
     event
 }
