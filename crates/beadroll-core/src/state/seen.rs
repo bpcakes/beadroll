@@ -195,7 +195,7 @@ impl Ancestry {
             raise(out, chain, position);
         }
         for cause in observed {
-            merge(out, self.clock(cause), spare);
+            merge_clock(out, self.clock(cause).entries(), spare);
             if let Place::Linked(chain, position) = self.place(cause) {
                 raise(out, chain, position);
             }
@@ -297,7 +297,7 @@ impl Ancestry {
     }
 }
 
-pub(crate) fn reached(clock: &[(ChainId, ChainPos)], chain: ChainId) -> Option<ChainPos> {
+pub(crate) fn reached<C: Copy + Ord, P: Copy>(clock: &[(C, P)], chain: C) -> Option<P> {
     clock
         .binary_search_by_key(&chain, |(c, _)| *c)
         .ok()
@@ -305,13 +305,13 @@ pub(crate) fn reached(clock: &[(ChainId, ChainPos)], chain: ChainId) -> Option<C
         .map(|(_, position)| *position)
 }
 
-fn merge(
-    clock: &mut Vec<(ChainId, ChainPos)>,
-    other: Seen<'_>,
-    spare: &mut Vec<(ChainId, ChainPos)>,
+pub(crate) fn merge_clock<C: Copy + Ord, P: Copy + Ord>(
+    clock: &mut Vec<(C, P)>,
+    other: impl Iterator<Item = (C, P)>,
+    spare: &mut Vec<(C, P)>,
 ) {
     spare.clear();
-    let (mut mine, mut theirs) = (clock.iter().copied().peekable(), other.entries().peekable());
+    let (mut mine, mut theirs) = (clock.iter().copied().peekable(), other.peekable());
     loop {
         let next = match (mine.peek(), theirs.peek()) {
             (Some(a), Some(b)) if a.0 == b.0 => {
@@ -342,7 +342,7 @@ fn merge(
     std::mem::swap(clock, spare);
 }
 
-pub(crate) fn raise(clock: &mut Vec<(ChainId, ChainPos)>, chain: ChainId, position: ChainPos) {
+pub(crate) fn raise<C: Copy + Ord, P: Copy + Ord>(clock: &mut Vec<(C, P)>, chain: C, position: P) {
     match clock.binary_search_by_key(&chain, |(c, _)| *c) {
         Ok(at) => {
             if let Some(entry) = clock.get_mut(at) {

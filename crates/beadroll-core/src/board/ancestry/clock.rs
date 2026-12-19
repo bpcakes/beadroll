@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BoardAncestry, BoardChainId, BoardSetId, PlacedEvent};
 use crate::id::{EventId, ReplicaId};
+pub(crate) use crate::state::{
+    merge_clock as merge_iter, raise as raise_clock, reached as reached_in_clock,
+};
 
 pub(crate) const MAX_PATCH_LEN: usize = 16;
 pub(crate) const PATCH_MIN_BASE_LEN: usize = 16;
@@ -281,62 +284,6 @@ pub(crate) fn reached_layered(
     chain: BoardChainId,
 ) -> Option<u32> {
     reached_in_clock(overlay, chain).max(base.reached(chain))
-}
-
-pub(crate) fn reached_in_clock(clock: &[(BoardChainId, u32)], chain: BoardChainId) -> Option<u32> {
-    clock
-        .binary_search_by_key(&chain, |(c, _)| *c)
-        .ok()
-        .and_then(|idx| clock.get(idx))
-        .map(|(_, pos)| *pos)
-}
-
-pub(crate) fn merge_iter(
-    clock: &mut Vec<(BoardChainId, u32)>,
-    other: impl Iterator<Item = (BoardChainId, u32)>,
-    spare: &mut Vec<(BoardChainId, u32)>,
-) {
-    spare.clear();
-    let (mut mine, mut theirs) = (clock.iter().copied().peekable(), other.peekable());
-    loop {
-        let next = match (mine.peek(), theirs.peek()) {
-            (Some(a), Some(b)) if a.0 == b.0 => {
-                let entry = (a.0, a.1.max(b.1));
-                mine.next();
-                theirs.next();
-                entry
-            }
-            (Some(a), Some(b)) if a.0 < b.0 => {
-                let entry = *a;
-                mine.next();
-                entry
-            }
-            (_, Some(b)) => {
-                let entry = *b;
-                theirs.next();
-                entry
-            }
-            (Some(a), None) => {
-                let entry = *a;
-                mine.next();
-                entry
-            }
-            (None, None) => break,
-        };
-        spare.push(next);
-    }
-    std::mem::swap(clock, spare);
-}
-
-pub(crate) fn raise_clock(clock: &mut Vec<(BoardChainId, u32)>, chain: BoardChainId, pos: u32) {
-    match clock.binary_search_by_key(&chain, |(c, _)| *c) {
-        Ok(idx) => {
-            if let Some(slot) = clock.get_mut(idx) {
-                slot.1 = slot.1.max(pos);
-            }
-        }
-        Err(idx) => clock.insert(idx, (chain, pos)),
-    }
 }
 
 pub(super) fn hash_clock_slice(clock: &[(BoardChainId, u32)]) -> u64 {
