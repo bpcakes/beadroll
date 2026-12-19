@@ -8,6 +8,9 @@ pub mod event;
 pub mod grammar;
 pub mod journal;
 pub mod manifest;
+#[cfg(any(test, feature = "board-oracle"))]
+#[doc(hidden)]
+pub mod oracle;
 mod order;
 mod parse;
 pub mod rekey;

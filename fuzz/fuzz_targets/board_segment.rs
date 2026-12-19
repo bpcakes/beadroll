@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use beadroll_core::board::oracle::assert_projection;
 use beadroll_core::board::{
     BASELINE_WINDOW_MS, BOARD_MAX_EVENT_BYTES, BOARD_PROJECTION_ENCODING, BoardCaller, BoardCursor,
     BoardJournal, BoardProjection, InboxLimit, InboxOptions, ValidatedCoverage, plan_board_inbox,
@@ -9,10 +10,7 @@ use beadroll_core::board::{
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{self, Value};
 use beadroll_core::projection::sum as projection_sum;
-use beadroll_fuzz::{
-    assert_antichain, assert_board_awaiting_matches_naive, assert_board_semantic_equal,
-    naive_board_min_id_kahn, naive_board_strict_past, sorted_board_diagnostics,
-};
+use beadroll_fuzz::{assert_board_semantic_equal, sorted_board_diagnostics};
 use libfuzzer_sys::fuzz_target;
 
 const MAX_CHUNKS: usize = 64;
@@ -167,52 +165,6 @@ fn check_short_ids(proj: &BoardProjection) {
     }
 }
 
-fn check_ancestry_oracle(proj: &BoardProjection) {
-    let ancestry = proj.ancestry();
-    let past = naive_board_strict_past(ancestry);
-    let ids: Vec<EventId> = ancestry.placed_ids().collect();
-    for &desc in &ids {
-        assert!(!ancestry.reaches(desc, desc));
-        assert!(ancestry.reaches_or_eq(desc, desc));
-        for &anc in &ids {
-            let expected = past[&desc].contains(&anc);
-            assert_eq!(ancestry.reaches(desc, anc), expected);
-            assert_eq!(ancestry.reaches_or_eq(desc, anc), desc == anc || expected);
-        }
-    }
-
-    let mut in_strict_past = BTreeSet::new();
-    for ancestors in past.values() {
-        in_strict_past.extend(ancestors.iter().copied());
-    }
-    let mut expected_frontier: Vec<EventId> = ids
-        .iter()
-        .copied()
-        .filter(|id| !in_strict_past.contains(id))
-        .collect();
-    expected_frontier.sort_unstable();
-    assert_eq!(ancestry.placed_frontier(), expected_frontier.as_slice());
-
-    for thread in proj.threads().values() {
-        assert_eq!(
-            thread.message_order,
-            naive_board_min_id_kahn(&thread.message_order, &past)
-        );
-        assert_antichain(ancestry, &thread.status_heads, "status_heads");
-        assert_antichain(ancestry, &thread.kind_heads, "kind_heads");
-        let mut retracted = BTreeSet::new();
-        for &uid in &thread.message_order {
-            let msg = proj.message(uid).expect("ordered message exists");
-            assert_eq!(msg.thread_uid, thread.uid);
-            assert_antichain(ancestry, &msg.retract_heads, "retract_heads");
-            if msg.is_retracted() {
-                retracted.insert(uid);
-            }
-        }
-        assert_board_awaiting_matches_naive(&thread.awaiting, &thread.await_ops, &retracted, &past);
-    }
-}
-
 fn check_ancestry_and_state(proj: &BoardProjection) {
     let ancestry = proj.ancestry();
     let pending = proj.pending();
@@ -230,7 +182,7 @@ fn check_ancestry_and_state(proj: &BoardProjection) {
     check_short_ids(proj);
 
     if ancestry.len() <= ORACLE_LIMIT {
-        check_ancestry_oracle(proj);
+        assert_projection(proj, "fuzz input");
         return;
     }
     for id in ancestry.placed_ids() {
@@ -386,9 +338,15 @@ fn check_cursors(proj: &BoardProjection, data: &[u8]) {
     }
 }
 
+fn check_projection(proj: &BoardProjection) {
+    check_ancestry_and_state(proj);
+    check_snapshot_round_trip(proj);
+}
+
 fn check_raw_snapshot_decode(data: &[u8]) {
     if let Ok(decoded_proj) = BoardProjection::decode(data) {
-        check_snapshot_round_trip(&decoded_proj);
+        check_projection(&decoded_proj);
+        return;
     }
     // Also exercise payload parsing when libFuzzer mutates bytes inside a BRBD snapshot.
     if data.len() >= 24 && &data[..4] == b"BRBD" {
@@ -397,7 +355,7 @@ fn check_raw_snapshot_decode(data: &[u8]) {
         let sum = projection_sum(&patched[24..]);
         patched[8..24].copy_from_slice(sum.as_bytes());
         if let Ok(decoded_proj) = BoardProjection::decode(&patched) {
-            check_snapshot_round_trip(&decoded_proj);
+            check_projection(&decoded_proj);
         }
     }
 }
@@ -414,7 +372,6 @@ fuzz_target!(|data: &[u8]| {
 
     let segments = parse_segments(data);
     let proj = check_replay_order_and_stray(&segments);
-    check_ancestry_and_state(&proj);
-    check_snapshot_round_trip(&proj);
+    check_projection(&proj);
     check_cursors(&proj, data);
 });
