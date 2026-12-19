@@ -92,32 +92,7 @@ pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Erro
         };
         let dir_stat = rustix::fs::fstat(&replica_fd)
             .map_err(|err| IoError::at(&io::Error::from(err), &folder))?;
-        let mut files = Vec::new();
-        for file_name in dir_entry_names_at(&replica_fd, &folder)? {
-            if !is_segment_file(&file_name) {
-                continue;
-            }
-            let path = folder.join(&file_name);
-            match rustix::fs::statat(&replica_fd, &file_name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                    FileType::RegularFile => files.push(file_name),
-                    FileType::Symlink => {
-                        return Err(Error::io_message(format!(
-                            "cannot use {}: board segment files must be regular files, not symbolic links",
-                            path.display()
-                        )));
-                    }
-                    _ => {
-                        return Err(Error::io_message(format!(
-                            "cannot use {}: board segment files must be regular files",
-                            path.display()
-                        )));
-                    }
-                },
-                Err(rustix::io::Errno::NOENT) => {}
-                Err(err) => return Err(IoError::at(&io::Error::from(err), &path).into()),
-            }
-        }
+        let files = segment_names_at(&replica_fd, &folder)?;
         if !files.is_empty() {
             segment_count += files.len();
             replicas.push(ReplicaSegments {
@@ -137,6 +112,36 @@ pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Erro
     })
 }
 
+fn segment_names_at(replica_fd: &OwnedFd, folder: &Path) -> Result<Vec<String>, Error> {
+    let mut files = Vec::new();
+    for file_name in dir_entry_names_at(replica_fd, folder)? {
+        if !is_segment_file(&file_name) {
+            continue;
+        }
+        let path = folder.join(&file_name);
+        match rustix::fs::statat(replica_fd, &file_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile => files.push(file_name),
+                FileType::Symlink => {
+                    return Err(Error::io_message(format!(
+                        "cannot use {}: board segment files must be regular files, not symbolic links",
+                        path.display()
+                    )));
+                }
+                _ => {
+                    return Err(Error::io_message(format!(
+                        "cannot use {}: board segment files must be regular files",
+                        path.display()
+                    )));
+                }
+            },
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(err) => return Err(IoError::at(&io::Error::from(err), &path).into()),
+        }
+    }
+    Ok(files)
+}
+
 /// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments into a
 /// caller-owned map using pinned `NOFOLLOW | NONBLOCK` directory-relative opens, so callers can
 /// defer dropping partially read segments outside `ws.lock` even on mid-read errors.
@@ -148,7 +153,7 @@ pub fn read_board_segments_with_repair_nofollow_into(
     let Some(events_fd) = events.events_fd.as_ref() else {
         return Ok(());
     };
-    for rep in &events.replicas {
+    for rep in events.replicas {
         let replica_fd = open_verified_subdir_at(
             events_fd,
             &ws.events_dir,
@@ -157,21 +162,7 @@ pub fn read_board_segments_with_repair_nofollow_into(
             rep.dir_ino,
         )?;
         let segments = out.entry(rep.replica).or_default();
-        segments.reserve(rep.files.len());
-        for file_name in &rep.files {
-            ws.settings.git.check()?;
-            let path = rep.folder.join(file_name);
-            repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints)?;
-            let mut file = open_pinned_regular_at(&replica_fd, file_name)
-                .map_err(|err| IoError::at(&err, &path))?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|err| IoError::at(&err, &path))?;
-            segments.push(SegmentData {
-                file: file_name.clone(),
-                bytes,
-            });
-        }
+        append_repaired_segments(ws, &replica_fd, &rep.folder, rep.files, segments)?;
         segments.sort_unstable_by(|a, b| a.file.cmp(&b.file));
     }
     Ok(())
@@ -193,39 +184,23 @@ pub fn read_board_replica_segments_with_repair_nofollow_into(
     else {
         return Ok(());
     };
-    let mut files = Vec::new();
-    for file_name in dir_entry_names_at(&replica_fd, &folder)? {
-        if !is_segment_file(&file_name) {
-            continue;
-        }
-        let path = folder.join(&file_name);
-        match rustix::fs::statat(&replica_fd, &file_name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                FileType::RegularFile => files.push(file_name),
-                FileType::Symlink => {
-                    return Err(Error::io_message(format!(
-                        "cannot use {}: board segment files must be regular files, not symbolic links",
-                        path.display()
-                    )));
-                }
-                _ => {
-                    return Err(Error::io_message(format!(
-                        "cannot use {}: board segment files must be regular files",
-                        path.display()
-                    )));
-                }
-            },
-            Err(rustix::io::Errno::NOENT) => {}
-            Err(err) => return Err(IoError::at(&io::Error::from(err), &path).into()),
-        }
-    }
-    files.sort_unstable();
+    let files = segment_names_at(&replica_fd, &folder)?;
+    append_repaired_segments(ws, &replica_fd, &folder, files, segments)
+}
+
+fn append_repaired_segments(
+    ws: &Workspace,
+    replica_fd: &OwnedFd,
+    folder: &Path,
+    files: Vec<String>,
+    segments: &mut Vec<SegmentData>,
+) -> Result<(), Error> {
     segments.reserve(files.len());
     for file_name in files {
         ws.settings.git.check()?;
         let path = folder.join(&file_name);
         repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints)?;
-        let mut file = open_pinned_regular_at(&replica_fd, &file_name)
+        let mut file = open_pinned_regular_at(replica_fd, &file_name)
             .map_err(|err| IoError::at(&err, &path))?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)

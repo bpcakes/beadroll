@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt as _;
 
-use beadroll_core::board::{BOARD_MAX_EVENT_BYTES, DEFAULT_BOARD_REF, OldSegmentTruncate};
+use beadroll_core::board::{
+    BOARD_MAX_EVENT_BYTES, DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData,
+};
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat};
 
@@ -67,6 +70,55 @@ fn board_append_validates_repairs_bounded_tail_and_rotates() {
     // Next append rotates because seg1 >= rotate_bytes (24).
     let seg2 = append_board_events_locked(&ws_lock, &[b"{\"k\":3}\n".to_vec()]).unwrap();
     assert!(seg2.ends_with("000002.jsonl"));
+}
+
+#[test]
+fn segment_repair_checks_all_names_first_and_preserves_caller_buffer_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, store) = install_board(
+        &test_settings(tmp.path()),
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let ws = lock.workspace();
+    let replica = lock.binding().replica;
+    let folder = ws.events_dir.join(replica.as_str());
+    std::fs::create_dir_all(&folder).unwrap();
+    let first = folder.join("000001.jsonl");
+    let second = folder.join("000002.jsonl");
+    let link = folder.join("000003.jsonl");
+    std::fs::write(&second, b"{}\n{").unwrap();
+    std::fs::write(&first, b"{}").unwrap();
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let err = read_board_replica_segments_with_repair_nofollow(ws, replica).unwrap_err();
+    let all_err = read_board_segments_with_repair_nofollow(ws).unwrap_err();
+    assert_eq!(err.to_string(), all_err.to_string());
+    assert!(err.to_string().contains(&link.display().to_string()));
+    assert_eq!(std::fs::read(&first).unwrap(), b"{}");
+    std::fs::remove_file(link).unwrap();
+
+    let segment = |file: &str| SegmentData {
+        file: file.to_owned(),
+        bytes: b"{}\n".to_vec(),
+    };
+    let mut single = vec![segment("000003.jsonl")];
+    let mut all = BTreeMap::from([(replica, single.clone())]);
+    read_board_replica_segments_with_repair_nofollow_into(ws, replica, &mut single).unwrap();
+    assert_eq!(
+        single,
+        ["000003.jsonl", "000001.jsonl", "000002.jsonl"].map(segment)
+    );
+    std::fs::write(&second, b"{}\n{").unwrap();
+    read_board_segments_with_repair_nofollow_into(ws, &mut all).unwrap();
+    assert_eq!(
+        all[&replica],
+        ["000001.jsonl", "000002.jsonl", "000003.jsonl"].map(segment)
+    );
 }
 
 #[test]
