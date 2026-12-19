@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,21 +7,16 @@ use beadroll_core::board::{
     BOARD_FORMAT, BOARD_KIND_CURRENT, BoardManifest, board_store_id, is_valid_board_alias,
     is_valid_board_handle, is_valid_board_kind, is_valid_board_prefix, is_valid_board_ref,
 };
-use beadroll_git::{
-    Deadline, EndpointCheck, ObjectFormat, Oid, display_remote_text, verify_detached_endpoint,
-};
+use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{
     AliasChoice, BoardBinding, BoardMeta, BoardRegistry, BoardStore, InstallOutcome,
     InstallRequest, PublishedState, SetDefault, Settings, StagedBoardDir, Workspace, hex_token,
     validate_board_ssh_command,
 };
 
-use super::probe::{mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now};
+use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo, utc_now};
 use crate::error::Error;
-use crate::link::{
-    BoardManifestPolicy, BoardPushResult, Link, StagedBoardLinkSpec, SyncDirection, init_bare_repo,
-    map_endpoint_error,
-};
+use crate::link::{BoardManifestPolicy, BoardPushResult, Link, StagedBoardLinkSpec, SyncDirection};
 
 #[derive(Debug)]
 pub struct BoardInitRequest {
@@ -110,32 +104,23 @@ fn probe_for_init(
     req: &BoardInitRequest,
 ) -> Result<InitProbe, Error> {
     let initial_format = req.object_format.unwrap_or(ObjectFormat::Sha1);
-    init_bare_repo(&settings.git, &staged.sync_git_dir(), initial_format)?;
-    let verified = verify_detached_endpoint(
-        &settings.git,
-        &staged.sync_git_dir(),
-        OsStr::new(&req.remote),
-        EndpointCheck::Initial {
-            caller_cwd: &req.caller_cwd,
-        },
-        req.ssh_command.as_deref().map(OsStr::new),
-    )
-    .map_err(map_endpoint_error)?;
-    let probe = probe_ls_remote(
-        &verified.env,
-        verified.remote_name(),
+    let probe = probe_staged_remote(
+        settings,
+        staged,
+        initial_format,
+        &req.remote,
         None,
-        settings.net_timeout,
-        &verified.remote,
+        &req.caller_cwd,
+        req.ssh_command.as_deref(),
     )?;
-    if probe.exact_ref(&req.ref_name).is_some() {
-        let shown = display_remote_text(OsStr::new(&verified.remote));
+    if probe.advertised.exact_ref(&req.ref_name).is_some() {
+        let shown = probe.display_remote();
         return Err(Error::Validation(format!(
             "{} already exists on {shown}; run `bead board join` instead",
             req.ref_name
         )));
     }
-    let chosen_format = match probe.detected_format {
+    let chosen_format = match probe.advertised.detected_format {
         Some(remote_fmt) => {
             if let Some(requested) = req.object_format
                 && requested != remote_fmt
@@ -148,9 +133,7 @@ fn probe_for_init(
         }
         None => initial_format,
     };
-    let verified_remote = verified.remote.clone();
-    let verified_endpoint = verified.endpoint.clone();
-    let _ = verified.finish();
+    let (verified_remote, verified_endpoint) = probe.finish();
     if chosen_format != initial_format {
         reset_bare_repo(&settings.git, &staged.sync_git_dir(), chosen_format)?;
     }

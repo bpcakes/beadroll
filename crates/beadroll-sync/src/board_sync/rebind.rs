@@ -1,19 +1,17 @@
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_git::{Deadline, EndpointCheck, Oid, display_remote_text, verify_detached_endpoint};
+use beadroll_git::{Deadline, Oid};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardRegistryLock, BoardStore, ForceMode, PublishedState, Settings,
     StagedBoardDir, Workspace, validate_board_ssh_command,
 };
 
-use super::probe::{probe_ls_remote, utc_now};
+use super::probe::{probe_staged_remote, utc_now};
 use crate::error::Error;
 use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, init_bare_repo,
-    map_endpoint_error, verify_or_rebuild_board_sync_git,
+    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, verify_or_rebuild_board_sync_git,
 };
 
 const MAX_REBIND_RETRIES: usize = 4;
@@ -59,43 +57,23 @@ fn probe_rebind_target(
 ) -> Result<RebindProbe, Error> {
     let cancel = settings.git.cancellation().map(Arc::as_ref);
     let staged = StagedBoardDir::begin(settings, effective_deadline, cancel)?;
-    init_bare_repo(
-        &settings.git,
-        &staged.sync_git_dir(),
+    let probe = probe_staged_remote(
+        settings,
+        &staged,
         observed.object_format,
-    )?;
-    let verified = verify_detached_endpoint(
-        &settings.git,
-        &staged.sync_git_dir(),
-        OsStr::new(new_remote),
-        EndpointCheck::Initial { caller_cwd },
-        target_ssh.as_deref().map(OsStr::new),
-    )
-    .map_err(map_endpoint_error)?;
-    let ls = probe_ls_remote(
-        &verified.env,
-        verified.remote_name(),
+        new_remote,
         Some(&observed.ref_name),
-        settings.net_timeout,
-        &verified.remote,
+        caller_cwd,
+        target_ssh.as_deref(),
     )?;
-    let Some(ref_oid) = ls.exact_ref(&observed.ref_name) else {
-        let shown = display_remote_text(OsStr::new(&verified.remote));
-        return Err(Error::ManifestMissing(format!(
-            "{} does not exist on {shown}",
-            observed.ref_name
-        )));
-    };
-    if ref_oid.format() != observed.object_format {
+    let detected_format = probe.existing_format(&observed.ref_name)?;
+    if detected_format != observed.object_format {
         return Err(Error::Store(beadroll_store::Error::Config(format!(
             "new board remote uses {} object format, but this board is bound to {}",
-            ref_oid.format(),
-            observed.object_format
+            detected_format, observed.object_format
         ))));
     }
-    let verified_remote = verified.remote.clone();
-    let verified_endpoint = verified.endpoint.clone();
-    let _ = verified.finish();
+    let (verified_remote, verified_endpoint) = probe.finish();
 
     let ws = Workspace::open_board(
         Arc::clone(settings),

@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::text::strip;
-use beadroll_git::{Env, IoError, ObjectFormat, Oid, display_remote_text, redact_urls_in_text};
-use beadroll_store::{Clock, hex_token};
+use beadroll_git::{
+    EndpointCheck, Env, IoError, ObjectFormat, Oid, VerifiedEndpoint, display_remote_text,
+    redact_urls_in_text, verify_detached_endpoint,
+};
+use beadroll_store::{Clock, Settings, StagedBoardDir, hex_token};
 
 use crate::error::Error;
-use crate::link::init_bare_repo;
+use crate::link::{init_bare_repo, map_endpoint_error};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RemoteProbe {
@@ -42,24 +45,79 @@ pub(super) fn reset_bare_repo(
     init_bare_repo(detached, git_dir, format)
 }
 
-pub(super) fn probe_ls_remote(
-    env: &Env,
-    remote_name: &str,
+pub(super) struct StagedProbe {
+    verified: VerifiedEndpoint,
+    pub(super) advertised: RemoteProbe,
+}
+
+impl StagedProbe {
+    pub(super) fn display_remote(&self) -> String {
+        display_remote_text(OsStr::new(&self.verified.remote))
+    }
+
+    pub(super) fn existing_format(&self, ref_name: &str) -> Result<ObjectFormat, Error> {
+        self.advertised
+            .exact_ref(ref_name)
+            .map(Oid::format)
+            .ok_or_else(|| {
+                Error::ManifestMissing(format!(
+                    "{ref_name} does not exist on {}",
+                    self.display_remote()
+                ))
+            })
+    }
+
+    pub(super) fn finish(self) -> (String, String) {
+        let remote = self.verified.remote.clone();
+        let endpoint = self.verified.endpoint.clone();
+        let _ = self.verified.finish();
+        (remote, endpoint)
+    }
+}
+
+pub(super) fn probe_staged_remote(
+    settings: &Settings,
+    staged: &StagedBoardDir,
+    initial_format: ObjectFormat,
+    remote: &str,
+    target_ref: Option<&str>,
+    caller_cwd: &Path,
+    ssh_command: Option<&str>,
+) -> Result<StagedProbe, Error> {
+    let dir = staged.sync_git_dir();
+    init_bare_repo(&settings.git, &dir, initial_format)?;
+    let verified = verify_detached_endpoint(
+        &settings.git,
+        &dir,
+        OsStr::new(remote),
+        EndpointCheck::Initial { caller_cwd },
+        ssh_command.map(OsStr::new),
+    )
+    .map_err(map_endpoint_error)?;
+    let advertised = probe_ls_remote(&verified, target_ref, settings.net_timeout)?;
+    Ok(StagedProbe {
+        verified,
+        advertised,
+    })
+}
+
+fn probe_ls_remote(
+    verified: &VerifiedEndpoint,
     target_ref: Option<&str>,
     timeout: Option<Duration>,
-    raw_remote: &str,
 ) -> Result<RemoteProbe, Error> {
     // Run WITHOUT `--refs` so HEAD and all advertised refs reveal remote object_format.
     let mut args: Vec<&OsStr> = vec![
         OsStr::new("ls-remote"),
         OsStr::new("--"),
-        OsStr::new(remote_name),
+        OsStr::new(verified.remote_name()),
     ];
     if let Some(ref_name) = target_ref {
         args.push(OsStr::new(ref_name));
     }
-    let output = env.git(args).timeout(timeout).run()?;
+    let output = verified.env.git(args).timeout(timeout).run()?;
     if !output.success() {
+        let raw_remote = verified.remote.as_str();
         let raw_stderr = String::from_utf8_lossy(&output.stderr);
         let safe_remote = display_remote_text(OsStr::new(raw_remote));
         let cleaned = if raw_remote != safe_remote {
@@ -75,7 +133,7 @@ pub(super) fn probe_ls_remote(
     parse_ls_remote(&output.stdout)
 }
 
-pub(super) fn parse_ls_remote(stdout: &[u8]) -> Result<RemoteProbe, Error> {
+fn parse_ls_remote(stdout: &[u8]) -> Result<RemoteProbe, Error> {
     let mut detected_format: Option<ObjectFormat> = None;
     let mut refs = BTreeMap::new();
     for raw_line in stdout.split(|&byte| byte == b'\n') {

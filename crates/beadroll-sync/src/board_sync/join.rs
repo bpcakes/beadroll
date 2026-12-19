@@ -1,13 +1,10 @@
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::{BOARD_FORMAT, BOARD_KIND_CURRENT, BoardManifest, board_store_id};
-use beadroll_git::{
-    Deadline, EndpointCheck, ObjectFormat, Oid, display_remote_text, verify_detached_endpoint,
-};
+use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, ForceMode, InstallOutcome, InstallRequest, PublishedPin,
     PublishedState, ReattachOutcome, ReattachRebind, ReattachRequest, SetDefault, Settings,
@@ -16,13 +13,12 @@ use beadroll_store::{
 
 use super::init::{alias_choice, preflight_board_args};
 use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
-use super::probe::{mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now};
+use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo, utc_now};
 use super::pull::pull_board;
 use crate::board_tx::BoardStateValidator;
 use crate::error::Error;
 use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, init_bare_repo,
-    map_endpoint_error, verify_or_rebuild_board_sync_git,
+    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, verify_or_rebuild_board_sync_git,
 };
 
 const MAX_REATTACH_RETRIES: usize = 4;
@@ -70,35 +66,17 @@ fn fetch_and_merge_staged(
     req: &BoardJoinRequest,
     expected_kind: String,
 ) -> Result<StagedJoinFetch, Error> {
-    init_bare_repo(&settings.git, &staged.sync_git_dir(), ObjectFormat::Sha1)?;
-    let verified = verify_detached_endpoint(
-        &settings.git,
-        &staged.sync_git_dir(),
-        OsStr::new(&req.remote),
-        EndpointCheck::Initial {
-            caller_cwd: &req.caller_cwd,
-        },
-        req.ssh_command.as_deref().map(OsStr::new),
-    )
-    .map_err(map_endpoint_error)?;
-    let probe = probe_ls_remote(
-        &verified.env,
-        verified.remote_name(),
+    let probe = probe_staged_remote(
+        settings,
+        staged,
+        ObjectFormat::Sha1,
+        &req.remote,
         Some(&req.ref_name),
-        settings.net_timeout,
-        &verified.remote,
+        &req.caller_cwd,
+        req.ssh_command.as_deref(),
     )?;
-    let Some(ref_oid) = probe.exact_ref(&req.ref_name) else {
-        let shown = display_remote_text(OsStr::new(&verified.remote));
-        return Err(Error::ManifestMissing(format!(
-            "{} does not exist on {shown}",
-            req.ref_name
-        )));
-    };
-    let detected_format = ref_oid.format();
-    let verified_remote = verified.remote.clone();
-    let verified_endpoint = verified.endpoint.clone();
-    let _ = verified.finish();
+    let detected_format = probe.existing_format(&req.ref_name)?;
+    let (verified_remote, verified_endpoint) = probe.finish();
     if detected_format != ObjectFormat::Sha1 {
         reset_bare_repo(&settings.git, &staged.sync_git_dir(), detected_format)?;
     }
