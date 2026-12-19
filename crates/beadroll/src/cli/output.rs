@@ -3,7 +3,36 @@ mod stream;
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd, BorrowedFd};
 
-pub(crate) use stream::{BoundedWarningEmitter, run_stream};
+pub(crate) use stream::{BoundedStderr, run_stream};
+
+use super::Printed;
+use crate::commands::{Failure, StreamWrite};
+
+pub(super) fn deliver(printed: Printed, limits: Option<&beadroll_git::Env>) -> Result<(), Failure> {
+    if let Some(limits) = limits {
+        if stream::write_batch(limits, printed.text)? == StreamWrite::Closed {
+            return Ok(());
+        }
+    } else {
+        match emit(&printed.text, Stream::Stdout) {
+            Ok(()) => {}
+            Err(Unwritten::Gone) => return Ok(()),
+            Err(Unwritten::Failed(error)) => {
+                return Err(Failure::new(
+                    beadroll_core::code::Code::Io,
+                    beadroll_git::IoError::bare(&error).to_string(),
+                ));
+            }
+        }
+    }
+    if let Some(delivered) = printed.delivered {
+        delivered.done()?;
+    }
+    if let Some(warning) = printed.stderr_warning {
+        let _ = emit(&warning, Stream::Stderr);
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stream {

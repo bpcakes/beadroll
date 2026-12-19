@@ -353,7 +353,9 @@ fn run_single_batch(
                     bound.persist_advances(now, &commits)
                 })));
             }
-            return Ok(BoardCommandOutput::ok(reply));
+            let mut output = BoardCommandOutput::ok(reply);
+            output.output_deadline = session.overall_deadline;
+            return Ok(output);
         }
 
         apply_silent_updates(session, collected.silent, now)?;

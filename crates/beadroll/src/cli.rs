@@ -32,7 +32,7 @@ use beadroll_core::query::Edges;
 use beadroll_store::{Actor, Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
 use env::{colors_for, run_ps, settings};
-use output::{Stream, Unwritten, emit};
+use output::Unwritten;
 pub(crate) use output::{visible, visible_multiline};
 use paint::Colors;
 use parse::{Globals, Namespace, Page, Parsed};
@@ -104,26 +104,19 @@ fn run_parsed(parsed: Parsed, run_lifetime: RunLifetime) -> u8 {
     let globals = parsed.globals();
     let output = globals.output;
     let colors = colors_for(output, globals.color);
-    match execute(parsed, colors, run_lifetime) {
-        Ok(None) => 0,
-        Ok(Some(printed)) => match emit(&printed.text, Stream::Stdout) {
-            Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
-                Ok(()) => {
-                    if let Some(warning) = &printed.stderr_warning {
-                        let _ = emit(warning, Stream::Stderr);
-                    }
-                    0
-                }
-                Err(failure) => report(&failure, output, colors.stderr),
-            },
-            Err(Unwritten::Gone) => 0,
-            Err(Unwritten::Failed(error)) => report(
-                &Failure::new(Code::Io, beadroll_git::IoError::bare(&error).to_string()),
-                output,
-                colors.stderr,
-            ),
-        },
-        Err(failure) => report(&failure, output, colors.stderr),
+    let settings = match settings() {
+        Ok(settings) => settings,
+        Err(failure) => return report(&failure, output, colors.stderr, None),
+    };
+    let report_env = match &parsed {
+        Parsed::Command(ns, _) if board::cancellable_output(ns) => Some(settings.git.clone()),
+        _ => None,
+    };
+    let result = execute(parsed, settings, colors, run_lifetime)
+        .and_then(|printed| printed.map_or(Ok(()), |p| output::deliver(p, None)));
+    match result {
+        Ok(()) => 0,
+        Err(failure) => report(&failure, output, colors.stderr, report_env),
     }
 }
 
@@ -151,10 +144,10 @@ impl From<String> for Printed {
 
 fn execute(
     parsed: Parsed,
+    settings: Settings,
     colors: Colors,
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
-    let settings = settings()?;
     match parsed {
         Parsed::Command(ns, globals) => run_command(&ns, globals, settings, colors, run_lifetime),
         Parsed::Version(globals) => Ok(Some(Printed::from(help::version(globals.output)?))),

@@ -1,3 +1,5 @@
+mod delivery;
+
 use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::path::Path;

@@ -17,7 +17,7 @@ use crate::commands::{Failure, OutputMode, StreamSink, StreamWrite, Streamed};
 
 const DIRECT_CHUNK_BYTES: usize = 64 * 1024;
 const PIPE_CHUNK_BYTES: usize = 512;
-const STDERR_WARN_TIMEOUT: Duration = Duration::from_millis(250);
+const STDERR_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WritePolicy {
@@ -250,7 +250,7 @@ impl CancellableFdWriter {
     }
 }
 
-pub(crate) struct BoundedWarningEmitter {
+pub(crate) struct BoundedStderr {
     git_env: Env,
     output: OutputMode,
     stderr_color: Color,
@@ -258,7 +258,7 @@ pub(crate) struct BoundedWarningEmitter {
     disabled: bool,
 }
 
-impl BoundedWarningEmitter {
+impl BoundedStderr {
     pub(crate) fn new(git_env: Env, output: OutputMode, stderr_color: Color) -> Self {
         Self {
             git_env,
@@ -273,12 +273,14 @@ impl BoundedWarningEmitter {
         if self.disabled {
             return;
         }
-        let text = format_warning(warning, self.output, self.stderr_color);
-        let mut payload = Vec::with_capacity(text.len() + 1);
-        payload.extend_from_slice(text.as_bytes());
-        payload.push(b'\n');
+        self.write(format_warning(warning, self.output, self.stderr_color));
+    }
 
-        let warn_deadline = Deadline::after(STDERR_WARN_TIMEOUT).min(self.git_env.deadline());
+    pub(crate) fn write(&mut self, mut text: String) {
+        text.push('\n');
+        let payload = text.into_bytes();
+
+        let warn_deadline = Deadline::after(STDERR_WRITE_TIMEOUT).min(self.git_env.deadline());
         let warn_env = self.git_env.tighten_limits(warn_deadline, None);
         let stderr = io::stderr();
         let mut locked = stderr.lock();
@@ -306,24 +308,34 @@ impl BoundedWarningEmitter {
 struct StdoutSink {
     git_env: Env,
     stdout_writer: Option<CancellableFdWriter>,
-    warnings: BoundedWarningEmitter,
+    warnings: BoundedStderr,
+}
+
+pub(super) fn write_batch(limits: &Env, text: String) -> Result<StreamWrite, Failure> {
+    write_stdout(&mut None, limits, text.into_bytes())
+}
+
+fn write_stdout(
+    writer: &mut Option<CancellableFdWriter>,
+    limits: &Env,
+    mut bytes: Vec<u8>,
+) -> Result<StreamWrite, Failure> {
+    bytes.push(b'\n');
+    let stdout = io::stdout();
+    let mut locked = stdout.lock();
+    let _ = locked.flush();
+    let writer = match writer.as_mut() {
+        Some(existing) => existing,
+        None => writer.insert(CancellableFdWriter::new(locked.as_fd())?),
+    };
+    writer.write_all(locked.as_fd(), limits, bytes)
 }
 
 impl StreamSink for StdoutSink {
     fn write_line(&mut self, line: &str) -> Result<StreamWrite, Failure> {
-        let mut buf = Vec::with_capacity(line.len() + 1);
-        buf.extend_from_slice(line.as_bytes());
-        buf.push(b'\n');
-        let stdout = io::stdout();
-        let mut locked = stdout.lock();
-        let _ = locked.flush();
-        let writer = match self.stdout_writer.as_mut() {
-            Some(existing) => existing,
-            None => self
-                .stdout_writer
-                .insert(CancellableFdWriter::new(locked.as_fd())?),
-        };
-        writer.write_all(locked.as_fd(), &self.git_env, buf)
+        let mut bytes = Vec::with_capacity(line.len() + 1);
+        bytes.extend_from_slice(line.as_bytes());
+        write_stdout(&mut self.stdout_writer, &self.git_env, bytes)
     }
 
     fn warn(&mut self, warning: &Failure) {
@@ -338,7 +350,7 @@ pub(crate) fn run_stream(
 ) -> Result<(), Failure> {
     let git_env = streamed.git_env().clone();
     let mut sink = StdoutSink {
-        warnings: BoundedWarningEmitter::new(git_env.clone(), output, stderr_color),
+        warnings: BoundedStderr::new(git_env.clone(), output, stderr_color),
         git_env,
         stdout_writer: None,
     };

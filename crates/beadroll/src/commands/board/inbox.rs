@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::{
@@ -18,7 +19,7 @@ use super::{
     skipped_to_values, u64_value,
 };
 use crate::cli::visible_multiline;
-use crate::commands::{Delivered, Failure, Line, Reply, Tone};
+use crate::commands::{Delivered, ExitKind, Failure, Line, Reply, Tone};
 
 const INBOX_COMMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -251,6 +252,7 @@ fn render_inbox_plan(
 fn commit_inbox_deltas(commits: Vec<PendingCommit>, now_ms: u64) -> Result<(), Failure> {
     let mut errors: Vec<(String, Failure)> = Vec::new();
     for commit in commits {
+        let git = &commit.store.workspace().settings.git;
         if let Err(err) = commit_board_inbox(
             &commit.store,
             &commit.caller,
@@ -258,9 +260,13 @@ fn commit_inbox_deltas(commits: Vec<PendingCommit>, now_ms: u64) -> Result<(), F
             &commit.delta,
             now_ms,
             Deadline::after(INBOX_COMMIT_LOCK_TIMEOUT),
-            None,
+            git.cancellation().map(Arc::as_ref),
         ) {
-            errors.push((commit.alias, err.into()));
+            let failure = Failure::from(err);
+            if failure.exit_kind() == ExitKind::Interrupted {
+                return Err(failure);
+            }
+            errors.push((commit.alias, failure));
         }
     }
     let Some((first_alias, first_err)) = errors.first() else {

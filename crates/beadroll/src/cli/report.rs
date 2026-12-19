@@ -3,7 +3,7 @@ use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::text::json_text_bytes;
 
 use super::OutputMode;
-use super::output::{Stream, emit};
+use super::output::{BoundedStderr, Stream, emit};
 use super::paint::{self, Color};
 use crate::commands::{ExitKind, Failure, Line, Retryability, Tone};
 
@@ -64,7 +64,12 @@ pub(super) fn json_error(failure: &Failure) -> String {
     }
 }
 
-pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -> u8 {
+pub(super) fn report(
+    failure: &Failure,
+    output: OutputMode,
+    color_mode: Color,
+    limits: Option<beadroll_git::Env>,
+) -> u8 {
     let text = if output == OutputMode::Json {
         json_error(failure)
     } else {
@@ -88,7 +93,11 @@ pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -
         }
         paint::render_all(&lines, color_mode)
     };
-    let _ = emit(&text, Stream::Stderr);
+    if let Some(limits) = limits {
+        BoundedStderr::new(limits, output, color_mode).write(text);
+    } else {
+        let _ = emit(&text, Stream::Stderr);
+    }
     exit_code(failure)
 }
 

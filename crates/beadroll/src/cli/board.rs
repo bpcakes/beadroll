@@ -10,7 +10,7 @@ use std::time::Instant;
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{Settings, TerminalPresence};
 
-use super::output::{self, BoundedWarningEmitter, Unwritten};
+use super::output::{self, BoundedStderr, Unwritten};
 use super::paint::Colors;
 use super::parse::{Globals, Namespace};
 use super::report::warn;
@@ -150,6 +150,32 @@ enum PreparedBoardCommand {
     Retract,
 }
 
+pub(super) fn cancellable_output(ns: &Namespace) -> bool {
+    match ns.spec.id {
+        CommandId::BoardSub(BoardCommand::Config) => {
+            ["handle", "default", "ssh_command"]
+                .iter()
+                .all(|key| ns.text(key).is_none())
+                && !ns.flag("clear_handle")
+                && !ns.flag("clear_default")
+                && !ns.flag("clear_ssh_command")
+        }
+        CommandId::BoardSub(
+            BoardCommand::List
+            | BoardCommand::Sync
+            | BoardCommand::Whoami
+            | BoardCommand::Doctor
+            | BoardCommand::Pending
+            | BoardCommand::Prime
+            | BoardCommand::Inbox
+            | BoardCommand::Channels
+            | BoardCommand::Read
+            | BoardCommand::Wait,
+        ) => true,
+        _ => false,
+    }
+}
+
 pub(crate) fn run(
     ns: &Namespace,
     globals: Globals,
@@ -162,7 +188,7 @@ pub(crate) fn run(
         CommandId::BoardSub(BoardCommand::Onboard) => {
             ns.validate_bounds()?;
             let output = board::onboard(args::onboard(ns)?);
-            return emit_board_output(output, output_mode, colors);
+            return emit_board_output(output, output_mode, colors, None);
         }
         CommandId::BoardSub(BoardCommand::Hook) => {
             run_hook(ns, globals, run_lifetime);
@@ -223,7 +249,12 @@ pub(crate) fn run(
         parent_pid: std::os::unix::process::parent_id(),
     };
     let output = dispatch_prepared(cmd, ns, &ctx, output_mode, colors)?;
-    emit_board_output(output, output_mode, colors)
+    let limits = cancellable_output(ns).then(|| {
+        ctx.detached
+            .git
+            .tighten_limits(output.output_deadline, None)
+    });
+    emit_board_output(output, output_mode, colors, limits.as_ref())
 }
 
 fn dispatch_prepared(
@@ -251,7 +282,7 @@ fn dispatch_prepared(
         PreparedBoardCommand::Read => board::read(ctx, args::read(ns)?),
         PreparedBoardCommand::Wait => {
             let mut warn_emitter =
-                BoundedWarningEmitter::new(ctx.detached.git.clone(), output_mode, colors.stderr);
+                BoundedStderr::new(ctx.detached.git.clone(), output_mode, colors.stderr);
             board::wait(ctx, wait_args::wait(ns)?, &mut |warning| {
                 warn_emitter.warn(warning);
             })
@@ -277,12 +308,24 @@ fn emit_board_output(
     output: board::BoardCommandOutput,
     output_mode: OutputMode,
     colors: Colors,
+    limits: Option<&beadroll_git::Env>,
 ) -> Result<Option<Printed>, Failure> {
+    let mut bounded = limits.map(|env| BoundedStderr::new(env.clone(), output_mode, colors.stderr));
     for warning in &output.warnings {
-        warn(warning, output_mode, colors.stderr);
+        match &mut bounded {
+            Some(writer) => writer.warn(warning),
+            None => warn(warning, output_mode, colors.stderr),
+        }
     }
     match output.outcome {
-        Outcome::Structured(reply) => rendered(reply, output_mode, colors).map(Some),
+        Outcome::Structured(reply) => {
+            let printed = rendered(reply, output_mode, colors)?;
+            if let Some(limits) = limits {
+                output::deliver(printed, Some(limits))?;
+                return Ok(None);
+            }
+            Ok(Some(printed))
+        }
         Outcome::Stream(streamed) => {
             output::run_stream(streamed, output_mode, colors.stderr)?;
             Ok(None)

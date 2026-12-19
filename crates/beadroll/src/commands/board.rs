@@ -68,20 +68,19 @@ pub(crate) struct BoardContext {
 pub(crate) struct BoardCommandOutput {
     pub(crate) outcome: Outcome,
     pub(crate) warnings: Vec<Failure>,
+    pub(crate) output_deadline: Deadline,
 }
 
 impl BoardCommandOutput {
     pub(crate) fn ok(reply: Reply) -> Self {
-        Self {
-            outcome: Outcome::Structured(reply),
-            warnings: Vec::new(),
-        }
+        Self::with_warnings(reply, Vec::new())
     }
 
     pub(crate) fn with_warnings(reply: Reply, warnings: Vec<Failure>) -> Self {
         Self {
             outcome: Outcome::Structured(reply),
             warnings,
+            output_deadline: Deadline::Never,
         }
     }
 
@@ -89,6 +88,7 @@ impl BoardCommandOutput {
         Self {
             outcome: Outcome::Stream(streamed),
             warnings,
+            output_deadline: Deadline::Never,
         }
     }
 }
