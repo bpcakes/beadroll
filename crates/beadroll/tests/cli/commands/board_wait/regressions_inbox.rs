@@ -1,6 +1,4 @@
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use beadroll_core::id::EventId;
@@ -10,7 +8,7 @@ use rustix::process::Signal;
 use super::regressions_recovery::append_compound_ask_and_blocker;
 use super::{
     StreamChild, board_dir, init_board, post_msg, read_one_line_unbuffered, reply_msg,
-    spawn_stderr_drain,
+    spawn_raw_stream,
 };
 
 const STREAM_TIMEOUT: Duration = Duration::from_secs(20);
@@ -155,7 +153,7 @@ fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
     let dir = board_dir(&env.work, &env.home, "alpha");
     append_compound_ask_and_blocker(&env.home, &dir, thread_uid, thread_uid);
 
-    let mut child = sandbox
+    let cmd = sandbox
         .cmd([
             "board",
             "wait",
@@ -175,23 +173,15 @@ fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
         ])
         .cwd(&env.work)
         .env("BEAD_HOME", &env.home)
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (err_tx, err_rx) = mpsc::channel();
-    let _err_thread = spawn_stderr_drain(stderr, err_tx);
+        .command();
+    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
     // Read ONLY line 1 (`escalate`) and immediately close stdout before line 2 (`await`).
     let line1 = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(line1["type"].as_str(), Some("escalate"), "{line1:?}");
     drop(stdout);
 
-    let status = exited_within(&mut child, Duration::from_secs(5)).expect("exit after EPIPE");
+    let status = exited_within(child.as_mut(), Duration::from_secs(5)).expect("exit after EPIPE");
     let _ = err_rx.recv_timeout(Duration::from_secs(5));
     assert_eq!(status.code(), Some(0));
 

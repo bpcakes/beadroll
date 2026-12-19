@@ -13,7 +13,7 @@ mod stream;
 
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -134,20 +134,11 @@ pub(super) struct StreamChild {
     lines: Receiver<String>,
     stderr: Receiver<String>,
     _out_thread: JoinHandle<()>,
-    _err_thread: JoinHandle<()>,
 }
 
 impl StreamChild {
-    pub(super) fn spawn(mut cmd: Command) -> Self {
-        let child = cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn board wait");
-        let mut child = ReapOnDrop::new(child);
-        let stdout = child.as_mut().stdout.take().expect("piped stdout");
-        let stderr = child.as_mut().stderr.take().expect("piped stderr");
+    pub(super) fn spawn(cmd: Command) -> Self {
+        let (child, stdout, stderr) = spawn_raw_stream(cmd);
         let (out_tx, lines) = mpsc::channel();
         let out_thread = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -160,14 +151,11 @@ impl StreamChild {
                 }
             }
         });
-        let (err_tx, err_rx) = mpsc::channel();
-        let err_thread = spawn_stderr_drain(stderr, err_tx);
         Self {
             child,
             lines,
-            stderr: err_rx,
+            stderr,
             _out_thread: out_thread,
-            _err_thread: err_thread,
         }
     }
 
@@ -211,15 +199,23 @@ impl StreamChild {
     }
 }
 
-pub(super) fn spawn_stderr_drain(
-    mut stderr: ChildStderr,
-    tx: mpsc::Sender<String>,
-) -> JoinHandle<()> {
+fn spawn_raw_stream(mut cmd: Command) -> (ReapOnDrop, ChildStdout, Receiver<String>) {
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn board wait");
+    let mut child = ReapOnDrop::new(child);
+    let stdout = child.as_mut().stdout.take().expect("piped stdout");
+    let mut stderr = child.as_mut().stderr.take().expect("piped stderr");
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = String::new();
         let _ = stderr.read_to_string(&mut buf);
         let _ = tx.send(buf);
-    })
+    });
+    (child, stdout, rx)
 }
 
 pub(super) fn fake_git_exec_dir(dir: &Path, upload_pack_body: &str) {

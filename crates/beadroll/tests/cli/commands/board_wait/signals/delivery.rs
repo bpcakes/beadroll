@@ -9,8 +9,8 @@ use rustix::fs::{FlockOperation, OFlags, fcntl_getfl, fcntl_setfl, flock};
 use rustix::io::{Errno, ioctl_fionread, write};
 use rustix::process::{Signal, kill_process};
 
-use super::super::BoardEnv;
-use super::{ReapOnDrop, board_dir, init_board, populate_large_backlog, post_msg};
+use super::super::{BoardEnv, ReapOnDrop};
+use super::{board_dir, init_board, populate_large_backlog, post_msg};
 use crate::commands::fixtures::make_pty_pair;
 
 fn board_args(command: &str) -> [&str; 7] {

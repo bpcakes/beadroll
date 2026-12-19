@@ -2,8 +2,6 @@ mod delivery;
 
 use std::fs::OpenOptions;
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use beadroll_test_support::{
@@ -14,8 +12,8 @@ use rustix::io::ioctl_fionread;
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::{
-    ReapOnDrop, board_dir, fake_git_exec_dir, init_board, pid_alive, post_msg,
-    read_one_line_unbuffered, spawn_stderr_drain, wait_pid_log_nonempty,
+    board_dir, fake_git_exec_dir, init_board, pid_alive, post_msg, read_one_line_unbuffered,
+    spawn_raw_stream, wait_pid_log_nonempty,
 };
 
 fn populate_large_backlog(
@@ -40,7 +38,7 @@ fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
     populate_large_backlog(&env.work, &env.home, 16, 50_000);
 
     for sig in [Signal::INT, Signal::TERM] {
-        let mut raw_child = sandbox
+        let cmd = sandbox
             .cmd([
                 "board",
                 "wait",
@@ -58,17 +56,8 @@ fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
             ])
             .cwd(&env.work)
             .env("BEAD_HOME", &env.home)
-            .command()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdout = raw_child.stdout.take().unwrap();
-        let stderr = raw_child.stderr.take().unwrap();
-        let mut child = ReapOnDrop::new(raw_child);
-        let (err_tx, err_rx) = mpsc::channel();
-        let _err_thread = spawn_stderr_drain(stderr, err_tx);
+            .command();
+        let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
         // Read strictly line 1 so the child proceeds to flood stdout (>800 KiB) and stalls.
         let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
@@ -102,7 +91,7 @@ fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout(
     let env = init_board(&root, "alpha", "alp");
     populate_large_backlog(&env.work, &env.home, 8, 50_000);
 
-    let mut child = sandbox
+    let cmd = sandbox
         .cmd([
             "board",
             "wait",
@@ -121,22 +110,14 @@ fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout(
         ])
         .cwd(&env.work)
         .env("BEAD_HOME", &env.home)
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (err_tx, err_rx) = mpsc::channel();
-    let _err_thread = spawn_stderr_drain(stderr, err_tx);
+        .command();
+    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
     let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(first["body"].as_str(), Some("msg-0-first"));
 
     // Do NOT drain stdout further; finite `--timeout` must cancel the blocked write cleanly.
-    let status = exited_within(&mut child, Duration::from_secs(15))
+    let status = exited_within(child.as_mut(), Duration::from_secs(15))
         .expect("stalled stream did not time out promptly");
     let stderr_text = err_rx
         .recv_timeout(Duration::from_secs(5))
@@ -159,7 +140,7 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
     populate_large_backlog(&env.work, &env.home, 6, 55_000);
     let cursor_path = root.join("wait-cursor.json");
 
-    let mut child = sandbox
+    let cmd = sandbox
         .cmd([
             "board",
             "wait",
@@ -179,23 +160,15 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
         ])
         .cwd(&env.work)
         .env("BEAD_HOME", &env.home)
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (err_tx, err_rx) = mpsc::channel();
-    let _err_thread = spawn_stderr_drain(stderr, err_tx);
+        .command();
+    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
     // Read only the first event, then close stdout to trigger EPIPE while ~330 KiB remains.
     let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(first["body"].as_str(), Some("msg-0-first"));
     drop(stdout);
 
-    let status = exited_within(&mut child, Duration::from_secs(15))
+    let status = exited_within(child.as_mut(), Duration::from_secs(15))
         .expect("board wait did not exit cleanly after EPIPE");
     let stderr_text = err_rx
         .recv_timeout(Duration::from_secs(5))
@@ -278,7 +251,7 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
             std::fs::remove_file(&meta_path).unwrap();
         }
 
-        let mut child = sandbox
+        let cmd = sandbox
             .cmd([
                 "board",
                 "wait",
@@ -296,21 +269,14 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
             .cwd(&env.work)
             .env("BEAD_HOME", &env.home)
             .env("GIT_EXEC_PATH", &fake_exec)
-            .command()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stderr = child.stderr.take().unwrap();
-        let (err_tx, err_rx) = mpsc::channel();
-        let _err_thread = spawn_stderr_drain(stderr, err_tx);
+            .command();
+        let (mut child, _stdout, err_rx) = spawn_raw_stream(cmd);
 
         let pids = wait_pid_log_nonempty(&log, Duration::from_secs(10));
         assert!(!pids.is_empty(), "git helper must have started");
 
-        kill_process(Pid::from_child(&child), sig).expect("send signal during fetch");
-        let status = exited_within(&mut child, Duration::from_secs(15))
+        kill_process(child.pid(), sig).expect("send signal during fetch");
+        let status = exited_within(child.as_mut(), Duration::from_secs(15))
             .unwrap_or_else(|| panic!("wait did not exit promptly on {sig:?}"));
         let stderr_text = err_rx
             .recv_timeout(Duration::from_secs(5))
@@ -387,7 +353,7 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
     let gate_ready = root.join("lock-persist-gate.ready");
     let gate_go = root.join("lock-persist-gate.go");
 
-    let mut raw_child = sandbox
+    let cmd = sandbox
         .cmd([
             "board",
             "wait",
@@ -412,14 +378,8 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
                 path_text(&gate)
             ),
         )
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = raw_child.stdout.take().unwrap();
-    let mut child = ReapOnDrop::new(raw_child);
+        .command();
+    let (mut child, mut stdout, _stderr) = spawn_raw_stream(cmd);
     let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(first["body"].as_str(), Some("lock-test @georg"));
     within(Duration::from_secs(5), || gate_ready.exists());

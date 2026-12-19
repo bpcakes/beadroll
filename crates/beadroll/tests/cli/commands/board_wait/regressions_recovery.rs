@@ -2,8 +2,6 @@ mod kinds;
 mod stale;
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use beadroll_core::board::{BoardCaller, BoardEvent, BoardOp, ClearAwaiting, ThreadAwaitDelta};
@@ -15,8 +13,8 @@ use beadroll_test_support::{
 
 use super::regressions_monotonic::{alice_actor, append_raw_events};
 use super::{
-    BoardEnv, ReapOnDrop, board_dir, init_board, post_msg, read_one_line_unbuffered, reply_msg,
-    spawn_stderr_drain,
+    BoardEnv, board_dir, init_board, post_msg, read_one_line_unbuffered, reply_msg,
+    spawn_raw_stream,
 };
 
 fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
@@ -153,19 +151,10 @@ fn inbox_stream<'a>(
 
 fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv, cursor: &Path) -> Json {
     let gate = Gate::from_path(cursor.with_extension("gate"));
-    let child = inbox_stream(machine, env, cursor, "15s")
+    let cmd = inbox_stream(machine, env, cursor, "15s")
         .failpoints(&gate.at("wait.cursor.before-persist"))
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut child = ReapOnDrop::new(child);
-    let mut stdout = child.as_mut().stdout.take().unwrap();
-    let stderr = child.as_mut().stderr.take().unwrap();
-    let (err_tx, err_rx) = mpsc::channel();
-    let _err_thread = spawn_stderr_drain(stderr, err_tx);
+        .command();
+    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
     wait_until("escalation flushed", Duration::from_secs(5), || {
         gate.ready().exists()

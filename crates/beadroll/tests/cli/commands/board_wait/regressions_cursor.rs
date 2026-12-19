@@ -1,12 +1,11 @@
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use beadroll_test_support::{code, exited_within, git, parse_json, path_text, within};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Signal, kill_process};
 
-use super::{init_board, post_msg, read_one_line_unbuffered, reply_msg, spawn_stderr_drain};
+use super::{init_board, post_msg, read_one_line_unbuffered, reply_msg, spawn_raw_stream};
 
 fn init_second_board(root: &Path, work: &Path, home: &Path, alias: &str, prefix: &str) {
     let remote = root.join(format!("{alias}.git"));
@@ -91,21 +90,13 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
     post_msg(&env.work, &env.home, "alpha", "eng", "new-alpha", "alice");
     post_msg(&env.work, &env.home, "beta", "eng", "new-beta", "bob");
 
-    let mut child = wait_channel_cmd(
+    let cmd = wait_channel_cmd(
         &env.work,
         &env.home,
         &cursor_path,
         &["--stream", "--interval", "50ms", "--timeout", "10s"],
-    )
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (err_tx, err_rx) = mpsc::channel();
-    let _err_thread = spawn_stderr_drain(stderr, err_tx);
+    );
+    let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
     let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     let first_body = first["body"].as_str().unwrap().to_owned();
@@ -114,7 +105,7 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
         "{first:?}"
     );
     drop(stdout);
-    let status = exited_within(&mut child, Duration::from_secs(5)).expect("exit on EPIPE");
+    let status = exited_within(child.as_mut(), Duration::from_secs(5)).expect("exit on EPIPE");
     let _ = err_rx.recv_timeout(Duration::from_secs(5));
     assert_eq!(status.code(), Some(0));
 
@@ -327,7 +318,7 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
         .cwd(&env.work)
         .env("BEAD_HOME", &env.home)
         .expect_json();
-    let mut child = sandbox
+    let cmd = sandbox
         .cmd([
             "board",
             "wait",
@@ -347,18 +338,13 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
         ])
         .cwd(&env.work)
         .env("BEAD_HOME", &env.home)
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = child.stdout.take().unwrap();
+        .command();
+    let (mut child, mut stdout, _stderr) = spawn_raw_stream(cmd);
     let ev = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(ev["type"].as_str(), Some("retract"), "{ev:?}");
     assert_eq!(ev["id"].as_str(), Some(own_id.as_str()), "{ev:?}");
-    let _ = kill_process(Pid::from_child(&child), Signal::INT);
-    let _ = exited_within(&mut child, Duration::from_secs(5));
+    let _ = kill_process(child.pid(), Signal::INT);
+    let _ = exited_within(child.as_mut(), Duration::from_secs(5));
 }
 
 #[test]
