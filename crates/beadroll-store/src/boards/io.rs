@@ -1,10 +1,7 @@
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::{self, Write as _};
+use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use beadroll_core::board::is_valid_board_handle;
 use beadroll_core::json::{Int, Object, Value};
@@ -18,13 +15,12 @@ pub(super) use super::dir_io::{
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{dir_entries, flush_atomic, flush_dir, rename_atomic, short_sha256_hex16};
+use crate::fs::temp::{TempFile, TempName, write_parts};
+use crate::fs::{Durability, dir_entries, flush_dir};
 
 pub(super) const MAX_BOARD_BINDING_BYTES: u64 = 64 * 1024;
 pub(super) const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
 pub(super) const MAX_BOARD_META_BYTES: u64 = 64 * 1024 * 1024;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn is_hex16(text: &str) -> bool {
     text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -79,26 +75,14 @@ pub(super) fn require_u64(obj: &Object, key: &str, path: &Path) -> Result<u64, E
 #[derive(Debug)]
 #[must_use = "commit or drop PreparedBoardFile"]
 pub(super) struct PreparedBoardFile {
-    dir_fd: Option<OwnedFd>,
+    temp: TempFile<OwnedFd>,
     dir_path: PathBuf,
-    file_name: String,
     target_path: PathBuf,
-    tmp_name: String,
 }
 
 #[derive(Debug)]
 #[must_use = "flush CommittedBoardFile to persist directory entry"]
-pub(super) struct CommittedBoardFile {
-    dir_fd: OwnedFd,
-    dir_path: PathBuf,
-    target_path: PathBuf,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BoardWriteDurability {
-    Durable,
-    Cache,
-}
+pub(super) struct CommittedBoardFile(PreparedBoardFile);
 
 impl PreparedBoardFile {
     pub(super) fn prepare(
@@ -115,7 +99,7 @@ impl PreparedBoardFile {
             file_name,
             &[data],
             Some(max_bytes),
-            BoardWriteDurability::Durable,
+            Durability::Durable,
             failpoints,
         )
     }
@@ -126,7 +110,7 @@ impl PreparedBoardFile {
         file_name: &str,
         parts: &[&[u8]],
         max_bytes: Option<u64>,
-        durability: BoardWriteDurability,
+        durability: Durability,
         failpoints: &Failpoints,
     ) -> Result<Self, Error> {
         let target_path = dir.join(file_name);
@@ -153,107 +137,38 @@ impl PreparedBoardFile {
             Err(rustix::io::Errno::NOENT) => {}
             Err(err) => return Err(IoError::at(&io::Error::from(err), &target_path).into()),
         }
-        let pid = std::process::id();
-        let temp_prefix = if file_name.len() <= 192 {
-            format!(".{file_name}")
-        } else {
-            // Keep temp filenames well under POSIX NAME_MAX (255) for valid long segment names.
-            format!(".tmp-{}", short_sha256_hex16(file_name.as_bytes()))
-        };
-        let flags =
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let (mut tmp_file, tmp_name) = {
-            let mut opened = None;
-            for _ in 0..64 {
-                let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                let candidate = format!("{temp_prefix}.{pid}-{seq}.tmp");
-                let tmp_path = dir.join(&candidate);
-                match rustix::fs::openat(&dir_fd, &candidate, flags, Mode::RUSR | Mode::WUSR) {
-                    Ok(fd) => {
-                        opened = Some((File::from(fd), candidate));
-                        break;
-                    }
-                    Err(rustix::io::Errno::EXIST) => continue,
-                    Err(err) => return Err(IoError::at(&io::Error::from(err), &tmp_path).into()),
-                }
-            }
-            opened.ok_or_else(|| {
-                Error::io_message(format!(
-                    "could not allocate temporary file in {}",
-                    dir.display()
-                ))
-            })?
-        };
-        let prepared = Self {
-            dir_fd: Some(dir_fd),
+        let (file, temp) = TempFile::create_private(
+            dir_fd,
+            Path::new(file_name),
+            &target_path,
+            TempName::Sequenced,
+        )?;
+        write_parts(&file, &target_path, parts, durability, failpoints)?;
+        Ok(Self {
+            temp,
             dir_path: dir.to_path_buf(),
-            file_name: file_name.to_owned(),
             target_path,
-            tmp_name,
-        };
-        let meta = tmp_file
-            .metadata()
-            .map_err(|err| IoError::at(&err, &prepared.target_path))?;
-        if (meta.mode() & 0o777) != 0o600 {
-            rustix::fs::fchmod(&tmp_file, Mode::RUSR | Mode::WUSR)
-                .map_err(|err| IoError::at(&io::Error::from(err), &prepared.target_path))?;
-        }
-        for part in parts {
-            tmp_file
-                .write_all(part)
-                .map_err(|err| IoError::at(&err, &prepared.target_path))?;
-        }
-        if durability == BoardWriteDurability::Durable {
-            flush_atomic(&tmp_file, &prepared.target_path, failpoints)?;
-        }
-        drop(tmp_file);
-        Ok(prepared)
+        })
     }
 
     pub(super) fn commit_rename(
         mut self,
         failpoints: &Failpoints,
     ) -> Result<CommittedBoardFile, Error> {
-        let Some(dir_fd) = self.dir_fd.as_ref() else {
-            return Err(Error::io_message(format!(
-                "prepared board file already consumed: {}",
-                self.target_path.display()
-            )));
-        };
-        rename_atomic(&self.target_path, failpoints, || {
-            rustix::fs::renameat(dir_fd, &self.tmp_name, dir_fd, &self.file_name)?;
-            Ok(())
-        })?;
-        let Some(dir_fd) = self.dir_fd.take() else {
-            return Err(Error::io_message(format!(
-                "prepared board file missing directory descriptor: {}",
-                self.target_path.display()
-            )));
-        };
-        let dir_path = std::mem::take(&mut self.dir_path);
-        let target_path = std::mem::take(&mut self.target_path);
-        Ok(CommittedBoardFile {
-            dir_fd,
-            dir_path,
-            target_path,
-        })
-    }
-}
-
-impl Drop for PreparedBoardFile {
-    fn drop(&mut self) {
-        if let Some(dir_fd) = self.dir_fd.as_ref() {
-            let _ = rustix::fs::unlinkat(dir_fd, &self.tmp_name, AtFlags::empty());
-        }
+        let target = self.target_path.file_name().unwrap_or_default();
+        self.temp
+            .install(Path::new(target), &self.target_path, failpoints)?;
+        Ok(CommittedBoardFile(self))
     }
 }
 
 impl CommittedBoardFile {
     pub(super) fn flush(self, failpoints: &Failpoints) -> Result<(), Error> {
+        let file = self.0;
         flush_dir(
-            &self.dir_path,
-            Some(&self.dir_fd),
-            &self.target_path,
+            &file.dir_path,
+            Some(&file.temp.dir),
+            &file.target_path,
             failpoints,
         )
     }
@@ -285,7 +200,7 @@ pub(super) fn write_existing_atomic_in_dir(
         file_name,
         &[data],
         Some(max_bytes),
-        BoardWriteDurability::Durable,
+        Durability::Durable,
         failpoints,
     )?;
     let committed = prepared.commit_rename(failpoints)?;
@@ -312,7 +227,7 @@ pub(super) fn write_existing_cache_parts_in_dir(
         file_name,
         parts,
         None,
-        BoardWriteDurability::Cache,
+        Durability::Cache,
         failpoints,
     )?;
     let _committed = prepared.commit_rename(failpoints)?;
@@ -386,5 +301,33 @@ pub(super) fn remove_children_except(dir: &Path, keep_name: &OsStr) {
         } else {
             let _ = std::fs::remove_file(&entry);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::failpoints;
+
+    #[test]
+    fn prepared_files_commit_and_clean_up_in_the_pinned_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let moved = tmp.path().join("moved");
+        std::fs::create_dir(&dir).unwrap();
+        let none = Failpoints::none();
+        let prepare =
+            |data: &[u8]| PreparedBoardFile::prepare(&dir, "meta.json", data, 32, &none).unwrap();
+        let first = prepare(b"one");
+        let second = prepare(b"two");
+        std::fs::rename(&dir, &moved).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), b"unrelated").unwrap();
+        first.commit_rename(&none).unwrap().flush(&none).unwrap();
+        let fault = failpoints("atomic-write:meta.json=errno(EIO)");
+        assert!(second.commit_rename(&fault).is_err());
+        assert_eq!(std::fs::read(moved.join("meta.json")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("meta.json")).unwrap(), b"unrelated");
+        assert_eq!(dir_entries(&moved).unwrap(), [moved.join("meta.json")]);
     }
 }

@@ -36,7 +36,7 @@ impl SegmentTemps {
     pub(super) fn remove_at(self, dir: &OwnedFd, name: &str) -> bool {
         self == Self::Sweep
             && abandoned::remove_at(dir, name, |target| {
-                target.len() <= 192
+                target.len() <= crate::fs::temp::MAX_TEMP_STEM_BYTES
                     && (is_segment_file(target)
                         || target.strip_prefix("tmp-").is_some_and(is_hex16)
                         || is_segment_archive(target))

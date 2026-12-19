@@ -1,10 +1,6 @@
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
@@ -15,13 +11,12 @@ pub use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
 use super::paths;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{entry_type, flush_atomic, flush_parent, rename_atomic, short_sha256_hex16};
+use crate::fs::temp::{TempFile, TempName};
+use crate::fs::{entry_type, flush_atomic, flush_parent, short_sha256_hex16};
 use crate::settings::Clock;
 
 const SCAN_CHUNK: usize = 65_536;
 pub(crate) const MAX_TORN_SUFFIX_TRIES: u32 = 1024;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardTail {
@@ -34,25 +29,6 @@ pub enum BoardTail {
 enum TrailingNewline {
     Keep,
     Append,
-}
-
-struct TempFile {
-    path: PathBuf,
-    active: bool,
-}
-
-impl TempFile {
-    fn defuse(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
 }
 
 fn is_valid_board_tail_line(tail: &[u8]) -> bool {
@@ -97,43 +73,6 @@ pub fn complete_board_prefix(data: &[u8]) -> Vec<u8> {
         }
         BoardTail::Torn { valid_prefix_len } => data[..valid_prefix_len].to_vec(),
     }
-}
-
-fn create_private_temp(parent: &Path, stem: &OsStr) -> Result<(File, TempFile), Error> {
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let stem_bytes = stem.as_bytes();
-    let prefix = if stem_bytes.len() <= 192 {
-        format!(".{}", stem.to_string_lossy())
-    } else {
-        format!(".tmp-{}", short_sha256_hex16(stem_bytes))
-    };
-    let pid = std::process::id();
-    for attempt in 0..64 {
-        let path = if attempt == 0 {
-            parent.join(format!("{prefix}.{pid}.tmp"))
-        } else {
-            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            parent.join(format!("{prefix}.{pid}-{seq}.tmp"))
-        };
-        match rustix::fs::open(&path, flags, Mode::RUSR | Mode::WUSR) {
-            Ok(fd) => {
-                let file = File::from(fd);
-                let guard = TempFile { path, active: true };
-                let meta = file.metadata().map_err(|e| IoError::at(&e, &guard.path))?;
-                if (meta.mode() & 0o777) != 0o600 {
-                    rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
-                        .map_err(|e| IoError::at(&io::Error::from(e), &guard.path))?;
-                }
-                return Ok((file, guard));
-            }
-            Err(rustix::io::Errno::EXIST) => continue,
-            Err(error) => return Err(IoError::at(&io::Error::from(error), &path).into()),
-        }
-    }
-    Err(Error::io_message(format!(
-        "could not allocate a temporary file in {}",
-        parent.display()
-    )))
 }
 
 fn copy_exact_range(
@@ -187,12 +126,6 @@ fn torn_candidate_path(src_path: &Path, name_text: &str, stamp: i128, suffix: u3
     }
 }
 
-fn parent_or_dot(path: &Path) -> &Path {
-    path.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-}
-
 fn write_torn_exclusive(
     src: &mut File,
     src_path: &Path,
@@ -201,7 +134,6 @@ fn write_torn_exclusive(
     stamp: i128,
     failpoints: &Failpoints,
 ) -> Result<PathBuf, Error> {
-    let parent = parent_or_dot(src_path);
     let name = src_path.file_name().unwrap_or_default();
     let name_text = name.to_string_lossy();
     let mut start_suffix = None;
@@ -219,8 +151,12 @@ fn write_torn_exclusive(
         ))
     })?;
     let target_hint = torn_candidate_path(src_path, &name_text, stamp, start_suffix);
-    let torn_stem = target_hint.file_name().unwrap_or(name);
-    let (mut dst, tmp) = create_private_temp(parent, torn_stem)?;
+    let (mut dst, tmp) = TempFile::create_private(
+        rustix::fs::CWD,
+        &target_hint,
+        &target_hint,
+        TempName::PidFirst,
+    )?;
     copy_exact_range(src, src_path, offset, len, &mut dst, &tmp.path)?;
     flush_atomic(&dst, &target_hint, failpoints)?;
     drop(dst);
@@ -249,9 +185,8 @@ fn rewrite_segment_prefix(
     newline: TrailingNewline,
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
-    let parent = parent_or_dot(path);
-    let name = path.file_name().unwrap_or_default();
-    let (mut dst, mut tmp) = create_private_temp(parent, name)?;
+    let (mut dst, mut tmp) =
+        TempFile::create_private(rustix::fs::CWD, path, path, TempName::PidFirst)?;
     copy_exact_range(src, path, 0, prefix_len, &mut dst, &tmp.path)?;
     if newline == TrailingNewline::Append {
         dst.write_all(b"\n")
@@ -259,8 +194,7 @@ fn rewrite_segment_prefix(
     }
     flush_atomic(&dst, path, failpoints)?;
     drop(dst);
-    rename_atomic(path, failpoints, || std::fs::rename(&tmp.path, path))?;
-    tmp.defuse();
+    tmp.install(path, path, failpoints)?;
     flush_parent(path, failpoints)?;
     Ok(())
 }

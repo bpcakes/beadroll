@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Write as _};
+use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,8 @@ use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags};
 
 use super::directory::flush_dir;
 use super::names::{not_directory_error, reject_symlink_dir, symlink_directory_error};
-use super::{Naming, flush_atomic, private_dirs, rename_atomic};
+use super::temp::{TempFile, path_for, write_parts};
+use super::{Durability, Naming, private_dirs};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::journal::paths::{non_regular_attempt_error, symlink_attempt_error};
@@ -94,20 +95,6 @@ fn map_dir_open_error(
     }
 }
 
-struct TempGuard<'a> {
-    dir: &'a OwnedFd,
-    name: &'a str,
-    active: bool,
-}
-
-impl Drop for TempGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = rustix::fs::unlinkat(self.dir, self.name, AtFlags::empty());
-        }
-    }
-}
-
 pub(crate) fn write_attempt_in_dir(
     parent_fd: &OwnedFd,
     parent_path: &Path,
@@ -126,7 +113,7 @@ pub(crate) fn write_attempt_in_dir(
         Err(rustix::io::Errno::NOENT) => {}
         Err(error) => return Err(IoError::at(&io::Error::from(error), &target).into()),
     }
-    let tmp_name = format!(".{file}.{}.tmp", std::process::id());
+    let tmp_name = path_for(Path::new(file), None);
     let tmp_path = parent_path.join(&tmp_name);
     let fd = rustix::fs::openat(
         parent_fd,
@@ -135,21 +122,16 @@ pub(crate) fn write_attempt_in_dir(
         Mode::RUSR | Mode::WUSR,
     )
     .map_err(|error| IoError::at(&io::Error::from(error), &tmp_path))?;
-    let mut guard = TempGuard {
-        dir: parent_fd,
-        name: &tmp_name,
-        active: true,
-    };
-    let mut temp_file = File::from(fd);
-    temp_file
-        .write_all(data)
-        .map_err(|error| IoError::at(&error, &target))?;
-    flush_atomic(&temp_file, &target, failpoints)?;
-    rename_atomic(&target, failpoints, || {
-        rustix::fs::renameat(parent_fd, &tmp_name, parent_fd, file)?;
-        guard.active = false;
-        Ok(())
-    })?;
+    let mut guard = TempFile::track(parent_fd, tmp_name);
+    let temp_file = File::from(fd);
+    write_parts(
+        &temp_file,
+        &target,
+        &[data],
+        Durability::Durable,
+        failpoints,
+    )?;
+    guard.install(Path::new(file), &target, failpoints)?;
     drop(temp_file);
     match naming {
         Naming::Now => flush_dir(parent_path, Some(parent_fd), &target, failpoints)?,

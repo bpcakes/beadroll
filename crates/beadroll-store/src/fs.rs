@@ -4,6 +4,7 @@ mod locked;
 mod names;
 mod pinned;
 mod prepared;
+pub(crate) mod temp;
 
 pub use directory::{Unflushed, flush_parent};
 pub(crate) use directory::{flush_dir, flush_up_to};
@@ -17,7 +18,6 @@ pub(crate) use pinned::{
 };
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt as _;
@@ -180,21 +180,6 @@ pub(crate) fn short_sha256_hex16(bytes: &[u8]) -> String {
         hex16.push(char::from(b"0123456789abcdef"[(byte & 0x0f) as usize]));
     }
     hex16
-}
-
-fn temporary(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default();
-    let name_bytes = name.as_bytes();
-    let pid = std::process::id();
-    if name_bytes.len() <= 192 {
-        let mut raw = b".".to_vec();
-        raw.extend_from_slice(name_bytes);
-        raw.extend_from_slice(format!(".{pid}.tmp").as_bytes());
-        return path.with_file_name(OsStr::from_bytes(&raw));
-    }
-    // Keep temp filenames well under POSIX NAME_MAX (255) for valid long filenames.
-    let hex16 = short_sha256_hex16(name_bytes);
-    path.with_file_name(format!(".tmp-{hex16}.{pid}.tmp"))
 }
 
 pub(crate) fn flush_atomic(
