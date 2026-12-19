@@ -1,6 +1,6 @@
 use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{Int, Object, Value};
 
@@ -29,65 +29,7 @@ pub(crate) fn deserialize<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, 
 
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
-        deserializer.deserialize_any(ValueVisitor)
-    }
-}
-
-struct ValueVisitor;
-
-impl<'de> Visitor<'de> for ValueVisitor {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_bool<E>(self, flag: bool) -> Result<Value, E> {
-        Ok(Value::Bool(flag))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
-        Ok(Value::Int(Int::from(value)))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
-        Ok(Value::Int(Int::from_u64(value)))
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Value, E> {
-        if value.is_finite() {
-            Ok(Value::Float(value))
-        } else {
-            Err(E::custom("a number beyond a float"))
-        }
-    }
-
-    fn visit_str<E>(self, text: &str) -> Result<Value, E> {
-        Ok(Value::Str(text.to_owned()))
-    }
-
-    fn visit_string<E>(self, text: String) -> Result<Value, E> {
-        Ok(Value::Str(text))
-    }
-
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
-        let mut out = Vec::with_capacity(items.size_hint().unwrap_or(0));
-        while let Some(item) = items.next_element()? {
-            out.push(item);
-        }
-        Ok(Value::Array(out))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Value, A::Error> {
-        let mut out = Object::with_capacity(members.size_hint().unwrap_or(0));
-        while let Some((key, value)) = members.next_entry::<String, Value>()? {
-            out.insert(key, value);
-        }
-        Ok(Value::Object(Box::new(out)))
+        deserializer.deserialize_any(ValueVisitor::KeepLast)
     }
 }
 
@@ -96,18 +38,33 @@ struct StrictValue(Value);
 impl<'de> Deserialize<'de> for StrictValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<StrictValue, D::Error> {
         deserializer
-            .deserialize_any(StrictValueVisitor)
+            .deserialize_any(ValueVisitor::RejectDuplicates)
             .map(StrictValue)
     }
 }
 
-struct StrictValueVisitor;
+#[derive(Clone, Copy)]
+enum ValueVisitor {
+    KeepLast,
+    RejectDuplicates,
+}
 
-impl<'de> Visitor<'de> for StrictValueVisitor {
+impl<'de> DeserializeSeed<'de> for ValueVisitor {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ValueVisitor {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON value without duplicate object keys")
+        formatter.write_str(match self {
+            Self::KeepLast => "a JSON value",
+            Self::RejectDuplicates => "a JSON value without duplicate object keys",
+        })
     }
 
     fn visit_bool<E>(self, flag: bool) -> Result<Value, E> {
@@ -144,7 +101,7 @@ impl<'de> Visitor<'de> for StrictValueVisitor {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
         let mut out = Vec::with_capacity(items.size_hint().unwrap_or(0));
-        while let Some(StrictValue(item)) = items.next_element()? {
+        while let Some(item) = items.next_element_seed(self)? {
             out.push(item);
         }
         Ok(Value::Array(out))
@@ -152,8 +109,9 @@ impl<'de> Visitor<'de> for StrictValueVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Value, A::Error> {
         let mut out = Object::with_capacity(members.size_hint().unwrap_or(0));
-        while let Some((key, StrictValue(value))) = members.next_entry::<String, StrictValue>()? {
-            if out.contains_key(&key) {
+        while let Some(key) = members.next_key::<String>()? {
+            let value = members.next_value_seed(self)?;
+            if matches!(self, Self::RejectDuplicates) && out.contains_key(&key) {
                 return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
             }
             out.insert(key, value);
@@ -272,6 +230,16 @@ mod tests {
 
     #[test]
     fn parse_strict_rejects_duplicate_keys_at_any_depth() {
+        let nested = br#"[{"a":1,"b":2,"\u0061":3}]"#;
+        assert_eq!(compact(nested), r#"[{"a":3,"b":2}]"#);
+        assert!(
+            parse_strict(nested)
+                .unwrap_err()
+                .to_string()
+                .starts_with("duplicate key `a`")
+        );
+        let scalars = br#"[{"values":[-1,2,1.25,false,null,"ok"]}]"#;
+        assert_eq!(parse_strict(scalars), parse(scalars));
         assert!(parse_strict(b"{\"a\":1,\"b\":[{\"c\":2}]}").is_ok());
         assert!(parse_strict(b"{\"a\":1,\"a\":2}").is_err());
         assert!(parse_strict(b"{\"a\":{\"x\":1,\"x\":2}}").is_err());
