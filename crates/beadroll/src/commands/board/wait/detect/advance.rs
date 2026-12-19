@@ -152,9 +152,10 @@ fn apply_thread_advance(
             kind_frontier,
             initial_thread_state,
         } => {
-            if compound_escalate_op
-                .is_some_and(|(id, digest)| ancestry.ancestry_digest(id) != Some(digest))
+            if let Some((id, digest)) = compound_escalate_op
+                && ancestry.ancestry_digest(*id) != Some(*digest)
             {
+                seed_without_escalation(state, *thread_uid, initial_thread_state.as_ref(), *id);
                 return;
             }
             record_delivery(delta, *thread_uid, *op_delivery);
@@ -209,6 +210,22 @@ fn apply_thread_advance(
             record_delivery(delta, *thread_uid, Some(receipt));
             message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
         }
+    }
+}
+
+fn seed_without_escalation(
+    state: &mut BoardWatchState,
+    thread_uid: EventId,
+    initial: Option<&WatchedThreadState>,
+    stale_id: EventId,
+) {
+    // Only the first delivery seeds visibility for later replies in the batch.
+    if let Some(initial) = initial {
+        state.watched_threads.entry(thread_uid).or_insert_with(|| {
+            let mut seed = initial.clone();
+            seed.delivered_escalate_ops.remove(&stale_id);
+            seed
+        });
     }
 }
 

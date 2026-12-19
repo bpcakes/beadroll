@@ -1,3 +1,5 @@
+mod stale;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
@@ -32,14 +34,20 @@ fn board_replica(home: &Path, dir: &str) -> ReplicaId {
     ReplicaId::parse(binding["replica"].as_str().unwrap()).unwrap()
 }
 
-fn append_compound_ask_and_blocker(home: &Path, dir: &str, thread_uid: EventId, dep: EventId) {
+fn append_compound_ask_and_blocker(
+    home: &Path,
+    dir: &str,
+    thread_uid: EventId,
+    dep: EventId,
+) -> EventId {
     let replica = board_replica(home, dir);
+    let id = uuid7(&Clock::system());
     append_raw_events(
         home,
         dir,
         replica,
         &[BoardEvent {
-            id: uuid7(&Clock::system()),
+            id,
             replica,
             deps: vec![dep],
             actor: alice_actor(),
@@ -54,6 +62,7 @@ fn append_compound_ask_and_blocker(home: &Path, dir: &str, thread_uid: EventId, 
             },
         }],
     );
+    id
 }
 
 fn inbox_args<'a>(cursor_path: &'a Path, timeout: &'a str) -> impl Iterator<Item = &'a str> {
@@ -84,7 +93,7 @@ fn wait_inbox_cursor(env: &BoardEnv, cursor: &Path, timeout: &str) -> beadroll_t
         .run_json()
 }
 
-fn hidden_compound_ask(root: &Path) -> (BoardEnv, PathBuf, Json) {
+fn new_thread_after_inbox(root: &Path) -> (BoardEnv, PathBuf, Json) {
     let env = init_board(root, "alpha", "alp");
     let cursor = root.join("watch.json");
     post_msg(&env.work, &env.home, "alpha", "eng", "earlier", "alice");
@@ -94,6 +103,11 @@ fn hidden_compound_ask(root: &Path) -> (BoardEnv, PathBuf, Json) {
     );
 
     let opened = post_msg(&env.work, &env.home, "alpha", "eng", "request", "georg");
+    (env, cursor, opened)
+}
+
+fn hidden_compound_ask(root: &Path) -> (BoardEnv, PathBuf, Json) {
+    let (env, cursor, opened) = new_thread_after_inbox(root);
     let tid = opened["id"].as_str().unwrap();
     let uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
     let dir = board_dir(&env.work, &env.home, "alpha");
@@ -186,16 +200,7 @@ fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
     assert_eq!(code(&wait("300ms")), "TIMEOUT");
 }
 
-#[test]
-fn private_wait_redelivers_a_replaced_escalation_with_the_same_id() {
-    let sandbox = crate::sandbox();
-    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("replaced-escalation"));
-    let wait = |timeout| wait_inbox_cursor(&env, &cursor, timeout);
-    let first = wait("3s").assert_json();
-    let original = &first["events"][0];
-    assert_eq!(original["type"].as_str(), Some("escalate"));
-    assert_eq!(original["kind"].as_str(), Some("blocker"));
-
+fn replace_escalation(env: &BoardEnv) {
     let dir = board_dir(&env.work, &env.home, "alpha");
     let store = env.home.join(".boards").join(&dir);
     let segment = store
@@ -207,7 +212,19 @@ fn private_wait_redelivers_a_replaced_escalation_with_the_same_id() {
     assert_ne!(journal, replaced);
     std::fs::write(&segment, replaced).unwrap();
     let _ = std::fs::remove_file(store.join(layout::BOARD_PROJECTION));
+}
 
+#[test]
+fn private_wait_redelivers_a_replaced_escalation_with_the_same_id() {
+    let sandbox = crate::sandbox();
+    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("replaced-escalation"));
+    let wait = |timeout| wait_inbox_cursor(&env, &cursor, timeout);
+    let first = wait("3s").assert_json();
+    let original = &first["events"][0];
+    assert_eq!(original["type"].as_str(), Some("escalate"));
+    assert_eq!(original["kind"].as_str(), Some("blocker"));
+
+    replace_escalation(&env);
     let resumed = wait("3s").assert_json();
     let changed = &resumed["events"][0];
     assert_eq!(changed["type"].as_str(), Some("escalate"), "{resumed:?}");
