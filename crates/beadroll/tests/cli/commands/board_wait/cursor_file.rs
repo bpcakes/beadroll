@@ -229,13 +229,20 @@ fn board_wait_cursor_file_concurrent_writers_merge_without_corruption_or_lost_up
     }
 
     let cursor_path = root.join("shared-concurrent-cursor.json");
+    let lock_path = root.join(".shared-concurrent-cursor.json.lock");
+    assert!(!lock_path.exists());
+    let start = std::sync::Barrier::new(2);
     let mut cmd_a = wait_cursor_cmd(&env.work, &env.home, "alpha", &cursor_path);
     let mut cmd_b = wait_cursor_cmd(&env.work, &env.home, "beta", &cursor_path);
-
-    let t_a = std::thread::spawn(move || cmd_a.output().unwrap());
-    let t_b = std::thread::spawn(move || cmd_b.output().unwrap());
-    let out_a = t_a.join().unwrap();
-    let out_b = t_b.join().unwrap();
+    let (out_a, out_b) = std::thread::scope(|scope| {
+        let alpha = scope.spawn(|| {
+            start.wait();
+            cmd_a.output().unwrap()
+        });
+        start.wait();
+        let beta = cmd_b.output().unwrap();
+        (alpha.join().unwrap(), beta)
+    });
     assert!(
         out_a.status.success(),
         "alpha failed: {}",
@@ -247,6 +254,9 @@ fn board_wait_cursor_file_concurrent_writers_merge_without_corruption_or_lost_up
         String::from_utf8_lossy(&out_b.stderr)
     );
 
+    let lock = std::fs::symlink_metadata(&lock_path).unwrap();
+    assert!(lock.is_file());
+    assert_eq!(std::os::unix::fs::MetadataExt::mode(&lock) & 0o777, 0o600);
     let doc: Json = parse_json(&std::fs::read_to_string(&cursor_path).unwrap()).unwrap();
     assert_eq!(doc["boards"].as_object().unwrap().len(), 2, "{doc:?}");
 

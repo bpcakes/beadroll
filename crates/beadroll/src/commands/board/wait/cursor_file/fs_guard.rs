@@ -137,12 +137,20 @@ impl PinnedCursorDir {
         let mut attempt = 0usize;
         loop {
             check_limits(deadline, cancel)?;
-            let fd = openat(
-                &self.dir_fd,
-                self.lock_name.as_os_str(),
-                OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
+            let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let open = |flags| {
+                openat(
+                    &self.dir_fd,
+                    self.lock_name.as_os_str(),
+                    flags,
+                    Mode::RUSR | Mode::WUSR,
+                )
+            };
+            let fd = match open(flags | OFlags::CREATE) {
+                // Concurrent creators on macOS can get ENOENT even when the other writer won.
+                Err(rustix::io::Errno::NOENT) => open(flags),
+                result => result,
+            }
             .map_err(|err| Failure::from(IoError::at(&io::Error::from(err), &lock_path)))?;
             let file = File::from(fd);
             let meta = file
