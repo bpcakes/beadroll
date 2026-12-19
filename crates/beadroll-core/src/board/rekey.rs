@@ -3,7 +3,7 @@ mod remap;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::ancestry::{StrictPastClock, maximal_ids};
+use super::ancestry::{PlacedKind, StrictPastClock, maximal_ids};
 use super::batch::{BoardBatch, encode_board_batch};
 use super::digest::normal_content_digest;
 use super::event::{ActorMeta, BoardOp};
@@ -76,6 +76,7 @@ struct RekeyContext<'a> {
     remapped_messages: BTreeMap<EventId, (EventId, EventId)>,
     pending_ids: BTreeSet<EventId>,
     candidate_ids: BTreeSet<EventId>,
+    blocked_survivors: BTreeSet<EventId>,
     used_ids: BTreeSet<EventId>,
     last_new_id: Option<EventId>,
     prev_emitted_old_id: Option<EventId>,
@@ -97,6 +98,7 @@ struct OwnPastWalk {
 struct CollectedCandidates {
     own_deps: BTreeMap<EventId, Box<[EventId]>>,
     candidate_ids: BTreeSet<EventId>,
+    blocked_survivors: BTreeSet<EventId>,
     candidates: Vec<CandidateEvent>,
     quarantined: Vec<QuarantinedLine>,
 }
@@ -122,6 +124,7 @@ pub fn plan_board_rekey(
         remapped_messages: BTreeMap::new(),
         pending_ids: surviving.pending().iter().copied().collect(),
         candidate_ids: collected.candidate_ids,
+        blocked_survivors: collected.blocked_survivors,
         used_ids: BTreeSet::new(),
         last_new_id: None,
         prev_emitted_old_id: None,
@@ -154,6 +157,7 @@ fn collect_candidates(
     diff: &ReplicaSegmentDiff,
 ) -> CollectedCandidates {
     let mut quarantined = Vec::new();
+    let mut blocked_survivors = BTreeSet::new();
     let mut seen_order: Vec<EventId> = Vec::new();
     let mut home_by_id: BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>> = BTreeMap::new();
 
@@ -163,6 +167,7 @@ fn collect_candidates(
             old_replica,
             &mut seen_order,
             &mut home_by_id,
+            &mut blocked_survivors,
             &mut quarantined,
         );
     }
@@ -170,16 +175,26 @@ fn collect_candidates(
     let mut own_deps: BTreeMap<EventId, Box<[EventId]>> = BTreeMap::new();
     let mut candidate_ids: BTreeSet<EventId> = BTreeSet::new();
     let mut candidates: Vec<CandidateEvent> = Vec::new();
+    let ancestry = surviving.ancestry();
+    blocked_survivors.retain(|id| {
+        !home_by_id.contains_key(id)
+            && ancestry
+                .get(*id)
+                .is_some_and(|ev| ev.replica == Some(old_replica))
+    });
 
     for id in seen_order {
         let Some(variants) = home_by_id.remove(&id) else {
             continue;
         };
         candidate_ids.insert(id);
-        let in_surviving = surviving.ancestry().contains(id);
+        let placed = ancestry.get(id);
         if variants.len() > 1 {
+            if placed.is_some() {
+                blocked_survivors.insert(id);
+            }
             for v in variants.into_values() {
-                if v.origin == CandidateOrigin::UnpublishedSuffix || !in_surviving {
+                if !v.matches_remote || placed.is_none() {
                     quarantined.push(QuarantinedLine {
                         file: v.file,
                         event_id: Some(id),
@@ -193,10 +208,11 @@ fn collect_candidates(
         let Some(variant) = variants.into_values().next() else {
             continue;
         };
-        own_deps.insert(id, variant.record.deps.clone());
-
-        if in_surviving {
-            if variant.origin == CandidateOrigin::UnpublishedSuffix && !variant.matches_remote {
+        if let Some(node) = placed {
+            if node.kind == PlacedKind::StandIn || !variant.matches_remote {
+                blocked_survivors.insert(id);
+            }
+            if !variant.matches_remote {
                 quarantined.push(QuarantinedLine {
                     file: variant.file,
                     event_id: Some(id),
@@ -207,6 +223,7 @@ fn collect_candidates(
             continue;
         }
 
+        own_deps.insert(id, variant.record.deps.clone());
         match variant.record.payload {
             ParsedPayload::Flaw { reason, .. } => {
                 quarantined.push(QuarantinedLine {
@@ -239,9 +256,19 @@ fn collect_candidates(
         }
     }
 
+    // A surviving descendant would bring the conflicting event back into the recovered past.
+    if !blocked_survivors.is_empty() {
+        for (id, node) in ancestry.placed_events() {
+            if node.deps.iter().any(|dep| blocked_survivors.contains(dep)) {
+                blocked_survivors.insert(id);
+            }
+        }
+    }
+
     CollectedCandidates {
         own_deps,
         candidate_ids,
+        blocked_survivors,
         candidates,
         quarantined,
     }
@@ -252,11 +279,13 @@ fn collect_candidate_line(
     old_replica: ReplicaId,
     seen_order: &mut Vec<EventId>,
     home_by_id: &mut BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>>,
+    invalid_ids: &mut BTreeSet<EventId>,
     quarantined: &mut Vec<QuarantinedLine>,
 ) {
     match parse_board_line(&line.raw, old_replica) {
         ParsedLine::Blank => {}
         ParsedLine::Invalid { event, problem } => {
+            invalid_ids.extend(event);
             if line.origin == CandidateOrigin::UnpublishedSuffix {
                 quarantined.push(QuarantinedLine {
                     file: line.file.clone(),
@@ -296,41 +325,40 @@ fn collect_candidate_line(
 }
 
 fn walk_own_past(
-    cand_id: EventId,
-    cand_deps: &[EventId],
+    cand: &CandidateEvent,
     own_deps: &BTreeMap<EventId, Box<[EventId]>>,
-    surviving: &BoardProjection,
-    prev_emitted_old_id: Option<EventId>,
-    rejected_memo: &BTreeMap<EventId, (bool, Vec<EventId>)>,
+    ctx: &RekeyContext<'_>,
 ) -> OwnPastWalk {
-    let ancestry = surviving.ancestry();
+    let ancestry = ctx.surviving.ancestry();
     let mut visited: BTreeSet<EventId> = BTreeSet::new();
     let mut queue: VecDeque<EventId> = VecDeque::new();
     let mut direct_surviving: Vec<EventId> = Vec::new();
-    let mut reached_prev = prev_emitted_old_id.is_none();
+    let mut reached_prev = ctx.prev_emitted_old_id.is_none();
 
-    for &dep in cand_deps {
+    for &dep in &cand.deps {
         if visited.insert(dep) {
             queue.push_back(dep);
         }
     }
     while let Some(id) = queue.pop_front() {
-        if id == cand_id {
+        if id == cand.id {
             return OwnPastWalk {
                 cyclic: true,
                 reached_prev: false,
                 direct_surviving: Vec::new(),
             };
         }
-        if prev_emitted_old_id == Some(id) {
+        if ctx.prev_emitted_old_id == Some(id) {
             reached_prev = true;
             continue;
         }
         if ancestry.contains(id) {
-            direct_surviving.push(id);
+            if !ctx.blocked_survivors.contains(&id) {
+                direct_surviving.push(id);
+            }
             continue;
         }
-        if let Some((memo_reached, memo_surviving)) = rejected_memo.get(&id) {
+        if let Some((memo_reached, memo_surviving)) = ctx.rejected_walk_memo.get(&id) {
             reached_prev |= *memo_reached;
             direct_surviving.extend(memo_surviving.iter().copied());
             continue;
@@ -363,14 +391,7 @@ fn emit_candidate(
     ctx: &mut RekeyContext<'_>,
     mint_id: &mut impl FnMut(u64) -> EventId,
 ) {
-    let walk = walk_own_past(
-        cand.id,
-        &cand.deps,
-        own_deps,
-        ctx.surviving,
-        ctx.prev_emitted_old_id,
-        &ctx.rejected_walk_memo,
-    );
+    let walk = walk_own_past(&cand, own_deps, ctx);
     if walk.cyclic {
         quarantine(ctx, cand, "event has a causal dependency cycle".to_owned());
         return;

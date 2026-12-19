@@ -216,3 +216,155 @@ fn recovered_dependencies_keep_only_concurrent_surviving_tips() {
     );
     assert_eq!(plan.reemitted_lines, [expected]);
 }
+
+fn rekey_divergent_lines(local: Vec<u8>, remote: Vec<u8>) -> BoardRekeyPlan {
+    let old = ReplicaId::from_u32(1);
+    let new = ReplicaId::from_u32(2);
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&remote, old, "000002.jsonl");
+    let diff = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: local,
+        }],
+        &[SegmentData {
+            file: "000002.jsonl".to_owned(),
+            bytes: remote,
+        }],
+    );
+    let mut seq = 100;
+    plan_board_rekey(&journal.replay(), old, new, &diff, |ms| {
+        seq += 1;
+        minted_id(ms, seq)
+    })
+}
+
+#[test]
+fn conflicting_thread_open_cannot_receive_local_replies() {
+    let old = ReplicaId::from_u32(1);
+    let [root, child] = [1, 2].map(|n| minted_id(100, n));
+    let remote = enc(root, old, vec![], thread_open("dev", "remote"));
+    let local = enc(root, old, vec![], thread_open("dev", "local"));
+    let response = enc(child, old, vec![root], reply(root, "local reply"));
+    for prefix in [Vec::new(), remote.clone()] {
+        let plan = rekey_divergent_lines(
+            [prefix, local.clone(), response.clone()].concat(),
+            remote.clone(),
+        );
+        assert!(plan.reemitted_lines.is_empty());
+        assert_eq!(plan.quarantined.len(), 2);
+        assert_eq!(plan.quarantined[0].raw, local[..local.len() - 1]);
+        assert_eq!(plan.quarantined[1].event_id, Some(child));
+    }
+}
+
+#[test]
+fn conflicting_message_and_its_descendants_cannot_bridge_recovered_events() {
+    use crate::board::RetractState;
+
+    let old = ReplicaId::from_u32(1);
+    let [root, msg, bridge, child, retract, quoted, clean] =
+        [1, 2, 3, 4, 5, 6, 7].map(|n| minted_id(100, n));
+    let shared = enc(root, old, vec![], thread_open("dev", "same"));
+    let checkpoint = enc(bridge, old, vec![msg], BoardOp::Checkpoint);
+    let remote = [
+        shared.clone(),
+        enc(msg, old, vec![root], reply(root, "remote")),
+        checkpoint.clone(),
+    ]
+    .concat();
+    let local = [
+        shared,
+        enc(msg, old, vec![root], reply(root, "local")),
+        checkpoint,
+        enc(child, old, vec![msg], reply(root, "only via conflict")),
+        enc(
+            retract,
+            old,
+            vec![bridge],
+            BoardOp::MessageRetract {
+                message_uid: msg,
+                state: RetractState::Retracted,
+                reason: None,
+            },
+        ),
+        enc(
+            quoted,
+            old,
+            vec![root, bridge],
+            BoardOp::MessageAdd {
+                thread_uid: root,
+                body: "quoting local".to_owned(),
+                reply_to: Some(msg),
+                await_delta: MessageAwaitDelta::default(),
+            },
+        ),
+        enc(clean, old, vec![root, bridge], reply(root, "safe")),
+    ]
+    .concat();
+    let plan = rekey_divergent_lines(local, remote);
+    assert_eq!(
+        plan.quarantined
+            .iter()
+            .filter_map(|q| q.event_id)
+            .collect::<Vec<_>>(),
+        [msg, child, retract, quoted]
+    );
+    assert_eq!(plan.reemitted.len(), 1);
+    assert_eq!(plan.reemitted[0].old_id, clean);
+    assert_eq!(
+        plan.reemitted_lines,
+        [enc(
+            plan.reemitted[0].new_id,
+            plan.new_replica,
+            vec![root],
+            reply(root, "safe")
+        )]
+    );
+}
+
+#[test]
+fn conflicting_remote_message_is_not_a_bridge_even_when_one_variant_matches() {
+    let old = ReplicaId::from_u32(1);
+    let [root, msg, child] = [1, 2, 3].map(|n| minted_id(100, n));
+    let shared = [
+        enc(root, old, vec![], thread_open("dev", "same")),
+        enc(msg, old, vec![root], reply(root, "first")),
+    ]
+    .concat();
+    let local = [
+        shared.clone(),
+        enc(child, old, vec![msg], reply(root, "local")),
+    ]
+    .concat();
+    let remote = [shared, enc(msg, old, vec![root], reply(root, "second"))].concat();
+    let plan = rekey_divergent_lines(local, remote);
+    assert!(plan.reemitted_lines.is_empty());
+    assert_eq!(plan.quarantined.len(), 1);
+    assert_eq!(plan.quarantined[0].event_id, Some(child));
+}
+
+#[test]
+fn malformed_local_records_cannot_supply_or_obscure_a_surviving_identity() {
+    let old = ReplicaId::from_u32(1);
+    let [root, child] = [1, 2].map(|n| minted_id(100, n));
+    let remote = enc(root, old, vec![], thread_open("dev", "remote"));
+    let malformed = String::from_utf8(enc(root, old, vec![], thread_open("dev", "local")))
+        .unwrap()
+        .replace(r#""deps":[]"#, r#""deps":false"#)
+        .into_bytes();
+    let response = enc(child, old, vec![root], reply(root, "reply"));
+    let mixed = rekey_divergent_lines(
+        [malformed.clone(), remote.clone(), response.clone()].concat(),
+        remote.clone(),
+    );
+    assert_eq!(mixed.quarantined.len(), 1);
+    assert_eq!(mixed.quarantined[0].event_id, Some(root));
+    assert_eq!(mixed.reemitted.len(), 1);
+    assert_eq!(mixed.reemitted[0].old_id, child);
+
+    let invalid = rekey_divergent_lines([malformed, response].concat(), remote);
+    assert!(invalid.reemitted_lines.is_empty());
+    assert_eq!(invalid.quarantined.len(), 2);
+    assert_eq!(invalid.quarantined[1].event_id, Some(child));
+}
