@@ -4,12 +4,11 @@ use beadroll_core::board::AwaitAnswerKind;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
-use beadroll_store::BoardIdentityMode;
 
+use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PullFallbackNotice,
-    ReadSnapshot, derive_identity, pull_for_read, record_skipped_board, select_boards,
-    skipped_to_values, u64_value,
+    ReadSnapshot, record_skipped_board, select_boards, skipped_to_values, u64_value,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Failure, Line, Reply, Tone};
@@ -110,28 +109,15 @@ pub(crate) fn pending(
     let mut first_err: Option<Failure> = None;
 
     for board in &selected.boards {
-        let snap = match pull_for_read(board, args.pull, PullFallbackNotice::Detailed) {
-            Ok(snap) => snap,
-            Err(err) => {
-                record_skipped_board(
-                    &board.alias,
-                    err,
-                    scope,
-                    &mut skipped,
-                    &mut warnings,
-                    &mut first_err,
-                )?;
-                continue;
-            }
-        };
-        let identity = match derive_identity(
+        let loaded = read_for_caller(
             ctx,
             board,
-            snap.binding.replica,
+            args.pull,
             args.as_handle.as_deref(),
-            BoardIdentityMode::Read,
-        ) {
-            Ok(id) => id,
+            PullFallbackNotice::Detailed,
+        );
+        let (snap, identity) = match loaded {
+            Ok(inputs) => inputs,
             Err(err) => {
                 record_skipped_board(
                     &board.alias,

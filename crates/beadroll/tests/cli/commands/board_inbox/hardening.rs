@@ -160,6 +160,17 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     assert_eq!(skipped.len(), 1, "{isolated:?}");
     assert_eq!(skipped[0]["board"].as_str(), Some("alpha"));
 
+    let fallback = sandbox
+        .cmd(["board", "inbox", "--all-boards", "--peek", "--as", "georg"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home)
+        .env("BEAD_FAILPOINTS", "fetch.result=error(REMOTE_UNREACHABLE)")
+        .run_json();
+    let healthy = fallback.assert_json();
+    assert_eq!(healthy["skipped"], isolated["skipped"]);
+    assert_eq!(healthy["stale"], Json::Bool(false));
+    assert!(!fallback.stderr.contains("REMOTE_UNREACHABLE"));
+
     // 2. Remove corrupt alpha cursor, then fail ONLY alpha's cursor commit via path failpoint:
     //    beta's cursor must STILL be committed so beta is 0 unread afterwards!
     std::fs::remove_file(&alpha_cursor).unwrap();

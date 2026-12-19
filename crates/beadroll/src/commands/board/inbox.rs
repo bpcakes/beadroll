@@ -8,13 +8,14 @@ use beadroll_core::board::{
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 use beadroll_git::Deadline;
-use beadroll_store::{BoardIdentityMode, BoardStore, load_board_cursor_readonly};
+use beadroll_store::{BoardStore, load_board_cursor_readonly};
 use beadroll_sync::commit_board_inbox;
 
+use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
-    ReadSnapshot, SelectedBoard, SkippedBoard, derive_identity, now_ms, pull_for_read,
-    record_skipped_board, select_boards, skipped_to_values, u64_value,
+    ReadSnapshot, SelectedBoard, SkippedBoard, now_ms, record_skipped_board, select_boards,
+    skipped_to_values, u64_value,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Delivered, Failure, Line, Reply, Tone};
@@ -149,51 +150,28 @@ fn load_planned_boards(
     let mut any_stale = false;
     let mut first_err: Option<Failure> = None;
     for selected in selected_boards {
-        let snap = match pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed) {
-            Ok(snap) => snap,
-            Err(err) => {
-                record_skipped_board(
-                    &selected.alias,
-                    err,
-                    scope,
-                    &mut skipped,
-                    &mut warnings,
-                    &mut first_err,
-                )?;
-                continue;
-            }
-        };
-        let identity = match derive_identity(
+        let loaded = read_for_caller(
             ctx,
             &selected,
-            snap.binding.replica,
+            args.pull,
             args.as_handle.as_deref(),
-            BoardIdentityMode::Read,
-        ) {
-            Ok(id) => id,
+            PullFallbackNotice::Detailed,
+        )
+        .and_then(|(snap, identity)| {
+            let cursor = load_board_cursor_readonly(
+                &selected.store,
+                &snap.projection,
+                &identity.caller,
+                now,
+            )?;
+            Ok((snap, identity, cursor))
+        });
+        let (snap, identity, cursor) = match loaded {
+            Ok(inputs) => inputs,
             Err(err) => {
                 record_skipped_board(
                     &selected.alias,
                     err,
-                    scope,
-                    &mut skipped,
-                    &mut warnings,
-                    &mut first_err,
-                )?;
-                continue;
-            }
-        };
-        let cursor = match load_board_cursor_readonly(
-            &selected.store,
-            &snap.projection,
-            &identity.caller,
-            now,
-        ) {
-            Ok(cursor) => cursor,
-            Err(err) => {
-                record_skipped_board(
-                    &selected.alias,
-                    err.into(),
                     scope,
                     &mut skipped,
                     &mut warnings,

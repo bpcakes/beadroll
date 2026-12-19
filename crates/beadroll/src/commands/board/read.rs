@@ -1,5 +1,7 @@
 mod list;
 
+use std::ffi::OsStr;
+
 use beadroll_core::board::{
     BoardMessage, BoardProjection, BoardThread, IdLookupError, TargetError, TargetMatch,
     is_valid_board_channel,
@@ -8,15 +10,33 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
-use beadroll_store::BoardIdentityMode;
+use beadroll_store::{BoardIdentity, BoardIdentityMode};
 
 use super::{
-    BoardCommandOutput, BoardContext, PullFallbackNotice, ReadArgs, ReadSnapshot, ReadTarget,
-    derive_identity, pull_for_read, select_board,
+    BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
+    ReadTarget, SelectedBoard, derive_identity, pull_for_read, select_board,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Failure, Line, Reply, Tone};
 use list::{ThreadListQuery, render_thread_list};
+
+pub(super) fn read_for_caller(
+    ctx: &BoardContext,
+    board: &SelectedBoard,
+    pull: PullMode,
+    as_handle: Option<&OsStr>,
+    notice: PullFallbackNotice,
+) -> Result<(ReadSnapshot, BoardIdentity), Failure> {
+    let snap = pull_for_read(board, pull, notice)?;
+    let identity = derive_identity(
+        ctx,
+        board,
+        snap.binding.replica,
+        as_handle,
+        BoardIdentityMode::Read,
+    )?;
+    Ok((snap, identity))
+}
 
 pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;

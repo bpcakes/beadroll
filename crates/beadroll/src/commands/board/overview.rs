@@ -5,11 +5,12 @@ use beadroll_core::board::{
 };
 use beadroll_core::json::Fields;
 use beadroll_core::time::event_time;
-use beadroll_store::{BoardIdentityMode, load_board_cursor_readonly};
+use beadroll_store::load_board_cursor_readonly;
 
+use super::read::read_for_caller;
 use super::{
     BOARD_SANDBOX_HINT, BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PrimeArgs,
-    PullFallbackNotice, derive_identity, now_ms, pull_for_read, select_board,
+    PullFallbackNotice, now_ms, pull_for_read, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -20,13 +21,12 @@ const NO_SECRETS_REMINDER: &str = "Every board channel is shared across everyone
 
 pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
-    let snap = pull_for_read(&selected, args.pull, PullFallbackNotice::Redacted)?;
-    let identity = derive_identity(
+    let (snap, identity) = read_for_caller(
         ctx,
         &selected,
-        snap.binding.replica,
+        args.pull,
         args.as_handle.as_deref(),
-        BoardIdentityMode::Read,
+        PullFallbackNotice::Redacted,
     )?;
 
     let pending_count = snap.projection.pending_for(&identity.actor.name).len();
