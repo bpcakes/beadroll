@@ -2,6 +2,7 @@ mod asks;
 mod baseline;
 mod codec;
 mod commit;
+mod encode;
 mod inbox;
 
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use super::ancestry::maximal_ids;
 pub use baseline::{ValidatedCoverage, resolve_flaw_thread};
 pub use codec::CursorError;
 pub use commit::{BoardInboxDelta, DeliveryCaps, ThreadDeliveryDelta};
+pub use encode::write_bounded_cursor;
 pub use inbox::{
     AwaitKindTag, classify_standalone_await_tag, is_unseen_event, message_priority,
     plan_board_inbox, plan_multi_board_inbox,

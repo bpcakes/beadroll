@@ -4,12 +4,13 @@ mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use beadroll_core::board::cursor::write_bounded_cursor;
 use beadroll_core::board::{
     AwaitAnswerKind, BoardCursor, Digest128, ThreadStatus, is_valid_board_channel,
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Format, Int, Object, Value};
+use beadroll_core::json::{self, Int, Object, Value};
 
 use crate::commands::Failure;
 use threads::{decode_watched_threads, encode_watched_thread};
@@ -160,38 +161,28 @@ fn encode_wait_cursor_bounded(file: &WaitCursorFile, max_bytes: usize) -> Result
     );
     root.insert("filter".to_owned(), encode_filter(&file.filter));
     root.insert("boards".to_owned(), Value::from(boards_obj));
-    let mut value = Value::from(root);
-    if let Some(bytes) = write_if_fits(&value, max_bytes)? {
-        return Ok(bytes);
-    }
-    if let Value::Object(root) = &mut value
+    write_bounded_cursor(Value::from(root), max_bytes, shed_board_dependencies)?.ok_or_else(|| {
+        Failure::new(
+            Code::Config,
+            format!("wait cursor file exceeds maximum size of {max_bytes} bytes"),
+        )
+    })
+}
+
+fn shed_board_dependencies(value: &mut Value) -> bool {
+    let mut changed = false;
+    if let Value::Object(root) = value
         && let Some(Value::Object(boards)) = root.get_mut("boards")
     {
         for board in boards.values_mut() {
             if let Value::Object(entry) = board
                 && let Some(cursor) = entry.get_mut("cursor")
             {
-                BoardCursor::shed_encoded_dependencies(cursor);
+                changed |= BoardCursor::shed_encoded_dependencies(cursor);
             }
         }
     }
-    if let Some(bytes) = write_if_fits(&value, max_bytes)? {
-        return Ok(bytes);
-    }
-    Err(Failure::new(
-        Code::Config,
-        format!("wait cursor file exceeds maximum size of {max_bytes} bytes"),
-    ))
-}
-
-fn write_if_fits(value: &Value, max_bytes: usize) -> Result<Option<Vec<u8>>, json::WriteError> {
-    for format in [Format::INDENTED, Format::COMPACT] {
-        let bytes = json::write(value, format)?.into_bytes();
-        if bytes.len() <= max_bytes {
-            return Ok(Some(bytes));
-        }
-    }
-    Ok(None)
+    changed
 }
 
 pub(super) fn decode_wait_cursor_file(bytes: &[u8]) -> Result<WaitCursorFile, Failure> {

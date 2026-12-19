@@ -5,7 +5,7 @@ use crate::board::digest::Digest128;
 use crate::board::grammar::BOARD_MAX_DEPS;
 use crate::board::manifest::is_valid_board_handle;
 use crate::id::EventId;
-use crate::json::{self, Format, Int, Object, Value, WriteError};
+use crate::json::{self, Object, Value, WriteError};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CursorError {
@@ -41,97 +41,6 @@ impl BoardCursor {
             validate_head_list(&tc.heads, "threads.heads")?;
         }
         Ok(())
-    }
-
-    pub fn to_value(&self) -> Result<Value, CursorError> {
-        self.validate()?;
-        let mut threads_obj = Object::new();
-        for (&thread_uid, tc) in &self.threads {
-            threads_obj.insert(thread_uid.to_string(), encode_thread_cursor(tc));
-        }
-        let mut obj = Object::new();
-        obj.insert(
-            "version".to_owned(),
-            Value::Int(Int::from_u64(BOARD_CURSOR_VERSION)),
-        );
-        obj.insert("caller".to_owned(), Value::from(self.caller.as_str()));
-        obj.insert("handle".to_owned(), Value::from(self.handle.as_str()));
-        obj.insert(
-            "last_used_ms".to_owned(),
-            Value::Int(Int::from_u64(self.last_used_ms)),
-        );
-        obj.insert(
-            "baseline_heads".to_owned(),
-            encode_head_list(&self.baseline_heads),
-        );
-        obj.insert(
-            "unassigned_unknown".to_owned(),
-            encode_id_set(&self.unassigned_unknown),
-        );
-        if let Some(digest) = self.unassigned_unknown_overflow_digest {
-            obj.insert(
-                "unassigned_unknown_overflow_digest".to_owned(),
-                Value::from(digest.to_hex()),
-            );
-        }
-        obj.insert("threads".to_owned(), Value::from(threads_obj));
-        Ok(Value::from(obj))
-    }
-
-    /// Clear optional dependency hints in a value produced by `to_value`, preserving all coverage.
-    pub fn shed_encoded_dependencies(value: &mut Value) {
-        let Value::Object(cursor) = value else { return };
-        clear_head_deps(cursor.get_mut("baseline_heads"));
-        if let Some(Value::Object(threads)) = cursor.get_mut("threads") {
-            for thread in threads.values_mut() {
-                if let Value::Object(fields) = thread {
-                    clear_head_deps(fields.get_mut("heads"));
-                }
-            }
-        }
-    }
-
-    pub fn encode(&self) -> Result<Vec<u8>, CursorError> {
-        self.encode_with_format(Format::INDENTED)
-    }
-
-    fn encode_with_format(&self, format: Format) -> Result<Vec<u8>, CursorError> {
-        let value = self.to_value()?;
-        Ok(json::write(&value, format)?.into_bytes())
-    }
-
-    /// Encode this cursor within `max_bytes` using only coverage-preserving compaction (never
-    /// evicting thread or baseline coverage, which would cause delivery starvation): first try
-    /// compact JSON with intact `HeadRef::deps` (preserving verified dependency degradation), then
-    /// shed optional `HeadRef::deps` (preserving transitive `ancestry_digest` fork detection).
-    /// Returns the exact persisted cursor alongside its bytes, or `CursorError::TooLarge`.
-    pub fn encode_bounded(&self, max_bytes: usize) -> Result<(Self, Vec<u8>), CursorError> {
-        let bytes = self.encode_with_format(Format::INDENTED)?;
-        if bytes.len() <= max_bytes {
-            return Ok((self.clone(), bytes));
-        }
-        let compact_intact = self.encode_with_format(Format::COMPACT)?;
-        if compact_intact.len() <= max_bytes {
-            return Ok((self.clone(), compact_intact));
-        }
-        let mut compact = self.clone();
-        for head in &mut compact.baseline_heads {
-            head.deps.clear();
-        }
-        for tc in compact.threads.values_mut() {
-            for head in &mut tc.heads {
-                head.deps.clear();
-            }
-        }
-        let indented = compact.encode_with_format(Format::INDENTED)?;
-        if indented.len() <= max_bytes {
-            return Ok((compact, indented));
-        }
-        let tight = compact.encode_with_format(Format::COMPACT)?;
-        if tight.len() <= max_bytes {
-            return Ok((compact, tight));
-        }
-        Err(CursorError::TooLarge { max_bytes })
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, CursorError> {
@@ -259,79 +168,6 @@ fn validate_head_list(heads: &[HeadRef], field: &'static str) -> Result<(), Curs
         }
     }
     Ok(())
-}
-
-fn clear_head_deps(heads: Option<&mut Value>) {
-    if let Some(Value::Array(heads)) = heads {
-        for head in heads {
-            if let Value::Object(fields) = head
-                && let Some(Value::Array(deps)) = fields.get_mut("deps")
-            {
-                deps.clear();
-            }
-        }
-    }
-}
-
-fn encode_head_list(heads: &[HeadRef]) -> Value {
-    let mut sorted: Vec<&HeadRef> = heads.iter().collect();
-    sorted.sort_unstable_by_key(|h| h.id);
-    Value::Array(sorted.into_iter().map(encode_head).collect())
-}
-
-fn encode_head(head: &HeadRef) -> Value {
-    let mut deps: Vec<DepDigest> = head.deps.clone();
-    deps.sort_unstable();
-    let encoded_deps: Vec<Value> = deps
-        .into_iter()
-        .map(|dep| {
-            let mut obj = Object::new();
-            obj.insert("id".to_owned(), Value::from(dep.id.to_string()));
-            obj.insert(
-                "ancestry_digest".to_owned(),
-                Value::from(dep.ancestry_digest.to_hex()),
-            );
-            Value::from(obj)
-        })
-        .collect();
-    let mut obj = Object::new();
-    obj.insert("id".to_owned(), Value::from(head.id.to_string()));
-    obj.insert("deps".to_owned(), Value::Array(encoded_deps));
-    obj.insert(
-        "ancestry_digest".to_owned(),
-        Value::from(head.ancestry_digest.to_hex()),
-    );
-    Value::from(obj)
-}
-
-fn encode_id_set(ids: &BTreeSet<EventId>) -> Value {
-    Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
-}
-
-fn encode_thread_cursor(tc: &ThreadCursor) -> Value {
-    let mut obj = Object::new();
-    obj.insert("heads".to_owned(), encode_head_list(&tc.heads));
-    obj.insert(
-        "deferred_retracted".to_owned(),
-        encode_id_set(&tc.deferred_retracted),
-    );
-    obj.insert(
-        "deferred_unknown".to_owned(),
-        encode_id_set(&tc.deferred_unknown),
-    );
-    if let Some(digest) = tc.retracted_overflow_digest {
-        obj.insert(
-            "retracted_overflow_digest".to_owned(),
-            Value::from(digest.to_hex()),
-        );
-    }
-    if let Some(digest) = tc.unknown_overflow_digest {
-        obj.insert(
-            "unknown_overflow_digest".to_owned(),
-            Value::from(digest.to_hex()),
-        );
-    }
-    Value::from(obj)
 }
 
 fn require_str<'a>(obj: &'a Object, field: &'static str) -> Result<&'a str, CursorError> {

@@ -4,7 +4,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::board::{
-    BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, DeliveryCaps,
+    BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, CursorError, DeliveryCaps,
 };
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, Mode, OFlags};
@@ -59,23 +59,20 @@ pub fn load_board_cursor_locked(
 
 pub fn save_board_cursor_locked(
     lock: &BoardWsLock<'_>,
-    cursor: &BoardCursor,
+    cursor: BoardCursor,
 ) -> Result<BoardCursor, Error> {
     let file_name = format!("{}.json", beadroll_core::board::caller_hash(&cursor.caller));
     let target_hint = cursors_dir(lock.store()).join(&file_name);
-    cursor.validate().map_err(|err| {
-        Error::Config(format!(
-            "{}: invalid board cursor ({err})",
-            target_hint.display()
-        ))
-    })?;
     let (persisted, bytes) = cursor
         .encode_bounded(MAX_BOARD_CURSOR_BYTES as usize)
         .map_err(|err| {
-            Error::Config(format!(
-                "{}: failed to encode board cursor ({err})",
-                target_hint.display()
-            ))
+            let context = match err {
+                CursorError::InvalidField { .. } | CursorError::UnsupportedVersion(_) => {
+                    "invalid board cursor"
+                }
+                _ => "failed to encode board cursor",
+            };
+            Error::Config(format!("{}: {context} ({err})", target_hint.display()))
         })?;
     let failpoints = &lock.workspace().settings.failpoints;
     let (dir_fd, dir_path) = open_or_create_private_subdir_nofollow(
@@ -140,7 +137,7 @@ pub fn commit_board_inbox_delivery_with_caps_locked(
         None => seed_cursor.clone(),
     };
     cursor.apply_delivery_delta_with_caps(projection, caller, delta, now_ms, caps);
-    let persisted = save_board_cursor_locked(lock, &cursor)?;
+    let persisted = save_board_cursor_locked(lock, cursor)?;
     // Throttled best-effort pruning: never fail an already-committed delivery or parse all
     // cursor files on every commit.
     let _ = maybe_prune_stale_session_cursors_locked(lock, now_ms);

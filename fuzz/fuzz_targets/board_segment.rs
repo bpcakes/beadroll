@@ -303,7 +303,7 @@ fn check_cursor_for_caller(proj: &BoardProjection, caller: &BoardCaller, now_ms:
     let mut cursor = BoardCursor::seed_initial(proj, caller, now_ms);
     let encoded = cursor.encode().expect("seeded cursor encodes");
     assert_eq!(BoardCursor::decode(&encoded).expect("decodes"), cursor);
-    if let Ok((bounded, bytes)) = cursor.encode_bounded(1 << 20) {
+    if let Ok((bounded, bytes)) = cursor.clone().encode_bounded(1 << 20) {
         assert_eq!(
             BoardCursor::decode(&bytes).expect("bounded decodes"),
             bounded

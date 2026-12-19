@@ -186,17 +186,17 @@ fn stale_session_cursors_prune_after_30_days_preserving_active_and_handle_cursor
 
     save_board_cursor_locked(
         &lock,
-        &beadroll_core::board::BoardCursor::empty(&handle_caller, base_ms),
+        beadroll_core::board::BoardCursor::empty(&handle_caller, base_ms),
     )
     .unwrap();
     save_board_cursor_locked(
         &lock,
-        &beadroll_core::board::BoardCursor::empty(&sess_old, base_ms),
+        beadroll_core::board::BoardCursor::empty(&sess_old, base_ms),
     )
     .unwrap();
     save_board_cursor_locked(
         &lock,
-        &beadroll_core::board::BoardCursor::empty(&sess_fresh, base_ms + SESSION_CURSOR_MAX_AGE_MS),
+        beadroll_core::board::BoardCursor::empty(&sess_fresh, base_ms + SESSION_CURSOR_MAX_AGE_MS),
     )
     .unwrap();
 
@@ -253,7 +253,7 @@ fn cursor_store_rejects_symlink_dir_and_corrupt_cursor_json() {
     assert!(load_board_cursor_readonly(&store, &proj, &georg, 10 * DAY_MS).is_err());
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let empty = beadroll_core::board::BoardCursor::empty(&georg, 10 * DAY_MS);
-    assert!(save_board_cursor_locked(&lock, &empty).is_err());
+    assert!(save_board_cursor_locked(&lock, empty).is_err());
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
     let sess_stale_2 = BoardCaller::by_session("claude", "old-2", "claude-beadroll").unwrap();
     save_board_cursor_locked(
         &lock,
-        &beadroll_core::board::BoardCursor::empty(&sess_stale_1, base_ms),
+        beadroll_core::board::BoardCursor::empty(&sess_stale_1, base_ms),
     )
     .unwrap();
 
@@ -375,7 +375,7 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
     // Plant another stale session cursor and commit 1 hour later: throttled, so old-2 stays.
     save_board_cursor_locked(
         &lock,
-        &beadroll_core::board::BoardCursor::empty(&sess_stale_2, base_ms),
+        beadroll_core::board::BoardCursor::empty(&sess_stale_2, base_ms),
     )
     .unwrap();
     let plus_1h = day31 + 3_600_000;
@@ -404,7 +404,7 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
     std::fs::write(&backup, stale_bytes).unwrap();
     save_board_cursor_locked(
         &lock,
-        &beadroll_core::board::BoardCursor::empty(&sess_stale_2, base_ms),
+        beadroll_core::board::BoardCursor::empty(&sess_stale_2, base_ms),
     )
     .unwrap();
     let future_stamp = (plus_24h + 365 * DAY_MS).to_string();
