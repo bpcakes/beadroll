@@ -108,18 +108,19 @@ fn strip_raw_ident_prefixes(code: &str) -> String {
 fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
     let scanned = strip_raw_ident_prefixes(&without_inline_test_modules(text));
     let store_import = regex!(
-        r"(?s)\buse\s+(?:(?:::\s*)?\{[^;]*?\b|(?:::\s*)?)beadroll_store(?:\s+as\b|\s*::\s*[^;]*(?:\bprojection(?:_[a-z]+)?\b|\bload_board_projection_[a-z_]+\b|\bboards(?:\s*(?:,|}|;|$)|\s+as\b|\s*::\s*(?:\*|\bself\s+as\b|\{[^}]*\bself\b))|\*|\bself\s+as\b))|\bextern\s+crate\s+(?:beadroll_store|beadroll_core)\b",
+        r"(?s)\buse\s+(?:(?:::\s*)?\{[^;]*?\b|(?:::\s*)?)beadroll_store(?:\s+as\b|\s*::\s*[^;]*(?:\bprojection(?:_[a-z]+)?\b|\bboards(?:\s*(?:,|}|;|$)|\s+as\b|\s*::\s*(?:\*|\bself\s+as\b|\{[^}]*\bself\b))|\*|\bself\s+as\b))|\bextern\s+crate\s+(?:beadroll_store|beadroll_core)\b",
     );
     let core_board_alias = regex!(
         r"(?s)\buse\s+(?:(?:::\s*)?\{[^;]*?\b|(?:::\s*)?)beadroll_core(?:\s+as\b|\s*::\s*[^;]*(?:\b(?:BoardProjection|BoardJournal)\s+as\b|\bboard\s+as\b|\bboard\s*::\s*(?:\*|\{[^}]*\bself\s+as\b)))|\buse\s+[^;]*\b(?:BoardProjection|BoardJournal)\s+as\b",
     );
     let type_alias =
         regex!(r"(?s)\btype\s+\w+(?:\s*<[^>]*>)?\s*=\s*[^;]*\b(?:BoardProjection|BoardJournal)\b",);
-    let qualified = regex!(
-        r"(?s)\bload_board_projection_[a-z_]+\b|\bbeadroll_store\s*::\s*(?:boards\s*::\s*)?projection(?:_[a-z]+)?\b|(?:<\s*[^>;]*\b)?BoardProjection\s*(?:>\s*)?::\s*decode\b|(?:<\s*[^>;]*\b)?BoardJournal\s*(?:>\s*)?::\s*replay\b|::\s*into_board_projection\b|\.\s*into_board_projection\s*\(|\.\s*replay\s*\(",
-    );
+    const REPLAY: &str = r"replay(?:_with_anchor|_up_to)?";
+    let qualified = regex!(&format!(
+        r"(?s)\bload_board_(?:projection|snapshot)_[a-z0-9_]+\b|\bbeadroll_store\s*::\s*(?:boards\s*::\s*)?projection(?:_[a-z]+)?\b|(?:<\s*[^>;]*\b)?BoardProjection\s*(?:>\s*)?::\s*decode\b|(?:<\s*[^>;]*\b)?BoardJournal\s*(?:>\s*)?::\s*{REPLAY}\b|::\s*into_board_projection\b|\.\s*into_board_projection\s*\(|\.\s*{REPLAY}\s*\(",
+    ));
     let impl_header = regex!(r"(?s)\bimpl\b[^{;]*\b(?:BoardJournal|BoardProjection)\b[^{;]*\{");
-    let self_dispatch = regex!(r"(?s)\bSelf\s*::\s*(?:replay|decode)\b");
+    let self_dispatch = regex!(&format!(r"(?s)\bSelf\s*::\s*(?:{REPLAY}|decode)\b"));
     let imports: Vec<_> = store_import
         .find_iter(&scanned)
         .chain(core_board_alias.find_iter(&scanned))
@@ -321,4 +322,32 @@ fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
     assert!(
         direct_projection_reads("crates/beadroll-sync/src/board_tx/rekey.rs", ok_board).is_empty()
     );
+}
+
+#[test]
+fn sync_snapshot_loads_and_historical_replays_require_deferred_ownership() {
+    let path = "crates/beadroll-sync/src/board_tx/write.rs";
+    for code in [
+        "use beadroll_store::load_board_snapshot_readonly as read;",
+        "let _ = beadroll_store::r#load_board_snapshot_readonly_with_policy(store, policy);",
+        "let _ = load_board_snapshot_with_anchor_readonly(store, anchor);",
+        "let _ = BoardJournal::replay_with_anchor;",
+        "let _ = <BoardJournal>::r#replay_up_to(&journal, anchor);",
+        "let _ = journal.replay_with_anchor(anchor);",
+        "let _ = journal . r#replay_up_to(anchor);",
+        "impl Replay for BoardJournal { fn f(&self) { Self::replay_with_anchor(self, anchor); } }",
+    ] {
+        assert_eq!(direct_projection_reads(path, code).len(), 1, "{code}");
+        assert!(direct_projection_reads(ALLOWED, code).is_empty());
+    }
+    for code in [
+        "let _ = deferred.replay_board_journal(held, store);",
+        "let _ = unrelated.replay_queue();",
+        "let _ = Other::replay_up_to(raw);",
+        "// load_board_snapshot_readonly(store)",
+        r#"let text = "journal.replay_up_to(anchor)";"#,
+        "#[cfg(test)] mod tests { fn t() { load_board_snapshot_readonly(store); } }",
+    ] {
+        assert!(direct_projection_reads(path, code).is_empty(), "{code}");
+    }
 }
