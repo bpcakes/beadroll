@@ -186,7 +186,11 @@ pub fn plan_ask_await_delta(
         match thread.awaiting.explicit.get(&handle) {
             Some(tags) if tags.values().any(|tag| tag.by != caller_handle) => {
                 keep.push(handle.clone());
-                if !tags.values().any(|tag| tag.by == caller_handle) {
+                // A request carried by a message can disappear when the message is retracted.
+                if !tags
+                    .values()
+                    .any(|tag| tag.by == caller_handle && tag.origin_msg.is_none())
+                {
                     add.push(handle);
                 }
             }

@@ -5,6 +5,62 @@ use beadroll_test_support::{Json, parse_json, path_text, shell_quoted};
 use super::init_board_env;
 
 #[test]
+fn standalone_ask_survives_retracting_replies_from_multiple_requesters() {
+    let sandbox = crate::sandbox();
+    let (work, home, _) = init_board_env(sandbox.root(), "requests", "team");
+    let run = |args: &[&str]| {
+        sandbox
+            .cmd(args)
+            .cwd(&work)
+            .env("BEAD_HOME", &home)
+            .expect_json()
+    };
+    let post = run(&[
+        "board",
+        "post",
+        "dev",
+        "Review",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    let thread = post["id"].as_str().unwrap();
+    let reply = |author| {
+        run(&[
+            "board",
+            "reply",
+            thread,
+            "Please check",
+            "--ask",
+            "dana",
+            "--as",
+            author,
+            "--offline",
+        ])
+    };
+    let bob = reply("bob");
+    let carol = reply("carol");
+    run(&["board", "ask", thread, "dana", "--as", "bob", "--offline"]);
+    let pending = || run(&["board", "pending", "--as", "dana", "--local"]);
+    let before = pending();
+    let items = before["items"].as_array().unwrap();
+    assert_eq!(items[0]["requesters"].as_array().unwrap().len(), 2);
+
+    for (author, message) in [("bob", bob), ("carol", carol)] {
+        let id = message["id"].as_str().unwrap();
+        run(&["board", "retract", id, "--as", author, "--offline"]);
+    }
+    let after = pending();
+    let items = after["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"].as_str(), Some(thread));
+    assert_eq!(
+        items[0]["requesters"].as_array().unwrap(),
+        &[Json::from("bob")]
+    );
+}
+
+#[test]
 fn board_write_rejects_flag_valued_kind_empty_channel_and_strips_color_on_bare_ids() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-write-hardening");
