@@ -1,14 +1,13 @@
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::asks;
 use super::baseline::{
     ValidatedCoverage, digest_thread_retracted, digest_thread_unknowns, digest_unassigned_flaws,
     head_refs_from_ids, resolve_flaw_thread,
 };
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
-    ThreadContext,
+    ThreadContext, asks,
 };
 use crate::board::ancestry::{PlacedKind, maximal_ids};
 use crate::board::digest::Digest128;
