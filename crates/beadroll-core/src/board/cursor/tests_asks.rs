@@ -168,3 +168,65 @@ fn an_ask_delivered_before_the_clearing_reply_stays_read() {
     case.set_reply_state(RetractState::Retracted);
     assert!(case.deliver(&mut cursor, caps).is_empty());
 }
+
+#[test]
+fn a_moved_ask_stays_deferred_until_its_delivery_digest_matches() {
+    let case = ClearingReply::new(None);
+    let mut cursor = BoardCursor::empty(&case.caller, 100);
+    case.deliver(&mut cursor, DeliveryCaps::default());
+    let other = id_at(90, 4);
+    let r = rep("bbbbbbbb");
+    let mut moved = case.events[1].clone();
+    moved.replica = r;
+    moved.deps = vec![other];
+    if let BoardOp::ThreadAwait { thread_uid, .. } = &mut moved.op {
+        *thread_uid = other;
+    }
+    let fresh = replay_events(&[
+        case.events[0].clone(),
+        open_ev(other, r, vec![], actor("bob"), "ops", "moved"),
+        moved,
+    ]);
+    let old = replay_events(&case.events);
+    let old_digest = old.ancestry().ancestry_digest(case.ask).unwrap();
+    let mut delta = BoardInboxDelta::default();
+    for root in [case.thread, other] {
+        let digest = fresh.ancestry().ancestry_digest(root).unwrap();
+        delta
+            .threads
+            .entry(root)
+            .or_default()
+            .delivered_events
+            .push((root, digest));
+    }
+    delta
+        .threads
+        .entry(case.thread)
+        .or_default()
+        .delivered_events
+        .push((case.ask, old_digest));
+    cursor.apply_delivery_delta(&fresh, &case.caller, &delta, 100);
+    assert!(cursor.threads[&case.thread].deferred_unknown.is_empty());
+    assert_eq!(
+        cursor.threads[&other].deferred_unknown,
+        BTreeSet::from([case.ask])
+    );
+
+    // A fork can also leave an exception in the old thread's retracted set.
+    let digest = fresh.ancestry().ancestry_digest(case.ask).unwrap();
+    cursor
+        .threads
+        .get_mut(&case.thread)
+        .unwrap()
+        .deferred_retracted
+        .insert(case.ask);
+    delta
+        .threads
+        .entry(other)
+        .or_default()
+        .delivered_events
+        .push((case.ask, digest));
+    cursor.apply_delivery_delta(&fresh, &case.caller, &delta, 100);
+    assert!(cursor.threads[&other].deferred_unknown.is_empty());
+    assert!(cursor.threads[&case.thread].deferred_retracted.is_empty());
+}

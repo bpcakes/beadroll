@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::asks;
@@ -10,7 +11,7 @@ use super::{
     ThreadContext,
 };
 use crate::board::ancestry::{PlacedKind, maximal_ids};
-use crate::board::awaiting::AwaitOpKind;
+use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord};
 use crate::board::digest::Digest128;
 use crate::board::state::BoardProjection;
 use crate::id::EventId;
@@ -107,15 +108,7 @@ impl BoardCursor {
             })
             .collect();
 
-        for verified in verified_by_thread.values() {
-            for &id in verified {
-                self.unassigned_unknown.remove(&id);
-                for tc in self.threads.values_mut() {
-                    tc.deferred_retracted.remove(&id);
-                    tc.deferred_unknown.remove(&id);
-                }
-            }
-        }
+        remove_delivered(self, &verified_by_thread);
 
         let flaws: Vec<(EventId, Option<EventId>)> = ancestry
             .placed_events()
@@ -264,11 +257,43 @@ fn clear_invalidated_overflows(cursor: &mut BoardCursor, pre: &ValidatedCoverage
     }
 }
 
+fn remove_delivered(cursor: &mut BoardCursor, by_thread: &BTreeMap<EventId, BTreeSet<EventId>>) {
+    let Some((_, first)) = by_thread.first_key_value() else {
+        return;
+    };
+    let all = LazyCell::new(|| {
+        by_thread
+            .values()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>()
+    });
+    let remove = |deferred: &mut BTreeSet<EventId>| {
+        if deferred.is_empty() {
+            return;
+        }
+        let verified = if by_thread.len() == 1 { first } else { &all };
+        if verified.len() <= deferred.len() {
+            for id in verified.iter() {
+                deferred.remove(id);
+            }
+        } else {
+            deferred.retain(|id| !verified.contains(id));
+        }
+    };
+    remove(&mut cursor.unassigned_unknown);
+    for tc in cursor.threads.values_mut() {
+        remove(&mut tc.deferred_retracted);
+        remove(&mut tc.deferred_unknown);
+    }
+}
+
 enum UpgradedAction {
     KeepInPlace,
     MoveToUnassigned,
     MoveToThreadUnknown(EventId),
     MoveToThreadRetracted(EventId),
+    FindAsk,
     Prune,
 }
 
@@ -303,30 +328,25 @@ fn classify_upgraded_id(
         }
         return UpgradedAction::MoveToThreadUnknown(msg.thread_uid);
     }
-    for (&thread_uid, thread) in fresh_proj.threads() {
-        let Some(op) = thread.await_ops.iter().find(|op| {
-            op.event_id == event_id && matches!(op.kind, AwaitOpKind::ThreadAwait { .. })
-        }) else {
-            continue;
-        };
-        if caller.owns(&op.actor) {
-            return UpgradedAction::Prune;
-        }
-        if fresh_proj.root_retracted(thread_uid) {
-            return UpgradedAction::MoveToThreadUnknown(thread_uid);
-        }
-        if let AwaitOpKind::ThreadAwait {
-            await_add, kind, ..
-        } = &op.kind
-            && (await_add.iter().any(|h| h == caller.handle()) || kind.is_some())
-        {
-            // Preserve deferred asks/escalations even while temporarily inactive (e.g. an answer
-            // restored and later retracted again) until actually delivered.
-            return UpgradedAction::MoveToThreadUnknown(thread_uid);
-        }
-        return UpgradedAction::Prune;
-    }
-    UpgradedAction::Prune
+    UpgradedAction::FindAsk
+}
+
+fn keep_deferred_ask(
+    projection: &BoardProjection,
+    caller: &BoardCaller,
+    thread_uid: EventId,
+    op: &AwaitOpRecord,
+) -> bool {
+    let AwaitOpKind::ThreadAwait {
+        await_add, kind, ..
+    } = &op.kind
+    else {
+        return false;
+    };
+    !caller.owns(&op.actor)
+        && (projection.root_retracted(thread_uid)
+            || kind.is_some()
+            || await_add.iter().any(|h| h == caller.handle()))
 }
 
 fn reclassify_upgraded_unknowns(
@@ -334,81 +354,62 @@ fn reclassify_upgraded_unknowns(
     fresh_proj: &BoardProjection,
     caller: &BoardCaller,
 ) {
-    let unassigned: Vec<EventId> = cursor.unassigned_unknown.iter().copied().collect();
-    for id in unassigned {
+    let mut unassigned = Vec::new();
+    let mut unknown = Vec::new();
+    let mut retracted = Vec::new();
+    let mut missing = BTreeSet::new();
+    let mut retain = |source: Option<EventId>, id| {
         match classify_upgraded_id(fresh_proj, caller, id) {
-            UpgradedAction::KeepInPlace | UpgradedAction::MoveToUnassigned => {}
-            UpgradedAction::MoveToThreadUnknown(tid) => {
-                cursor.unassigned_unknown.remove(&id);
-                cursor
-                    .threads
-                    .entry(tid)
-                    .or_default()
-                    .deferred_unknown
-                    .insert(id);
+            UpgradedAction::KeepInPlace => return true,
+            UpgradedAction::Prune => return false,
+            UpgradedAction::MoveToUnassigned if source.is_none() => return true,
+            UpgradedAction::MoveToUnassigned => unassigned.push(id),
+            UpgradedAction::MoveToThreadUnknown(tid) if source == Some(tid) => return true,
+            UpgradedAction::MoveToThreadUnknown(tid) => unknown.push((tid, id)),
+            UpgradedAction::MoveToThreadRetracted(tid) => retracted.push((tid, id)),
+            UpgradedAction::FindAsk => {
+                if let Some(thread) = source.and_then(|tid| fresh_proj.thread(tid))
+                    && let Ok(i) = thread.await_ops.binary_search_by_key(&id, |op| op.event_id)
+                {
+                    return keep_deferred_ask(fresh_proj, caller, thread.uid, &thread.await_ops[i]);
+                }
+                missing.insert(id);
             }
-            UpgradedAction::MoveToThreadRetracted(tid) => {
-                cursor.unassigned_unknown.remove(&id);
-                cursor
-                    .threads
-                    .entry(tid)
-                    .or_default()
-                    .deferred_retracted
-                    .insert(id);
-            }
-            UpgradedAction::Prune => {
-                cursor.unassigned_unknown.remove(&id);
+        }
+        false
+    };
+    cursor.unassigned_unknown.retain(|&id| retain(None, id));
+    for (&tid, tc) in &mut cursor.threads {
+        tc.deferred_unknown.retain(|&id| retain(Some(tid), id));
+    }
+
+    // Only moved or newly classified asks need a search outside their original thread.
+    for (&tid, thread) in fresh_proj.threads() {
+        if missing.is_empty() {
+            break;
+        }
+        for op in &thread.await_ops {
+            if missing.remove(&op.event_id) && keep_deferred_ask(fresh_proj, caller, tid, op) {
+                unknown.push((tid, op.event_id));
             }
         }
     }
-
-    let thread_uids: Vec<EventId> = cursor.threads.keys().copied().collect();
-    for thread_uid in thread_uids {
-        let unknowns: Vec<EventId> = cursor
+    cursor.unassigned_unknown.extend(unassigned);
+    for (tid, id) in unknown {
+        cursor
             .threads
-            .get(&thread_uid)
-            .map(|tc| tc.deferred_unknown.iter().copied().collect())
-            .unwrap_or_default();
-        for id in unknowns {
-            match classify_upgraded_id(fresh_proj, caller, id) {
-                UpgradedAction::KeepInPlace => {}
-                UpgradedAction::MoveToUnassigned => {
-                    if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
-                        tc.deferred_unknown.remove(&id);
-                    }
-                    cursor.unassigned_unknown.insert(id);
-                }
-                UpgradedAction::MoveToThreadUnknown(tid) => {
-                    if tid != thread_uid {
-                        if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
-                            tc.deferred_unknown.remove(&id);
-                        }
-                        cursor
-                            .threads
-                            .entry(tid)
-                            .or_default()
-                            .deferred_unknown
-                            .insert(id);
-                    }
-                }
-                UpgradedAction::MoveToThreadRetracted(tid) => {
-                    if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
-                        tc.deferred_unknown.remove(&id);
-                    }
-                    cursor
-                        .threads
-                        .entry(tid)
-                        .or_default()
-                        .deferred_retracted
-                        .insert(id);
-                }
-                UpgradedAction::Prune => {
-                    if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
-                        tc.deferred_unknown.remove(&id);
-                    }
-                }
-            }
-        }
+            .entry(tid)
+            .or_default()
+            .deferred_unknown
+            .insert(id);
+    }
+    for (tid, id) in retracted {
+        cursor
+            .threads
+            .entry(tid)
+            .or_default()
+            .deferred_retracted
+            .insert(id);
     }
 }
 
