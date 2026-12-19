@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::{BoardJournal, BoardProjection};
@@ -13,7 +14,10 @@ use super::super::io::{open_existing_dir_nofollow, write_existing_cache_parts};
 use super::super::meta::BoardMeta;
 use super::super::rekey::rekey_stage_dir_name;
 use super::super::{BoardBinding, BoardStore};
-use super::{pin_board_events, read_segments_into, try_read_cache};
+use super::{
+    PinnedBoardEvents, ProjectionRead, ReadSegments, pin_board_events, read_segments_into,
+    try_read_cache, verify_sources,
+};
 use crate::error::Error;
 use crate::fs::{LockedFile, OwnerLock};
 use crate::layout;
@@ -136,14 +140,31 @@ fn is_not_found_error(err: &Error) -> bool {
     )
 }
 
+pub struct BoardReadSnapshot {
+    binding: BoardBinding,
+    projection: Arc<BoardProjection>,
+    sources: ReadSegments,
+    written: Option<i128>,
+}
+
+impl BoardReadSnapshot {
+    pub fn binding(&self) -> &BoardBinding {
+        &self.binding
+    }
+
+    pub fn projection(&self) -> &Arc<BoardProjection> {
+        &self.projection
+    }
+}
+
 fn read_snapshot_once(
     store: &BoardStore,
+    events: &PinnedBoardEvents,
     cold_replay: ColdReplayPolicy,
-) -> Result<Option<BoardProjection>, Error> {
+) -> Result<Option<ProjectionRead>, Error> {
     let ws = store.workspace();
-    let events = pin_board_events(ws)?;
     if let Some(build) = ws.settings.build.as_deref()
-        && let Some(hit) = try_read_cache(store, ws, &events, build)
+        && let Some(hit) = try_read_cache(store, ws, events, build)
     {
         return Ok(Some(hit));
     }
@@ -163,8 +184,12 @@ fn read_snapshot_once(
         }
     }
     let mut journal = BoardJournal::new();
-    read_segments_into(ws, &events, &mut journal)?;
-    Ok(Some(journal.replay()))
+    let sources = read_segments_into(ws, events, &mut journal)?;
+    Ok(Some(ProjectionRead {
+        projection: journal.replay(),
+        sources,
+        written: None,
+    }))
 }
 
 fn read_snapshot_with_anchor_once(
@@ -180,7 +205,7 @@ fn read_snapshot_with_anchor_once(
 
 fn load_readonly_consistent<T>(
     store: &BoardStore,
-    mut read_once: impl FnMut(&BoardStore) -> Result<Option<T>, Error>,
+    mut read_once: impl FnMut(&BoardStore, &BoardBinding) -> Result<Option<T>, Error>,
 ) -> Result<Option<(BoardBinding, T)>, Error> {
     let ws = store.workspace();
     let max_attempts = READONLY_RETRY_DELAYS_MS.len() + 1;
@@ -201,11 +226,10 @@ fn load_readonly_consistent<T>(
             break;
         }
 
-        let snapshot = read_once(store);
+        let snapshot = read_once(store, &before);
         let after = store.read_verified_binding()?;
         let rekey_after = active_committed_rekey_exists(store.dir(), after.replica)?;
-        let binding_changed =
-            after.binding_epoch != before.binding_epoch || after.replica != before.replica;
+        let binding_changed = after != before;
         last_saw_unfinished_rekey = rekey_after;
 
         match snapshot {
@@ -250,7 +274,10 @@ pub fn load_board_snapshot_readonly_with_policy(
     store: &BoardStore,
     cold_replay: ColdReplayPolicy,
 ) -> Result<Option<(BoardBinding, BoardProjection)>, Error> {
-    load_readonly_consistent(store, |s| read_snapshot_once(s, cold_replay))
+    let loaded = load_readonly_consistent(store, |s, _| {
+        read_snapshot_once(s, &pin_board_events(s.workspace())?, cold_replay)
+    })?;
+    Ok(loaded.map(|(binding, read)| (binding, read.projection)))
 }
 
 /// Load both the current board projection and the exact causal-prefix projection at `anchor`
@@ -259,7 +286,7 @@ pub fn load_board_snapshot_with_anchor_readonly(
     store: &BoardStore,
     anchor: EventId,
 ) -> Result<(BoardBinding, BoardProjection, BoardProjection), Error> {
-    let (binding, (full, at_anchor)) = load_readonly_consistent(store, |s| {
+    let (binding, (full, at_anchor)) = load_readonly_consistent(store, |s, _| {
         read_snapshot_with_anchor_once(s, anchor).map(Some)
     })?
     .ok_or_else(|| {
@@ -276,12 +303,45 @@ pub fn load_board_snapshot_with_anchor_readonly(
 pub fn load_board_snapshot_readonly(
     store: &BoardStore,
 ) -> Result<(BoardBinding, BoardProjection), Error> {
-    load_board_snapshot_readonly_with_policy(store, ColdReplayPolicy::Allow)?.ok_or_else(|| {
-        Error::Config(format!(
-            "board {} snapshot could not be loaded",
-            store.dir().display()
-        ))
-    })
+    load_board_snapshot_readonly_with_policy(store, ColdReplayPolicy::Allow)?
+        .ok_or_else(|| snapshot_unavailable(store))
+}
+
+fn snapshot_unavailable(store: &BoardStore) -> Error {
+    Error::Config(format!(
+        "board {} snapshot could not be loaded",
+        store.dir().display()
+    ))
+}
+
+/// Reuse a prior read only after checking the binding, rekey state and the exact segment
+/// identities. Journal replays have no cache timestamp, so verify their content sums too.
+pub fn load_board_snapshot_readonly_reusing(
+    store: &BoardStore,
+    previous: Option<&Arc<BoardReadSnapshot>>,
+) -> Result<Arc<BoardReadSnapshot>, Error> {
+    let (_, snapshot) = load_readonly_consistent(store, |s, binding| {
+        let ws = s.workspace();
+        let events = pin_board_events(ws)?;
+        if let Some(known) = previous
+            && known.binding == *binding
+            && known.sources.whole
+            && verify_sources(ws, &events, &known.sources.files, known.written).is_some()
+        {
+            return Ok(Some(Arc::clone(known)));
+        }
+        let read = read_snapshot_once(s, &events, ColdReplayPolicy::Allow)?;
+        Ok(read.map(|read| {
+            Arc::new(BoardReadSnapshot {
+                binding: binding.clone(),
+                projection: Arc::new(read.projection),
+                sources: read.sources,
+                written: read.written,
+            })
+        }))
+    })?
+    .ok_or_else(|| snapshot_unavailable(store))?;
+    Ok(snapshot)
 }
 
 /// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache

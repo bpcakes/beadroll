@@ -35,7 +35,7 @@ pub(super) struct StoredBoardCache {
 }
 
 impl StoredBoardCache {
-    pub(super) fn decode_payload(mut self) -> Option<BoardProjection> {
+    pub(super) fn decode_payload(&mut self) -> Option<BoardProjection> {
         let payload = read_part(&mut self.file, self.payload_len, self.payload_sum, sum)?;
         BoardProjection::decode(&payload).ok()
     }

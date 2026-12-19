@@ -2,8 +2,9 @@ mod codec;
 mod readonly;
 
 pub use readonly::{
-    BoardLockStatus, ColdReplayPolicy, board_lock_status, is_board_last_sync_fresh,
-    is_board_pull_fresh, load_board_projection_readonly, load_board_snapshot_readonly,
+    BoardLockStatus, BoardReadSnapshot, ColdReplayPolicy, board_lock_status,
+    is_board_last_sync_fresh, is_board_pull_fresh, load_board_projection_readonly,
+    load_board_snapshot_readonly, load_board_snapshot_readonly_reusing,
     load_board_snapshot_readonly_with_policy, load_board_snapshot_with_anchor_readonly,
     record_hook_pull_attempt,
 };
@@ -262,7 +263,7 @@ pub fn load_board_projection_locked_into(
     if let Some(build) = build
         && let Some(hit) = try_read_cache(store, ws, &events, build)
     {
-        return Ok((hit, None));
+        return Ok((hit.projection, None));
     }
     let segments = read_segments_into(ws, &events, journal)?;
     let projection = journal.replay();
@@ -345,29 +346,49 @@ fn read_segments_into(
     Ok(ReadSegments { whole, files })
 }
 
+struct ProjectionRead {
+    projection: BoardProjection,
+    sources: ReadSegments,
+    written: Option<i128>,
+}
+
 fn try_read_cache(
     store: &BoardStore,
     ws: &Workspace,
     events: &PinnedBoardEvents,
     build: &str,
-) -> Option<BoardProjection> {
-    let stored = read_cache_file(&board_projection_path(store))?;
-    if stored.made.build != build || stored.made.files.len() != events.segment_count {
+) -> Option<ProjectionRead> {
+    let mut stored = read_cache_file(&board_projection_path(store))?;
+    if stored.made.build != build {
         return None;
     }
-    let expected: BTreeMap<&str, &HeldSegment> = stored
-        .made
-        .files
-        .iter()
-        .map(|held| (held.rel_path.as_str(), held))
-        .collect();
-    if expected.len() != events.segment_count {
+    let written = Some(stored.written);
+    verify_sources(ws, events, &stored.made.files, written)?;
+    Some(ProjectionRead {
+        projection: stored.decode_payload()?,
+        sources: ReadSegments {
+            whole: true,
+            files: stored.made.files,
+        },
+        written,
+    })
+}
+
+fn verify_sources(
+    ws: &Workspace,
+    events: &PinnedBoardEvents,
+    files: &[HeldSegment],
+    written: Option<i128>,
+) -> Option<()> {
+    if files.len() != events.segment_count {
         return None;
     }
     let Some(events_fd) = events.events_fd.as_ref() else {
-        return stored.decode_payload();
+        return Some(());
     };
 
+    let mut expected = files.iter();
+    let mut data = Vec::new();
     for rep in &events.replicas {
         let replica_fd = open_verified_subdir_at(
             events_fd,
@@ -378,24 +399,32 @@ fn try_read_cache(
         )
         .ok()?;
         for file_name in &rep.files {
-            let rel_path = format!("{}/{file_name}", rep.name);
-            let was = expected.get(rel_path.as_str())?;
+            ws.settings.git.check().ok()?;
+            let was = expected.next()?;
+            if was.rel_path.split_once('/') != Some((rep.name.as_str(), file_name.as_str())) {
+                return None;
+            }
             let mut file = open_pinned_regular_at(&replica_fd, file_name).ok()?;
             let now_key = file_key_of(&file)?;
             if now_key != was.key {
                 return None;
             }
-            if !was.key.settled_before(stored.written) {
-                let mut data = Vec::new();
-                file.read_to_end(&mut data).ok()?;
-                if file_key_of(&file) != Some(now_key) || content_sum(&data) != was.sum {
+            if written.is_none_or(|stamp| !was.key.settled_before(stamp)) {
+                data.clear();
+                let limit = now_key.len().checked_add(1)?;
+                data.try_reserve_exact(usize::try_from(limit).ok()?).ok()?;
+                file.by_ref().take(limit).read_to_end(&mut data).ok()?;
+                if data.len() as u64 != now_key.len()
+                    || file_key_of(&file) != Some(now_key)
+                    || content_sum(&data) != was.sum
+                {
                     return None;
                 }
             }
         }
     }
 
-    stored.decode_payload()
+    Some(())
 }
 
 fn file_key_of(file: &File) -> Option<FileKey> {
