@@ -71,13 +71,3 @@ pub(crate) fn terminal_presence() -> TerminalPresence {
         TerminalPresence::Headless
     }
 }
-
-pub(super) fn run_ps(pid: u32) -> Option<(i32, String)> {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "ppid=,args=", "-p", &pid.to_string()])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let status = output.status.code().unwrap_or(-1);
-    Some((status, String::from_utf8_lossy(&output.stdout).into_owned()))
-}

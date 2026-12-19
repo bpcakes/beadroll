@@ -8,9 +8,10 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::{Claim, Issue, Provisional, actor_label};
 use beadroll_core::text::{is_space, parse_ascii_integer, printed_text, repr_str, strip};
 
+use crate::error::Error;
 use crate::settings::Settings;
 
-pub use bounded::{EnvPs, nearest_harness_in_env, run_ps_in_env};
+pub use bounded::{EnvPs, nearest_harness_in_env, nearest_nested_harness, run_ps_in_env};
 
 pub(crate) type Ps<'a> = dyn Fn(u32) -> Option<(i32, String)> + 'a;
 
@@ -55,16 +56,25 @@ pub(crate) fn classify_ps_line(status: i32, stdout: &str) -> PsStep {
 }
 
 pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
+    walk_harness(parent, |pid| Ok(ps(pid))).ok().flatten()
+}
+
+fn walk_harness(
+    parent: u32,
+    ps: impl Fn(u32) -> Result<Option<(i32, String)>, Error>,
+) -> Result<Option<&'static str>, Error> {
     let mut pid = parent;
     for _ in 0..12 {
-        let (status, stdout) = ps(pid)?;
+        let Some((status, stdout)) = ps(pid)? else {
+            return Ok(None);
+        };
         match classify_ps_line(status, &stdout) {
-            PsStep::Found(harness) => return Some(harness),
+            PsStep::Found(harness) => return Ok(Some(harness)),
             PsStep::Parent(next) => pid = next,
-            PsStep::Stop => return None,
+            PsStep::Stop => return Ok(None),
         }
     }
-    None
+    Ok(None)
 }
 
 #[derive(Clone, Debug, PartialEq)]

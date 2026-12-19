@@ -20,21 +20,12 @@ pub fn nearest_harness_in_env(
     env: &Env,
     ps: &EnvPs<'_>,
 ) -> Result<Option<&'static str>, Error> {
-    let mut pid = parent;
-    for _ in 0..12 {
+    super::walk_harness(parent, |pid| {
         env.check()?;
-        let Some((status, stdout)) = ps(pid, env)? else {
-            env.check()?;
-            return Ok(None);
-        };
+        let answer = ps(pid, env)?;
         env.check()?;
-        match classify_ps_line(status, &stdout) {
-            PsStep::Found(harness) => return Ok(Some(harness)),
-            PsStep::Parent(next) => pid = next,
-            PsStep::Stop => return Ok(None),
-        }
-    }
-    Ok(None)
+        Ok(answer)
+    })
 }
 
 struct ChildGuard(Option<Child>);
@@ -58,10 +49,25 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Format 1 chooses among already detected agents. Allow long parent command lines
+/// and retain the established environment fallback when process inspection fails.
+pub fn nearest_nested_harness(parent: u32, env: &Env) -> Option<&'static str> {
+    const MAX_NESTED_PS_BYTES: usize = 8 * 1024 * 1024;
+    nearest_harness_in_env(parent, env, &|pid, env| {
+        run_ps(pid, env, MAX_NESTED_PS_BYTES)
+    })
+    .ok()
+    .flatten()
+}
+
 /// Run `ps -o ppid=,args= -p <pid>` using `env`'s explicit `PATH`, working directory, `Deadline`,
 /// and `Cancel` handles. Any cancellation, deadline expiry, or runaway output terminates and
 /// reaps the child.
 pub fn run_ps_in_env(pid: u32, env: &Env) -> Result<Option<(i32, String)>, Error> {
+    run_ps(pid, env, MAX_PS_STDOUT_BYTES)
+}
+
+fn run_ps(pid: u32, env: &Env, cap: usize) -> Result<Option<(i32, String)>, Error> {
     env.check()?;
 
     let mut command = Command::new("ps");
@@ -109,8 +115,8 @@ pub fn run_ps_in_env(pid: u32, env: &Env) -> Result<Option<(i32, String)>, Error
         match read(&stdout, &mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if output.len().saturating_add(n) > MAX_PS_STDOUT_BYTES {
-                    let take = MAX_PS_STDOUT_BYTES.saturating_sub(output.len());
+                if output.len().saturating_add(n) > cap {
+                    let take = cap.saturating_sub(output.len());
                     output.extend_from_slice(&buf[..take]);
                     truncated = true;
                     break;
@@ -124,17 +130,15 @@ pub fn run_ps_in_env(pid: u32, env: &Env) -> Result<Option<(i32, String)>, Error
     drop(stdout);
 
     if truncated {
-        // Kill and reap runaway/oversized ps immediately, then inspect the 16 KiB prefix so a
-        // harness with a huge argv is still recognized, while ANY non-Found truncated probe fails
-        // closed rather than silently falling back to a human handle.
+        // Boards must not fall back to a human handle from a truncated process tree.
         drop(guard);
         let prefix = String::from_utf8_lossy(&output).into_owned();
         return match classify_ps_line(0, &prefix) {
             PsStep::Found(_) => Ok(Some((0, prefix))),
-            PsStep::Parent(_) | PsStep::Stop => Err(Error::Config(
-                "process inspection output exceeded 16 KiB without identifying a harness; pass --as HANDLE or set BEAD_AGENT"
-                    .to_owned(),
-            )),
+            PsStep::Parent(_) | PsStep::Stop => Err(Error::Config(format!(
+                "process inspection output exceeded {} KiB without identifying a harness; pass --as HANDLE or set BEAD_AGENT",
+                cap / 1024
+            ))),
         };
     }
 

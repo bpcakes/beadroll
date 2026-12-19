@@ -51,9 +51,9 @@ pub(crate) use wait::wait;
 pub(crate) use write::{ask, escalate, post, reply};
 
 use super::{ExitKind, Failure, Outcome, Reply, Streamed};
+use crate::cli::IDENTITY_PROBE_TIMEOUT;
 
 const READ_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
-const IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub(crate) struct BoardContext {

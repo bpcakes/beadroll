@@ -20,6 +20,7 @@ mod texts;
 use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use args::{
     blocked_args, claim_args, comment_args, context_args, create_args, diff_args, import_mode,
@@ -29,9 +30,12 @@ use args::{
 };
 use beadroll_core::code::Code;
 use beadroll_core::query::Edges;
-use beadroll_store::{Actor, Clock, Settings, detect_actor, find_workspace, nearest_harness};
+use beadroll_git::Deadline;
+use beadroll_store::{
+    Actor, Clock, Settings, detect_actor, find_workspace, nearest_nested_harness,
+};
 use beadroll_sync::{NetworkMode, publish_soon_at};
-use env::{colors_for, run_ps, settings};
+use env::{colors_for, settings};
 use output::Unwritten;
 pub(crate) use output::{visible, visible_multiline};
 use paint::Colors;
@@ -43,6 +47,8 @@ use crate::commands::{
     self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, Publication, Reply, Tone,
     Transition,
 };
+
+pub(crate) const IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AfterCommand {
@@ -313,7 +319,10 @@ fn actor(settings: &Settings, name: Option<&OsStr>, id: CommandId) -> Result<Act
         return Err(Failure::new(Code::Validation, "--actor needs a name"));
     }
     let actor = detect_actor(settings, name, &|| {
-        nearest_harness(std::os::unix::process::parent_id(), &run_ps)
+        let env = settings
+            .git
+            .tighten_limits(Deadline::after(IDENTITY_PROBE_TIMEOUT), None);
+        nearest_nested_harness(std::os::unix::process::parent_id(), &env)
     });
     if let Some(problem) = actor.problem()
         && id != CommandId::Free(FreeCommand::Help)

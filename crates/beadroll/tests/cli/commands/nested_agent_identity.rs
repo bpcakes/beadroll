@@ -164,3 +164,45 @@ fn missing_ps_does_not_crash_nested_actor_detection() {
         json!({"agent": "codex", "thread": "codex"})
     );
 }
+
+#[test]
+fn nested_harness_lookup_uses_the_caller_directory_without_leaking_session_variables() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("identity-probe");
+    let fake = root.join("bin");
+    std::fs::create_dir_all(&fake).unwrap();
+    executable(
+        fake.join("ps"),
+        r#"#!/bin/sh
+[ -f bin/ps ] && [ -z "$CODEX_THREAD_ID$CLAUDE_CODE_SESSION_ID" ] || exit 1
+printf '0 /usr/local/bin/claude\n'
+"#,
+    );
+    let run = nested_info(&sandbox, &root, &prepend_path(&fake));
+    assert_eq!(
+        run.assert_json()["actor"],
+        json!({"agent": "claude", "thread": "claude"})
+    );
+}
+
+#[test]
+fn nested_harness_lookup_can_pass_a_parent_with_a_long_command_line() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("identity-long-parent");
+    let fake = root.join("bin");
+    std::fs::create_dir_all(&fake).unwrap();
+    executable(
+        fake.join("ps"),
+        r#"#!/bin/sh
+case "$4" in
+    1) printf '0 /usr/local/bin/claude\n' ;;
+    *) printf '1 /bin/sh %18000s\n' x ;;
+esac
+"#,
+    );
+    let run = nested_info(&sandbox, &root, &prepend_path(&fake));
+    assert_eq!(
+        run.assert_json()["actor"],
+        json!({"agent": "claude", "thread": "claude"})
+    );
+}

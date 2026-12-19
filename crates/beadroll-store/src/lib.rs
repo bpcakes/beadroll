@@ -24,7 +24,7 @@ mod workspace;
 
 pub use actor::{
     Actor, EnvPs, Holder, Label, OtherThreads, detect_actor, nearest_harness,
-    nearest_harness_in_env, run_ps_in_env,
+    nearest_harness_in_env, nearest_nested_harness, run_ps_in_env,
 };
 pub use beadroll_core::configuration::Configuration;
 pub use boards::{
