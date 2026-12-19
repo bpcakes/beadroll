@@ -25,7 +25,7 @@ use beadroll_sync::{
 };
 
 use super::{BoardAgent, BoardContext, HookArgs, now_ms, resolve_alias_in};
-use crate::cli::RunLifetime;
+use crate::cli::{RunLifetime, read_hook_input};
 
 const HOOK_PULL_THROTTLE: Duration = Duration::from_secs(15);
 const HOOK_LOCK_WAIT: Duration = Duration::from_millis(50);
@@ -107,7 +107,10 @@ fn run_inner(
             && ctx.original.var("BEAD_AGENT").is_none()
             && ctx.original.var("BEAD_THREAD").is_none());
     let stdin_payload = if needs_stdin {
-        stdin::read_hook_input(args.agent, deadline, cancel)
+        read_hook_input(&ctx.detached.git, |bytes| {
+            stdin::parse_hook_input(args.agent, bytes)
+        })
+        .unwrap_or_default()
     } else {
         stdin::HookStdinPayload::default()
     };

@@ -132,8 +132,11 @@ fn ready_descriptor_wins_over_expired_deadline_unless_cancelled() {
         Err(Error::DeadlineExceeded)
     );
     retry_on_intr(|| write(&writer, &[1])).unwrap();
-    assert_eq!(expired.wait(&[], &reader, PollFlags::IN), Ok(()));
-    assert_eq!(expired.wait(&[&cancel], &reader, PollFlags::IN), Ok(()));
+    assert_eq!(expired.wait(&[], &reader, PollFlags::IN), Ok(PollFlags::IN));
+    assert_eq!(
+        expired.wait(&[&cancel], &reader, PollFlags::IN),
+        Ok(PollFlags::IN)
+    );
     cancel.cancel();
     assert_eq!(
         expired.wait(&[&cancel], &reader, PollFlags::IN),
@@ -152,4 +155,33 @@ fn sleep_for_wakes_at_a_shorter_shared_deadline() {
         Err(Error::DeadlineExceeded)
     );
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn readiness_distinguishes_hangup_from_readable_and_honors_each_cancel() {
+    let (_home, mut env) = crate::testing::scratch();
+    let (reader, writer) = pipe().unwrap();
+    let deadline = Deadline::after(Duration::from_secs(3));
+    let cancels = [(); 3].map(|_| Arc::new(Cancel::new().unwrap()));
+    retry_on_intr(|| write(&writer, b"1")).unwrap();
+    for cancel in &cancels {
+        env = env.tighten_limits(deadline, Some(cancel));
+        assert_eq!(
+            env.wait_fd_events(&reader, PollFlags::IN),
+            Ok(PollFlags::IN)
+        );
+    }
+    rustix::io::read(&reader, &mut [0]).unwrap();
+    drop(writer);
+    assert!(
+        env.wait_fd_events(&reader, PollFlags::IN)
+            .unwrap()
+            .contains(PollFlags::HUP)
+    );
+    assert_eq!(env.wait_fd(&reader, PollFlags::IN), Ok(()));
+    cancels[2].cancel();
+    assert_eq!(
+        env.wait_fd_events(&reader, PollFlags::IN),
+        Err(Error::Cancelled)
+    );
 }

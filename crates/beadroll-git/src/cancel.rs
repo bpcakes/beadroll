@@ -77,41 +77,28 @@ impl Deadline {
         cancels: &[&Cancel],
         fd: &impl AsFd,
         interest: PollFlags,
-    ) -> Result<(), Error> {
+    ) -> Result<PollFlags, Error> {
         let target = PollFd::new(fd, interest);
-        let ready = match cancels {
-            [] => self.poll(&mut [target])?,
-            [first] => {
-                let mut fds = [target, first.poll_fd()];
-                let ready = self.poll(&mut fds)?;
-                if !fds[1].revents().is_empty() {
-                    return Err(Error::Cancelled);
-                }
-                ready
+        let poll_ready = |fds: &mut [PollFd<'_>]| {
+            if self.poll(fds)? == 0 {
+                return Err(Error::DeadlineExceeded);
             }
-            [first, second] => {
-                let mut fds = [target, first.poll_fd(), second.poll_fd()];
-                let ready = self.poll(&mut fds)?;
-                if !fds[1].revents().is_empty() || !fds[2].revents().is_empty() {
-                    return Err(Error::Cancelled);
-                }
-                ready
+            if fds[1..].iter().any(|fd| !fd.revents().is_empty()) {
+                return Err(Error::Cancelled);
             }
+            Ok(fds[0].revents())
+        };
+        match cancels {
+            [] => poll_ready(&mut [target]),
+            [first] => poll_ready(&mut [target, first.poll_fd()]),
+            [first, second] => poll_ready(&mut [target, first.poll_fd(), second.poll_fd()]),
             many => {
                 let mut fds = Vec::with_capacity(1 + many.len());
                 fds.push(target);
                 fds.extend(many.iter().map(|cancel| cancel.poll_fd()));
-                let ready = self.poll(&mut fds)?;
-                if fds[1..].iter().any(|fd| !fd.revents().is_empty()) {
-                    return Err(Error::Cancelled);
-                }
-                ready
+                poll_ready(&mut fds)
             }
-        };
-        if ready == 0 {
-            return Err(Error::DeadlineExceeded);
         }
-        Ok(())
     }
 }
 
@@ -234,7 +221,7 @@ impl Limits {
         Ok(())
     }
 
-    pub(crate) fn wait(&self, fd: &impl AsFd, interest: PollFlags) -> Result<(), Error> {
+    pub(crate) fn wait(&self, fd: &impl AsFd, interest: PollFlags) -> Result<PollFlags, Error> {
         self.wait_until(self.deadline, fd, interest)
     }
 
@@ -243,7 +230,7 @@ impl Limits {
         deadline: Deadline,
         fd: &impl AsFd,
         interest: PollFlags,
-    ) -> Result<(), Error> {
+    ) -> Result<PollFlags, Error> {
         match (self.cancel.as_deref(), self.extra_cancels.as_slice()) {
             (None, []) => deadline.wait(&[], fd, interest),
             (Some(first), []) => deadline.wait(&[first], fd, interest),
@@ -296,6 +283,10 @@ impl Env {
     }
 
     pub fn wait_fd(&self, fd: &impl AsFd, interest: PollFlags) -> Result<(), Error> {
+        self.wait_fd_events(fd, interest).map(drop)
+    }
+
+    pub fn wait_fd_events(&self, fd: &impl AsFd, interest: PollFlags) -> Result<PollFlags, Error> {
         self.limits.wait(fd, interest)
     }
 

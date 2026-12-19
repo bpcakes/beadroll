@@ -1,8 +1,10 @@
+mod hook;
 mod stream;
 
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd, BorrowedFd};
 
+pub(crate) use hook::read_hook_input;
 pub(crate) use stream::{BoundedStderr, run_stream};
 
 use super::Printed;
