@@ -8,7 +8,7 @@ use beadroll_store::{
 };
 use beadroll_test_support::{executable, git_on_path, prepend_path, shell_quoted};
 
-use super::super::board_fixture::remote_ref_oid;
+use super::super::board_fixture::{pinned_board, remote_ref_oid};
 use super::{
     backdate_last_sync, cursor_entries, detached_settings, init_board, init_git_checkout,
     join_board, make_bare_remote, store_dir_for,
@@ -105,7 +105,7 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
 #[test]
 fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_or_writing_cursors()
 {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("hook-cache");
     let root = sandbox.root().join("hook-cache-refresh");
     let work_a = root.join("work-a");
     let work_b = root.join("work-b");
@@ -134,11 +134,13 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
     let store_b_dir = store_dir_for(&home_b, "team");
     let cache_path = store_b_dir.join(layout::BOARD_PROJECTION);
     // Warm cache with a local board pull/read so cache exists before thread 2 arrives.
-    sandbox
-        .cmd(["board", "sync", "--board", "team"])
-        .cwd(&work_b)
-        .env("BEAD_HOME", &home_b)
-        .expect_json();
+    pinned_board(
+        &machine,
+        &work_b,
+        &home_b,
+        ["board", "sync", "--board", "team"],
+    )
+    .expect_json();
     let cache_before = std::fs::read(&cache_path).expect("warm cache before remote post");
 
     // Machine A posts a second thread while Machine B's cache only knows thread 1.
@@ -164,11 +166,7 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
     // Backdate Machine B's last_sync so hook runs PullOnly instead of throttling.
     backdate_last_sync(&store_b_dir);
 
-    let run = sandbox
-        .cmd(["board", "hook", "claude"])
-        .cwd(&work_b)
-        .env("BEAD_HOME", &home_b)
-        .run();
+    let run = pinned_board(&machine, &work_b, &home_b, ["board", "hook", "claude"]).run();
     run.assert_ok();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     assert!(
@@ -186,7 +184,7 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
 
     // Verify refreshed cache is warm for the current build without needing cold replay.
     let mut settings_b = (*detached_settings(&home_b, &work_b)).clone();
-    let exe_meta = std::fs::metadata(sandbox.bead()).unwrap();
+    let exe_meta = std::fs::metadata(machine.executable()).unwrap();
     use std::os::unix::fs::MetadataExt as _;
     settings_b.build = Some(format!(
         "{} {}:{} {} {}.{:09}",

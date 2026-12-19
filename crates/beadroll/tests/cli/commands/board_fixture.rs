@@ -66,7 +66,7 @@ pub(super) fn interrupt_board_during_git(
     child.communicate(timeout)
 }
 
-// Retain the sandbox's human board identity when a failpoint needs this build.
+// Retain the sandbox's human board identity for tests tied to this build.
 pub(super) fn pinned_board<'m>(
     machine: &'m Machine,
     work: &Path,
