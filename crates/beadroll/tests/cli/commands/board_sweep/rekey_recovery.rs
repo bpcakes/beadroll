@@ -6,12 +6,10 @@ use beadroll_core::board::{
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::ObjectFormat;
 use beadroll_store::{layout, uuid7_at_millis};
+use beadroll_test_support::board::{rewrite_board_segments, run_remote_git};
 use beadroll_test_support::{Json, Machine, parse_json, path_text};
 
-use super::{
-    make_bare_remote, read_all_threads_canonical, remote_ref_oid, rewrite_remote_replicas,
-    run_remote_git,
-};
+use super::{make_bare_remote, read_all_threads_canonical, remote_ref_oid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RekeyFault {
@@ -311,11 +309,12 @@ fn write_offline_and_inject_collision(
         "ops",
         "remote colliding event",
     );
-    rewrite_remote_replicas(
+    rewrite_board_segments(
         remote,
+        "test rewrite board replicas",
         &[
-            (rep_a, a_bytes.as_slice()),
-            (colliding_replica, remote_collision.as_slice()),
+            (rep_a, &[&a_bytes]),
+            (colliding_replica, &[&remote_collision]),
         ],
     );
     remote_ref_oid(remote)

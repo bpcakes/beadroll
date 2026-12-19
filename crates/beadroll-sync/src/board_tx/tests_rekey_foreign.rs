@@ -1,14 +1,8 @@
-use std::io::Write as _;
-use std::path::Path;
-
-use beadroll_core::board::{
-    ActorMeta, BoardEvent, BoardOp, DEFAULT_BOARD_REF, DEFAULT_THREAD_KIND, MessageAwaitDelta,
-    encode_board_event,
-};
+use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, ObjectFormat};
 use beadroll_store::{BoardStore, ForceMode, layout, load_board_projection_readonly, uuid7};
-use beadroll_test_support::git_command;
+use beadroll_test_support::board::rewrite_board_segments;
 
 use super::{
     BoardRekeyCompletion, BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board,
@@ -16,106 +10,9 @@ use super::{
 use crate::Error;
 use crate::board_sync::tests_support::{
     TestDir, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, remote_tip,
+    init_sha1_checkout, open_op, reply_op,
 };
 use crate::board_sync::{BoardPublication, exchange_board, init_board, join_board, pull_board};
-
-fn open_op(channel: &str, body: &str) -> BoardOp {
-    BoardOp::ThreadOpen {
-        channel: channel.to_owned(),
-        body: body.to_owned(),
-        kind: DEFAULT_THREAD_KIND.to_owned(),
-        awaiting: Vec::new(),
-    }
-}
-
-fn reply_op(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp {
-    BoardOp::MessageAdd {
-        thread_uid,
-        body: body.to_owned(),
-        reply_to,
-        await_delta: MessageAwaitDelta::default(),
-    }
-}
-
-fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>) -> String {
-    let mut cmd = git_command();
-    cmd.arg("--git-dir")
-        .arg(remote)
-        .env("GIT_AUTHOR_NAME", "bead")
-        .env("GIT_AUTHOR_EMAIL", "bead@localhost")
-        .env("GIT_COMMITTER_NAME", "bead")
-        .env("GIT_COMMITTER_EMAIL", "bead@localhost")
-        .args(args);
-    let out = if let Some(bytes) = input {
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(bytes).unwrap();
-        child.wait_with_output().unwrap()
-    } else {
-        cmd.output().unwrap()
-    };
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-fn rewrite_remote_replicas(remote: &Path, replicas: &[(&str, &[u8])]) {
-    let old_tip = remote_tip(remote, DEFAULT_BOARD_REF).unwrap();
-    let manifest_out = git_command()
-        .arg("--git-dir")
-        .arg(remote)
-        .args(["show", &format!("{old_tip}:manifest.json")])
-        .output()
-        .unwrap();
-    assert!(manifest_out.status.success());
-    let manifest_oid = run_remote_git(
-        remote,
-        &["hash-object", "-w", "--stdin"],
-        Some(&manifest_out.stdout),
-    );
-    let mut entries: Vec<String> = replicas
-        .iter()
-        .map(|(rep, bytes)| {
-            let blob = run_remote_git(remote, &["hash-object", "-w", "--stdin"], Some(bytes));
-            let tree = run_remote_git(
-                remote,
-                &["mktree"],
-                Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
-            );
-            format!("040000 tree {tree}\t{rep}\n")
-        })
-        .collect();
-    entries.sort();
-    let events_tree = run_remote_git(remote, &["mktree"], Some(entries.concat().as_bytes()));
-    let root_tree = run_remote_git(
-        remote,
-        &["mktree"],
-        Some(
-            format!(
-                "040000 tree {events_tree}\tevents\n100644 blob {manifest_oid}\tmanifest.json\n"
-            )
-            .as_bytes(),
-        ),
-    );
-    let commit = run_remote_git(
-        remote,
-        &[
-            "commit-tree",
-            &root_tree,
-            "-p",
-            old_tip.as_str(),
-            "-m",
-            "forked foreign",
-        ],
-        None,
-    );
-    run_remote_git(remote, &["update-ref", DEFAULT_BOARD_REF, &commit], None);
-}
 
 struct ForeignForkFixture {
     _dir: TestDir,
@@ -239,12 +136,16 @@ fn setup_foreign_fork_fixture() -> ForeignForkFixture {
         open_op("gamma", "unrelated concurrent thread"),
     );
     let d_bytes = seg1_bytes(&join_d.store);
-    rewrite_remote_replicas(
+    rewrite_board_segments(
         &remote,
+        "forked foreign",
         &[
-            (join_b.store.initial_binding().replica.as_str(), &b_bytes),
-            (join_c.store.initial_binding().replica.as_str(), &c_forked),
-            (join_d.store.initial_binding().replica.as_str(), &d_bytes),
+            (join_b.store.initial_binding().replica.as_str(), &[&b_bytes]),
+            (
+                join_c.store.initial_binding().replica.as_str(),
+                &[&c_forked],
+            ),
+            (join_d.store.initial_binding().replica.as_str(), &[&d_bytes]),
         ],
     );
 
@@ -473,9 +374,13 @@ fn rekey_after_foreign_fork_conservatively_quarantines_vanished_bridge() {
     })
     .unwrap();
     b_forked.extend_from_slice(&alt_line);
-    rewrite_remote_replicas(
+    rewrite_board_segments(
         &remote,
-        &[(join_b.store.initial_binding().replica.as_str(), &b_forked)],
+        "forked foreign",
+        &[(
+            join_b.store.initial_binding().replica.as_str(),
+            &[&b_forked],
+        )],
     );
 
     let rekeyed = rekey_board(&init_a.store, ForceMode::Safe, Deadline::Never).unwrap();

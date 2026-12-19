@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt as _;
 
-use beadroll_core::board::{
-    BOARD_MAX_EVENT_BYTES, BoardJournal, DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData,
-};
+use beadroll_core::board::{BOARD_MAX_EVENT_BYTES, BoardJournal, OldSegmentTruncate, SegmentData};
 use beadroll_core::id::ReplicaId;
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 
-use super::tests::{install_board, test_settings, test_settings_with_failpoints};
+use super::tests::{install_team_board, test_settings, test_settings_with_failpoints};
 use super::*;
 use crate::error::Error;
 use crate::layout;
@@ -18,15 +16,7 @@ fn empty_board_appends_repair_only_and_cancelled_appends_do_not_commit() {
     let mut settings = (*test_settings(tmp.path())).clone();
     let cancel = std::sync::Arc::new(beadroll_git::Cancel::new().unwrap());
     settings.git = settings.git.tighten_limits(Deadline::Never, Some(&cancel));
-    let (_, store) = install_board(
-        &settings.into(),
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (_, store) = install_team_board(&settings.into());
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     let path = append_board_events_locked(&ws_lock, &[]).unwrap();
     assert!(!path.exists());
@@ -49,15 +39,7 @@ fn board_append_validates_repairs_bounded_tail_and_rotates() {
     let mut base = (*test_settings(tmp.path())).clone();
     base.rotate_bytes = 24;
     let settings = std::sync::Arc::new(base);
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
 
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     // Reject missing LF, embedded LF, and oversized lines before touching disk.
@@ -106,15 +88,7 @@ fn board_append_validates_repairs_bounded_tail_and_rotates() {
 #[test]
 fn segment_repair_checks_all_names_first_and_preserves_caller_buffer_order() {
     let tmp = tempfile::tempdir().unwrap();
-    let (_, store) = install_board(
-        &test_settings(tmp.path()),
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (_, store) = install_team_board(&test_settings(tmp.path()));
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let ws = lock.workspace();
     let replica = lock.binding().replica;
@@ -156,15 +130,7 @@ fn segment_repair_checks_all_names_first_and_preserves_caller_buffer_order() {
 fn uncommitted_rekey_staging_is_cleaned_on_next_ws_lock_without_mutating_events() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let new_replica = ReplicaId::parse("11223344").unwrap();
     let line = b"{\"v\":2}\n".to_vec();
 
@@ -211,15 +177,7 @@ fn committed_rekey_resumes_idempotently_after_mid_promotion_and_before_cleanup_c
             "rekey.after-promote-segments@nth(1)=error(IO);rekey.before-cleanup@nth(1)=error(IO);rekey.after-retire-stage@nth(1)=error(IO);rekey.mid-cleanup@nth(1)=error(IO)",
         ),
     );
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("22334455").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -333,15 +291,7 @@ fn a_failed_cache_write_preserves_the_replayed_projection_and_journal() {
     let mut base = (*test_settings(tmp.path())).clone();
     base.build = Some("test-build".to_owned());
     let settings = std::sync::Arc::new(base);
-    let (_binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (_binding, store) = install_team_board(&settings);
 
     // Replace board-projection with a directory so cache write fails cleanly.
     std::fs::create_dir(board_projection_path(&store)).unwrap();
@@ -367,15 +317,7 @@ fn a_failed_cache_write_preserves_the_replayed_projection_and_journal() {
 fn rekey_staging_avoids_colliding_archive_names_and_refuses_mismatched_destination() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("33445566").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -461,15 +403,7 @@ fn rekey_staging_avoids_colliding_archive_names_and_refuses_mismatched_destinati
 fn board_append_rejects_fifo_without_blocking() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let rep_dir = store
         .dir()
         .join(layout::EVENTS)

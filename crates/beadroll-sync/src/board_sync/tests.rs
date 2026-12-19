@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, ForceMode, ForgetTarget, PublishedState, Settings,
-    UncertainPush, forget_board, git_blob_oid_of_path, layout, leave_alias,
+    BoardBinding, BoardMeta, BoardStore, ForceMode, ForgetTarget, Settings, UncertainPush,
+    forget_board, git_blob_oid_of_path, layout, leave_alias,
 };
 use beadroll_test_support::{
     git_command, git_on_path, plumbing_in, replace_loose_object, shell_quoted, unpack_objects,
@@ -16,7 +16,7 @@ use beadroll_test_support::{
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, remote_tip,
+    init_sha1_checkout, remote_tip, write_synthetic_uncertain,
 };
 use super::*;
 use crate::error::Error;
@@ -217,24 +217,6 @@ fn deleted_bound_remote_ref_is_refused_in_pull_and_exchange_never_recreated() {
     .unwrap_err();
     assert!(matches!(leased_err.error, Error::ManifestMissing(_)));
     assert_eq!(remote_tip(&remote, DEFAULT_BOARD_REF), None);
-}
-
-fn write_synthetic_uncertain(
-    store: &BoardStore,
-    binding: &BoardBinding,
-    fetched_tip: Oid,
-    commit_oid: Oid,
-) {
-    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
-    ws_lock
-        .write_uncertain_push(&UncertainPush {
-            binding_epoch: binding.binding_epoch,
-            endpoint: binding.endpoint.clone(),
-            fetched_tip: Some(fetched_tip),
-            commit_oid,
-            commit_published: PublishedState::empty_for(binding),
-        })
-        .unwrap();
 }
 
 fn assert_inflight_displaced_and_rebind(

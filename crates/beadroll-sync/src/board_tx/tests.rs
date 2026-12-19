@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_core::board::{ActorMeta, BoardOp, DEFAULT_BOARD_REF, DEFAULT_THREAD_KIND};
+use beadroll_core::board::{ActorMeta, DEFAULT_BOARD_REF};
 use beadroll_core::code::Code;
 use beadroll_git::{Cancel, Deadline, ObjectFormat};
 use beadroll_store::{BoardStore, board_projection_path, load_board_projection_readonly};
@@ -13,18 +13,10 @@ use beadroll_test_support::{alongside, git_command, wait_until};
 use super::{BoardStateValidator, BoardTxPlan, BoardWriteMode, emit_board_event, mutate_board};
 use crate::Error;
 use crate::board_sync::tests_support::{
-    TestDir, default_init_req, default_join_req, detached_settings, init_remote, init_sha1_checkout,
+    TestDir, default_init_req, default_join_req, detached_settings, init_remote,
+    init_sha1_checkout, open_op,
 };
 use crate::board_sync::{BoardPublication, init_board, join_board, pull_board};
-
-fn open_op(channel: &str, body: &str) -> BoardOp {
-    BoardOp::ThreadOpen {
-        channel: channel.to_owned(),
-        body: body.to_owned(),
-        kind: DEFAULT_THREAD_KIND.to_owned(),
-        awaiting: Vec::new(),
-    }
-}
 
 fn store_with_failpoints(
     home: &Path,

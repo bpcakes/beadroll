@@ -4,11 +4,8 @@ mod rekey_recovery;
 
 use std::path::{Path, PathBuf};
 
-use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::ObjectFormat;
-use beadroll_test_support::{
-    InputMode, Json, Machine, git, git_command, json_find, output_with_input, path_text,
-};
+use beadroll_test_support::{Json, Machine, git, json_find, path_text};
 
 use super::board_fixture::{make_bare_remote_with_format as make_bare_remote, remote_ref_oid};
 
@@ -24,77 +21,6 @@ pub(super) fn make_checkout(root: &Path, name: &str, format: ObjectFormat) -> Pa
         }
     }
     checkout
-}
-
-pub(super) fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>) -> String {
-    let mut cmd = git_command();
-    cmd.arg("--git-dir")
-        .arg(remote)
-        .env("GIT_AUTHOR_NAME", "bead")
-        .env("GIT_AUTHOR_EMAIL", "bead@localhost")
-        .env("GIT_COMMITTER_NAME", "bead")
-        .env("GIT_COMMITTER_EMAIL", "bead@localhost")
-        .args(args);
-    let out = output_with_input(&mut cmd, input, InputMode::Required).unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-pub(super) fn rewrite_remote_replicas(remote: &Path, replicas: &[(&str, &[u8])]) {
-    let old_tip = remote_ref_oid(remote);
-    let manifest_out = git_command()
-        .arg("--git-dir")
-        .arg(remote)
-        .args(["show", &format!("{old_tip}:manifest.json")])
-        .output()
-        .unwrap();
-    assert!(manifest_out.status.success());
-    let manifest_oid = run_remote_git(
-        remote,
-        &["hash-object", "-w", "--stdin"],
-        Some(&manifest_out.stdout),
-    );
-    let mut entries: Vec<String> = replicas
-        .iter()
-        .map(|(rep, bytes)| {
-            let blob = run_remote_git(remote, &["hash-object", "-w", "--stdin"], Some(bytes));
-            let tree = run_remote_git(
-                remote,
-                &["mktree"],
-                Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
-            );
-            format!("040000 tree {tree}\t{rep}\n")
-        })
-        .collect();
-    entries.sort();
-    let events_tree = run_remote_git(remote, &["mktree"], Some(entries.concat().as_bytes()));
-    let root_tree = run_remote_git(
-        remote,
-        &["mktree"],
-        Some(
-            format!(
-                "040000 tree {events_tree}\tevents\n100644 blob {manifest_oid}\tmanifest.json\n"
-            )
-            .as_bytes(),
-        ),
-    );
-    let commit = run_remote_git(
-        remote,
-        &[
-            "commit-tree",
-            &root_tree,
-            "-p",
-            &old_tip,
-            "-m",
-            "test rewrite board replicas",
-        ],
-        None,
-    );
-    run_remote_git(remote, &["update-ref", DEFAULT_BOARD_REF, &commit], None);
 }
 
 pub(super) fn read_all_threads_canonical(machine: &Machine, cwd: &Path) -> Vec<(String, Json)> {

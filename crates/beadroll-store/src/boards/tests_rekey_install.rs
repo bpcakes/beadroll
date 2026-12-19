@@ -1,8 +1,8 @@
-use beadroll_core::board::{DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData};
+use beadroll_core::board::{OldSegmentTruncate, SegmentData};
 use beadroll_core::id::ReplicaId;
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 
-use super::tests::{install_board, test_settings, test_settings_with_failpoints};
+use super::tests::{install_team_board, test_settings, test_settings_with_failpoints};
 use super::*;
 use crate::error::Error;
 use crate::layout;
@@ -11,15 +11,7 @@ use crate::layout;
 fn overlapping_truncate_and_install_refuses_tampered_retained_prefix_before_commit() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("11223344").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -77,15 +69,7 @@ fn overlapping_truncate_and_install_refuses_tampered_retained_prefix_before_comm
 fn install_old_checks_prior_and_staged_files_before_replacing_the_destination() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("22334455").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -215,15 +199,7 @@ fn assert_staged_old_segment_required(
 fn overlapping_truncate_or_remove_refuses_staging_when_local_already_equals_remote_target() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("33445566").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());

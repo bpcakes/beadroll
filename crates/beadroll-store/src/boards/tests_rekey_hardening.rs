@@ -1,8 +1,8 @@
-use beadroll_core::board::{BoardJournal, DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData};
+use beadroll_core::board::{BoardJournal, OldSegmentTruncate, SegmentData};
 use beadroll_core::id::ReplicaId;
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 
-use super::tests::{install_board, test_settings, test_settings_with_failpoints};
+use super::tests::{install_team_board, test_settings, test_settings_with_failpoints};
 use super::*;
 use crate::error::Error;
 use crate::layout;
@@ -11,15 +11,7 @@ use crate::layout;
 fn recovery_verifies_staged_source_digest_before_promoting_or_touching_old_suffix() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("44556677").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -88,15 +80,7 @@ fn recovery_verifies_staged_source_digest_before_promoting_or_touching_old_suffi
 fn unrelated_rekey_done_directory_is_preserved_across_ws_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (_binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (_binding, store) = install_team_board(&settings);
 
     let unrelated = store.dir().join(".rekey-done-backup");
     std::fs::create_dir_all(&unrelated).unwrap();
@@ -116,15 +100,7 @@ fn unrelated_rekey_done_directory_is_preserved_across_ws_lock() {
 fn long_valid_segment_filename_stages_and_recovers_within_name_max() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("55667788").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -190,15 +166,7 @@ fn staged_old_replica_install_segments_recover_idempotently_across_crashes() {
     let tmp = tempfile::tempdir().unwrap();
     let settings =
         test_settings_with_failpoints(tmp.path(), Some("rekey.before-cleanup@nth(1)=error(IO)"));
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("66778899").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -263,15 +231,7 @@ fn staged_old_replica_install_segments_recover_idempotently_across_crashes() {
 fn load_board_projection_locked_into_rejects_non_empty_journal() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     let mut journal = BoardJournal::new();
     journal.add_segment(
@@ -287,15 +247,7 @@ fn load_board_projection_locked_into_rejects_non_empty_journal() {
 fn install_old_refuses_unexpected_destination_contents_instead_of_overwriting() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("778899aa").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -359,15 +311,7 @@ fn install_old_overlapping_truncate_and_remove_recovers_idempotently_across_cras
     let tmp = tempfile::tempdir().unwrap();
     let settings =
         test_settings_with_failpoints(tmp.path(), Some("rekey.before-cleanup@nth(1)=error(IO)"));
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("8899aabb").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());

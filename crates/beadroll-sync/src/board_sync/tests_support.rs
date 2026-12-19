@@ -5,9 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
+use beadroll_core::board::{
+    BOARD_KIND_CURRENT, BoardOp, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_THREAD_KIND,
+    MessageAwaitDelta,
+};
+use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, Env, ObjectFormat, Oid};
-use beadroll_store::{BoardStore, ForceMode, SetDefault, Settings, hex_token};
+use beadroll_store::{
+    BoardBinding, BoardStore, ForceMode, PublishedState, SetDefault, Settings, UncertainPush,
+    hex_token,
+};
 use beadroll_test_support::git_command;
 
 use super::{BoardInitRequest, BoardJoinRequest};
@@ -200,4 +207,40 @@ pub(crate) fn remote_tip(remote: &Path, ref_name: &str) -> Option<Oid> {
         return None;
     }
     Oid::parse(String::from_utf8_lossy(&out.stdout).trim())
+}
+
+pub(crate) fn open_op(channel: &str, body: &str) -> BoardOp {
+    BoardOp::ThreadOpen {
+        channel: channel.to_owned(),
+        body: body.to_owned(),
+        kind: DEFAULT_THREAD_KIND.to_owned(),
+        awaiting: Vec::new(),
+    }
+}
+
+pub(crate) fn reply_op(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp {
+    BoardOp::MessageAdd {
+        thread_uid,
+        body: body.to_owned(),
+        reply_to,
+        await_delta: MessageAwaitDelta::default(),
+    }
+}
+
+pub(super) fn write_synthetic_uncertain(
+    store: &BoardStore,
+    binding: &BoardBinding,
+    fetched_tip: Oid,
+    commit_oid: Oid,
+) {
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    ws_lock
+        .write_uncertain_push(&UncertainPush {
+            binding_epoch: binding.binding_epoch,
+            endpoint: binding.endpoint.clone(),
+            fetched_tip: Some(fetched_tip),
+            commit_oid,
+            commit_published: PublishedState::empty_for(binding),
+        })
+        .unwrap();
 }

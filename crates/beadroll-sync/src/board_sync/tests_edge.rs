@@ -4,35 +4,15 @@ use std::sync::Arc;
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
-use beadroll_store::{
-    BoardBinding, BoardStore, ForceMode, ForgetTarget, PublishedState, UncertainPush, forget_board,
-};
+use beadroll_store::{ForceMode, ForgetTarget, UncertainPush, forget_board};
 use beadroll_test_support::{plumbing_in, replace_loose_object, unpack_objects};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout,
+    init_sha1_checkout, write_synthetic_uncertain,
 };
 use super::*;
 use crate::error::Error;
-
-fn write_synthetic_uncertain(
-    store: &BoardStore,
-    binding: &BoardBinding,
-    fetched_tip: Oid,
-    commit_oid: Oid,
-) {
-    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
-    ws_lock
-        .write_uncertain_push(&UncertainPush {
-            binding_epoch: binding.binding_epoch,
-            endpoint: binding.endpoint.clone(),
-            fetched_tip: Some(fetched_tip),
-            commit_oid,
-            commit_published: PublishedState::empty_for(binding),
-        })
-        .unwrap();
-}
 
 fn install_format_text_refusal_hook(repo: &Path) {
     let hook = repo.join("hooks").join("pre-receive");

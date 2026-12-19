@@ -1,11 +1,10 @@
 use beadroll_core::board::{
-    ActorMeta, BoardEvent, BoardOp, DEFAULT_BOARD_REF, DEFAULT_THREAD_KIND, OldSegmentTruncate,
-    encode_board_event,
+    ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, OldSegmentTruncate, encode_board_event,
 };
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 
-use super::tests::{install_board, test_settings, test_settings_with_failpoints};
+use super::tests::{install_team_board, test_settings, test_settings_with_failpoints};
 use super::*;
 use crate::error::Error;
 use crate::layout;
@@ -14,15 +13,7 @@ use crate::layout;
 fn readonly_projection_rejects_half_promoted_rekey_until_recovery_finishes() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("44556677").unwrap();
     let old_id = EventId::from_u128(0x0195_0000_0001_7000_8000_0000_0000_0001);
@@ -103,15 +94,7 @@ fn readonly_projection_rejects_half_promoted_rekey_until_recovery_finishes() {
 fn rekey_retry_flushes_archive_and_store_dirs_before_destructive_cleanup() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_replica = binding.replica;
     let new_replica = ReplicaId::parse("55667788").unwrap();
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
@@ -188,15 +171,7 @@ fn rekey_retry_flushes_archive_and_store_dirs_before_destructive_cleanup() {
 fn staging_and_manifest_reject_duplicate_and_overlapping_old_cleanup_entries() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_dir = store
         .dir()
         .join(layout::EVENTS)
@@ -269,15 +244,7 @@ fn staging_and_manifest_reject_duplicate_and_overlapping_old_cleanup_entries() {
 fn manifest_validation_rejects_duplicate_remove_old_entries() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (binding, store) = install_team_board(&settings);
     let old_dir = store
         .dir()
         .join(layout::EVENTS)

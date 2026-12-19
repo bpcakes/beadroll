@@ -2,10 +2,11 @@ use std::path::PathBuf;
 
 use beadroll_git::ObjectFormat;
 use beadroll_store::layout;
+use beadroll_test_support::board::rewrite_board_segments;
 use beadroll_test_support::{Machine, Sandbox, json_find, parse_json, path_text};
 
 use super::rekey_recovery::{open_event_line, read_binding_replica, rekey_dir_names, seg1_path};
-use super::{make_bare_remote, read_all_threads_canonical, rewrite_remote_replicas};
+use super::{make_bare_remote, read_all_threads_canonical};
 
 struct ForeignForkFixture {
     cwd: PathBuf,
@@ -116,12 +117,13 @@ fn setup_foreign_fork(sandbox: &Sandbox) -> ForeignForkFixture {
     .expect_json();
     let d_bytes = std::fs::read(seg1_path(&store_d, &rep_d)).unwrap();
     let c_forked = open_event_line(&rep_c, Vec::new(), "carol", "alt", "alternate branch");
-    rewrite_remote_replicas(
+    rewrite_board_segments(
         &remote,
+        "test rewrite board replicas",
         &[
-            (rep_b.as_str(), b_bytes.as_slice()),
-            (rep_c.as_str(), c_forked.as_slice()),
-            (rep_d.as_str(), d_bytes.as_slice()),
+            (&rep_b, &[&b_bytes]),
+            (&rep_c, &[&c_forked]),
+            (&rep_d, &[&d_bytes]),
         ],
     );
 

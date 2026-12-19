@@ -1,128 +1,22 @@
-use std::io::Write as _;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_core::board::{
-    ActorMeta, BoardOp, DEFAULT_BOARD_REF, DEFAULT_THREAD_KIND, MessageAwaitDelta, RetractState,
-    ThreadStatus,
-};
+use beadroll_core::board::{ActorMeta, BoardOp, RetractState, ThreadStatus};
 use beadroll_core::id::EventId;
 use beadroll_git::{Cancel, Deadline, ObjectFormat};
 use beadroll_store::{BoardStore, ForceMode, layout, load_board_projection_readonly};
-use beadroll_test_support::{Gate, git_command, wait_until};
+use beadroll_test_support::board::rewrite_board_segments;
+use beadroll_test_support::{Gate, wait_until};
 
 use super::{
     BoardRekeyCompletion, BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board,
 };
 use crate::Error;
 use crate::board_sync::tests_support::{
-    TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout, remote_tip,
+    TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout, open_op,
+    reply_op,
 };
 use crate::board_sync::{BoardPublication, exchange_board, init_board};
-
-fn open_op(channel: &str, body: &str) -> BoardOp {
-    BoardOp::ThreadOpen {
-        channel: channel.to_owned(),
-        body: body.to_owned(),
-        kind: DEFAULT_THREAD_KIND.to_owned(),
-        awaiting: Vec::new(),
-    }
-}
-
-fn reply_op(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp {
-    BoardOp::MessageAdd {
-        thread_uid,
-        body: body.to_owned(),
-        reply_to,
-        await_delta: MessageAwaitDelta::default(),
-    }
-}
-
-fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>) -> String {
-    let mut cmd = git_command();
-    cmd.arg("--git-dir")
-        .arg(remote)
-        .env("GIT_AUTHOR_NAME", "bead")
-        .env("GIT_AUTHOR_EMAIL", "bead@localhost")
-        .env("GIT_COMMITTER_NAME", "bead")
-        .env("GIT_COMMITTER_EMAIL", "bead@localhost")
-        .args(args);
-    let out = if let Some(bytes) = input {
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(bytes).unwrap();
-        child.wait_with_output().unwrap()
-    } else {
-        cmd.output().unwrap()
-    };
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-fn rewrite_remote_rotated_own_segments(
-    remote: &Path,
-    rep: &str,
-    seg1_bytes: &[u8],
-    seg2_bytes: &[u8],
-) {
-    let old_tip = remote_tip(remote, DEFAULT_BOARD_REF).unwrap();
-    let manifest_out = git_command()
-        .arg("--git-dir")
-        .arg(remote)
-        .args(["show", &format!("{old_tip}:manifest.json")])
-        .output()
-        .unwrap();
-    assert!(manifest_out.status.success());
-    let manifest_oid = run_remote_git(
-        remote,
-        &["hash-object", "-w", "--stdin"],
-        Some(&manifest_out.stdout),
-    );
-    let blob1 = run_remote_git(remote, &["hash-object", "-w", "--stdin"], Some(seg1_bytes));
-    let blob2 = run_remote_git(remote, &["hash-object", "-w", "--stdin"], Some(seg2_bytes));
-    let rep_tree = run_remote_git(
-        remote,
-        &["mktree"],
-        Some(
-            format!("100644 blob {blob1}\t000001.jsonl\n100644 blob {blob2}\t000002.jsonl\n")
-                .as_bytes(),
-        ),
-    );
-    let events_tree = run_remote_git(
-        remote,
-        &["mktree"],
-        Some(format!("040000 tree {rep_tree}\t{rep}\n").as_bytes()),
-    );
-    let root_tree = run_remote_git(
-        remote,
-        &["mktree"],
-        Some(
-            format!(
-                "040000 tree {events_tree}\tevents\n100644 blob {manifest_oid}\tmanifest.json\n"
-            )
-            .as_bytes(),
-        ),
-    );
-    let commit = run_remote_git(
-        remote,
-        &[
-            "commit-tree",
-            &root_tree,
-            "-p",
-            old_tip.as_str(),
-            "-m",
-            "rotated remote segments",
-        ],
-        None,
-    );
-    run_remote_git(remote, &["update-ref", DEFAULT_BOARD_REF, &commit], None);
-}
 
 #[test]
 fn rekey_rotated_old_replica_crash_after_commit_still_allows_immediate_offline_write() {
@@ -178,7 +72,11 @@ fn rekey_rotated_old_replica_crash_after_commit_still_allows_immediate_offline_w
     .unwrap()
     .event_id;
 
-    rewrite_remote_rotated_own_segments(&remote, old_rep.as_str(), &a_bytes, &b_bytes);
+    rewrite_board_segments(
+        &remote,
+        "rotated remote segments",
+        &[(old_rep.as_str(), &[&a_bytes, &b_bytes])],
+    );
 
     // Crash right after binding.json commit: staged `old_segments/000002.jsonl` MUST promote B
     // during offline recovery so re-emitted C' is placed and an immediate offline write succeeds!

@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use beadroll_core::board::{
-    ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, MessageAwaitDelta, encode_board_event,
-};
+use beadroll_core::board::{ActorMeta, BoardEvent, encode_board_event};
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{
@@ -15,29 +13,12 @@ use super::{
 };
 use crate::Error;
 use crate::board_sync::tests_support::{
-    TestDir, default_init_req, default_join_req, detached_settings, init_remote, init_sha1_checkout,
+    TestDir, default_init_req, default_join_req, detached_settings, init_remote,
+    init_sha1_checkout, open_op, reply_op,
 };
 use crate::board_sync::{
     BoardPublication, NoopBoardValidator, exchange_board, init_board, join_board, pull_board,
 };
-
-fn open_op(channel: &str, body: &str) -> BoardOp {
-    BoardOp::ThreadOpen {
-        channel: channel.to_owned(),
-        body: body.to_owned(),
-        kind: DEFAULT_THREAD_KIND.to_owned(),
-        awaiting: Vec::new(),
-    }
-}
-
-fn reply_op(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp {
-    BoardOp::MessageAdd {
-        thread_uid,
-        body: body.to_owned(),
-        reply_to,
-        await_delta: MessageAwaitDelta::default(),
-    }
-}
 
 fn reopen_with_failpoints(
     home: &Path,

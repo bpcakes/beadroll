@@ -97,6 +97,18 @@ pub(super) fn try_install_board(
     Ok((binding, outcome))
 }
 
+pub(super) fn install_team_board(settings: &Arc<Settings>) -> (BoardBinding, Box<BoardStore>) {
+    install_board(
+        settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    )
+}
+
 pub(super) fn install_board(
     settings: &Arc<Settings>,
     workspace: &str,
@@ -368,15 +380,7 @@ fn staging_enforces_minted_generation_permissions_and_unique_active_boards() {
 fn board_store_rejects_tracker_mutators_and_lock_inversions() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (_, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (_, store) = install_team_board(&settings);
     assert!(store.workspace().lock().is_err());
     assert!(store.workspace().save_meta(&[]).is_err());
     assert!(store.workspace().drop_remembered_origin().is_err());
@@ -416,15 +420,7 @@ fn board_store_rejects_tracker_mutators_and_lock_inversions() {
 fn board_store_replaces_binding_under_transport_fence_and_detects_unlinked_locks() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (_, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefaultIfFirst,
-    );
+    let (_, store) = install_team_board(&settings);
     let peer = BoardStore::open_alias(Arc::clone(&settings), "team").unwrap();
     {
         let mut t_lock = store.lock_transport(Deadline::Never, None).unwrap();
