@@ -13,7 +13,7 @@ mod stream;
 
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -111,6 +111,45 @@ pub(super) fn reply_msg(
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json()
+}
+
+fn read_one_line_unbuffered(stdout: &mut ChildStdout) -> String {
+    let mut bytes = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stdout.read(&mut byte).expect("read stdout byte");
+        assert!(n > 0, "unexpected EOF before first NDJSON line");
+        if byte[0] == b'\n' {
+            break;
+        }
+        bytes.push(byte[0]);
+    }
+    String::from_utf8(bytes).expect("UTF-8 NDJSON line")
+}
+
+struct ReapOnDrop(Option<Child>);
+
+impl ReapOnDrop {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("child still owned")
+    }
+
+    fn pid(&self) -> Pid {
+        Pid::from_child(self.0.as_ref().expect("child still owned"))
+    }
+}
+
+impl Drop for ReapOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 pub(super) struct StreamChild {

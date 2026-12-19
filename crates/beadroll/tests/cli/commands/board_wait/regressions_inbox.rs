@@ -1,7 +1,7 @@
 use std::fs::OpenOptions;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::Path;
-use std::process::{ChildStdout, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -13,7 +13,10 @@ use beadroll_store::{Clock, layout, uuid7};
 use beadroll_test_support::{Json, code, exited_within, parse_json, path_text};
 use rustix::process::Signal;
 
-use super::{StreamChild, board_dir, init_board, post_msg, reply_msg, spawn_stderr_drain};
+use super::{
+    StreamChild, board_dir, init_board, post_msg, read_one_line_unbuffered, reply_msg,
+    spawn_stderr_drain,
+};
 
 const STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -47,20 +50,6 @@ fn wait_inbox_cursor_timeout(work: &Path, home: &Path, cursor_path: &Path) -> St
         .env("BEAD_HOME", home)
         .run_json();
     code(&run)
-}
-
-fn read_one_line(stdout: &mut ChildStdout) -> String {
-    let mut bytes = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stdout.read(&mut byte).expect("read stdout byte");
-        assert!(n > 0, "unexpected EOF before NDJSON line");
-        if byte[0] == b'\n' {
-            break;
-        }
-        bytes.push(byte[0]);
-    }
-    String::from_utf8(bytes).expect("UTF-8 line")
 }
 
 #[test]
@@ -251,7 +240,7 @@ fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
     let _err_thread = spawn_stderr_drain(stderr, err_tx);
 
     // Read ONLY line 1 (`escalate`) and immediately close stdout before line 2 (`await`).
-    let line1 = parse_json(&read_one_line(&mut stdout)).unwrap();
+    let line1 = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(line1["type"].as_str(), Some("escalate"), "{line1:?}");
     drop(stdout);
 

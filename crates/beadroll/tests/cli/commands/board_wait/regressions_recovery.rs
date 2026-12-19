@@ -1,6 +1,5 @@
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -12,7 +11,10 @@ use beadroll_test_support::{
 };
 
 use super::regressions_monotonic::{alice_actor, append_raw_events};
-use super::{BoardEnv, board_dir, init_board, post_msg, reply_msg, spawn_stderr_drain};
+use super::{
+    BoardEnv, ReapOnDrop, board_dir, init_board, post_msg, read_one_line_unbuffered, reply_msg,
+    spawn_stderr_drain,
+};
 
 fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
     crate::sandbox()
@@ -20,20 +22,6 @@ fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json()
-}
-
-fn read_one_line(stdout: &mut ChildStdout) -> String {
-    let mut bytes = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stdout.read(&mut byte).expect("read stdout byte");
-        assert!(n > 0, "unexpected EOF before NDJSON line");
-        if byte[0] == b'\n' {
-            break;
-        }
-        bytes.push(byte[0]);
-    }
-    String::from_utf8(bytes).expect("UTF-8 line")
 }
 
 fn append_compound_ask_and_blocker(home: &Path, dir: &str, thread_uid: EventId, dep: EventId) {
@@ -146,7 +134,7 @@ fn inbox_stream<'a>(
 
 fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv, cursor: &Path) -> Json {
     let gate = Gate::from_path(cursor.with_extension("gate"));
-    let mut child = inbox_stream(machine, env, cursor, "15s")
+    let child = inbox_stream(machine, env, cursor, "15s")
         .failpoints(&gate.at("wait.cursor.before-persist"))
         .command()
         .stdin(Stdio::null())
@@ -154,18 +142,19 @@ fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv, cursor: &Path) 
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
+    let mut child = ReapOnDrop::new(child);
+    let mut stdout = child.as_mut().stdout.take().unwrap();
+    let stderr = child.as_mut().stderr.take().unwrap();
     let (err_tx, err_rx) = mpsc::channel();
     let _err_thread = spawn_stderr_drain(stderr, err_tx);
 
     wait_until("escalation flushed", Duration::from_secs(5), || {
         gate.ready().exists()
     });
-    let line = read_one_line(&mut stdout);
+    let line = read_one_line_unbuffered(&mut stdout);
     drop(stdout);
     gate.open();
-    let status = exited_within(&mut child, Duration::from_secs(10)).expect("exit on EPIPE");
+    let status = exited_within(child.as_mut(), Duration::from_secs(10)).expect("exit on EPIPE");
     let _ = err_rx.recv_timeout(Duration::from_secs(5));
     assert_eq!(status.code(), Some(0));
     let event = parse_json(&line).unwrap();

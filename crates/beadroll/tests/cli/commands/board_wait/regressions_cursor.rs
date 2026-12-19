@@ -1,13 +1,12 @@
-use std::io::Read as _;
 use std::path::Path;
-use std::process::{ChildStdout, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use beadroll_test_support::{code, exited_within, git, parse_json, path_text, within};
 use rustix::process::{Pid, Signal, kill_process};
 
-use super::{init_board, post_msg, reply_msg, spawn_stderr_drain};
+use super::{init_board, post_msg, read_one_line_unbuffered, reply_msg, spawn_stderr_drain};
 
 fn init_second_board(root: &Path, work: &Path, home: &Path, alias: &str, prefix: &str) {
     let remote = root.join(format!("{alias}.git"));
@@ -27,20 +26,6 @@ fn init_second_board(root: &Path, work: &Path, home: &Path, alias: &str, prefix:
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json();
-}
-
-fn read_one_line(stdout: &mut ChildStdout) -> String {
-    let mut bytes = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stdout.read(&mut byte).expect("read stdout byte");
-        assert!(n > 0, "unexpected EOF before NDJSON line");
-        if byte[0] == b'\n' {
-            break;
-        }
-        bytes.push(byte[0]);
-    }
-    String::from_utf8(bytes).expect("UTF-8 line")
 }
 
 fn wait_channel_cmd(
@@ -122,7 +107,7 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
     let (err_tx, err_rx) = mpsc::channel();
     let _err_thread = spawn_stderr_drain(stderr, err_tx);
 
-    let first = parse_json(&read_one_line(&mut stdout)).unwrap();
+    let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     let first_body = first["body"].as_str().unwrap().to_owned();
     assert!(
         first_body == "new-alpha" || first_body == "new-beta",
@@ -369,7 +354,7 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
         .spawn()
         .unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    let ev = parse_json(&read_one_line(&mut stdout)).unwrap();
+    let ev = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(ev["type"].as_str(), Some("retract"), "{ev:?}");
     assert_eq!(ev["id"].as_str(), Some(own_id.as_str()), "{ev:?}");
     let _ = kill_process(Pid::from_child(&child), Signal::INT);

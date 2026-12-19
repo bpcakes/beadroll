@@ -1,9 +1,8 @@
 mod delivery;
 
 use std::fs::OpenOptions;
-use std::io::Read as _;
 use std::path::Path;
-use std::process::{Child, ChildStdout, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -15,23 +14,9 @@ use rustix::io::ioctl_fionread;
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::{
-    board_dir, fake_git_exec_dir, init_board, pid_alive, post_msg, spawn_stderr_drain,
-    wait_pid_log_nonempty,
+    ReapOnDrop, board_dir, fake_git_exec_dir, init_board, pid_alive, post_msg,
+    read_one_line_unbuffered, spawn_stderr_drain, wait_pid_log_nonempty,
 };
-
-fn read_one_line_unbuffered(stdout: &mut ChildStdout) -> String {
-    let mut bytes = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stdout.read(&mut byte).expect("read stdout byte");
-        assert!(n > 0, "unexpected EOF before first NDJSON line");
-        if byte[0] == b'\n' {
-            break;
-        }
-        bytes.push(byte[0]);
-    }
-    String::from_utf8(bytes).expect("UTF-8 NDJSON line")
-}
 
 fn populate_large_backlog(
     work: &std::path::Path,
@@ -44,31 +29,6 @@ fn populate_large_backlog(
         let mut body = format!("msg-{idx}-");
         body.push_str(&"x".repeat(size));
         post_msg(work, home, "alpha", "eng", &body, "alice");
-    }
-}
-
-struct ReapOnDrop(Option<Child>);
-
-impl ReapOnDrop {
-    fn new(child: Child) -> Self {
-        Self(Some(child))
-    }
-
-    fn as_mut(&mut self) -> &mut Child {
-        self.0.as_mut().expect("child still owned")
-    }
-
-    fn pid(&self) -> Pid {
-        Pid::from_child(self.0.as_ref().expect("child still owned"))
-    }
-}
-
-impl Drop for ReapOnDrop {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
     }
 }
 
