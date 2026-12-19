@@ -67,23 +67,14 @@ impl ThreadScan<'_> {
         self.seed = SeedState::Seeded;
         let is_inbox = *self.input.filter == WaitFilter::Inbox;
         let mut init = self.curr.clone();
-        init.known_active_messages.retain(|&id| {
-            Some(id) == delivered_msg
-                || self.input.projection.message(id).is_some_and(|msg| {
-                    (is_inbox && self.input.caller.owns(&msg.actor))
-                        || !is_unseen_event(
-                            &self.state.cursor,
-                            self.coverage,
-                            self.ancestry,
-                            self.thread.uid,
-                            id,
-                        )
-                })
-        });
-        init.known_active_messages.extend(delivered_msg);
-        init.message_retract_frontiers.retain(|id, _| {
-            init.known_active_messages.contains(id) || init.retracted_messages.contains(id)
-        });
+        init.retain_visible_messages(
+            self.input.projection,
+            self.thread.uid,
+            &self.state.cursor,
+            self.coverage,
+            is_inbox.then_some(self.input.caller),
+            delivered_msg,
+        );
         Some(init)
     }
 

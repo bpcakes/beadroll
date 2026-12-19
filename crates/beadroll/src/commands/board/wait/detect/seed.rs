@@ -217,6 +217,31 @@ pub(in super::super) fn seed_board_watch_state(
     })
 }
 
+impl WatchedThreadState {
+    pub(super) fn retain_visible_messages(
+        &mut self,
+        projection: &BoardProjection,
+        thread_uid: EventId,
+        cursor: &BoardCursor,
+        coverage: &ValidatedCoverage,
+        inbox_caller: Option<&BoardCaller>,
+        delivered: Option<EventId>,
+    ) {
+        let ancestry = projection.ancestry();
+        self.known_active_messages.retain(|&id| {
+            Some(id) == delivered
+                || projection.message(id).is_some_and(|msg| {
+                    inbox_caller.is_some_and(|caller| caller.owns(&msg.actor))
+                        || !is_unseen_event(cursor, coverage, ancestry, thread_uid, id)
+                })
+        });
+        self.known_active_messages.extend(delivered);
+        self.message_retract_frontiers.retain(|id, _| {
+            self.known_active_messages.contains(id) || self.retracted_messages.contains(id)
+        });
+    }
+}
+
 fn seed_inbox_thread_state(
     projection: &BoardProjection,
     thread: &BoardThread,
@@ -227,15 +252,7 @@ fn seed_inbox_thread_state(
 ) -> WatchedThreadState {
     let ancestry = projection.ancestry();
     let mut state = snapshot_thread_state(projection, thread, caller);
-    state.known_active_messages.retain(|&msg_uid| {
-        projection.message(msg_uid).is_some_and(|msg| {
-            caller.owns(&msg.actor)
-                || !is_unseen_event(cursor, coverage, ancestry, thread.uid, msg_uid)
-        })
-    });
-    state.message_retract_frontiers.retain(|id, _| {
-        state.known_active_messages.contains(id) || state.retracted_messages.contains(id)
-    });
+    state.retain_visible_messages(projection, thread.uid, cursor, coverage, Some(caller), None);
 
     if state.root_retracted {
         return state;
