@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::time::Duration;
 
-use beadroll_test_support::{Gate, code, exited_within, parse_json, path_text};
-use rustix::process::{Signal, kill_process};
+use beadroll_test_support::{Gate, code, path_text};
+use rustix::process::Signal;
 
 use super::super::board_fixture::pinned_board;
-use super::{init_board, interrupt_after_first_line, read_one_line_unbuffered, spawn_raw_stream};
+use super::{StreamChild, init_board, interrupt_after_first_line};
 
 fn channel_args<'a>(cursor_path: &'a Path, extra: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec![
@@ -222,12 +222,13 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
             "georg",
         ])
         .command();
-    let (mut child, mut stdout, _stderr) = spawn_raw_stream(cmd);
-    let ev = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
+    let child = StreamChild::spawn(cmd);
+    let ev = child.next_json(Duration::from_secs(5));
     assert_eq!(ev["type"].as_str(), Some("retract"), "{ev:?}");
     assert_eq!(ev["id"].as_str(), Some(own_id.as_str()), "{ev:?}");
-    let _ = kill_process(child.pid(), Signal::INT);
-    let _ = exited_within(child.as_mut(), Duration::from_secs(5));
+    child.send_signal(Signal::INT);
+    let (status, stderr) = child.wait_exit(Duration::from_secs(5));
+    assert_eq!(status.code(), Some(130), "{stderr}");
 }
 
 #[test]

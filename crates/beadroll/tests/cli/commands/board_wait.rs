@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use beadroll_test_support::{
     Gate, Invocation, Json, Sandbox, SandboxInvocation, exited_within, git, parse_json, path_text,
-    shell_quoted, timed_script, wait_until, within,
+    shell_quoted, timed_script, wait_until,
 };
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
@@ -262,7 +262,7 @@ pub(super) fn pid_alive(pid: i32) -> bool {
 }
 
 pub(super) fn wait_pid_log_nonempty(log: &Path, timeout: Duration) -> Vec<i32> {
-    within(timeout, || {
+    wait_until("git helper to log its process ID", timeout, || {
         std::fs::read_to_string(log)
             .ok()
             .is_some_and(|s| !s.trim().is_empty())

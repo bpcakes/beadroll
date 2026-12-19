@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use beadroll_test_support::{Json, git, parse_json, path_text, shell_quoted, within};
+use beadroll_test_support::{Json, git, parse_json, path_text, shell_quoted, wait_until};
 use rustix::process::Signal;
 
 use super::{
@@ -74,9 +74,11 @@ fn board_wait_all_boards_isolates_stalled_and_unreachable_boards() {
         stderr.contains("stalled-alpha"),
         "stderr should warn about stalled board: {stderr:?}"
     );
-    within(Duration::from_secs(10), || {
-        !stalled_pids.iter().any(|p| pid_alive(*p))
-    });
+    wait_until(
+        "stalled git helpers to exit",
+        Duration::from_secs(10),
+        || !stalled_pids.iter().any(|p| pid_alive(*p)),
+    );
 }
 
 #[test]
