@@ -11,8 +11,8 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::{BoardBinding, BoardIdentity, BoardIdentityMode};
 use beadroll_sync::{
-    BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, plan_reply_await_delta,
-    try_mutate_board,
+    BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteTarget,
+    BoardWriteWarning, BoardWriteWarningKind, plan_reply_await_delta, try_mutate_board,
 };
 
 pub(crate) use awaiting::{ask, escalate};
@@ -107,7 +107,10 @@ pub(super) fn execute_board_write<T>(
         let identity =
             derive_identity(ctx, &selected, replica, as_handle, BoardIdentityMode::Write)?;
         let result = try_mutate_board(
-            &selected.store,
+            BoardWriteTarget {
+                store: &selected.store,
+                alias: Some(&selected.alias),
+            },
             &identity.actor,
             mode,
             Deadline::Never,
@@ -138,35 +141,13 @@ pub(super) fn execute_board_write<T>(
 }
 
 pub(super) fn write_warnings<T>(alias: &str, outcome: &BoardWriteOutcome<T>) -> Vec<Failure> {
-    let sync_cmd = format!("bead board sync --board {alias}");
     let change = if outcome.event_id.is_some() {
         WriteChange::Emitted
     } else {
         WriteChange::NoOp
     };
 
-    let mut messages: Vec<String> = Vec::new();
-    for raw in &outcome.warnings {
-        let redacted = redact_urls_in_text(&raw.message);
-        let qualified = redacted.replace("run `bead board sync`", &format!("run `{sync_cmd}`"));
-        if !messages.contains(&qualified) {
-            messages.push(qualified);
-        }
-    }
-    if outcome.publication != BoardPublication::Confirmed
-        && !messages.iter().any(|msg| msg.contains(&sync_cmd))
-    {
-        let pub_name = publication_name(outcome.publication);
-        let notice = match change {
-            WriteChange::Emitted => {
-                format!("saved locally (publication: {pub_name}); run `{sync_cmd}`")
-            }
-            WriteChange::NoOp => format!(
-                "no change written; board has unpublished local state (publication: {pub_name}); run `{sync_cmd}`"
-            ),
-        };
-        messages.push(notice);
-    }
+    let messages = warning_messages(alias, change, outcome.publication, &outcome.warnings);
     if messages.is_empty() {
         return Vec::new();
     }
@@ -178,6 +159,57 @@ pub(super) fn write_warnings<T>(alias: &str, outcome: &BoardWriteOutcome<T>) -> 
         .or_else(|| outcome.warnings.first().map(|w| w.code))
         .unwrap_or(Code::Unresolved);
     vec![Failure::new(code, messages.join("; "))]
+}
+
+fn warning_messages(
+    alias: &str,
+    change: WriteChange,
+    publication: BoardPublication,
+    warnings: &[BoardWriteWarning],
+) -> Vec<String> {
+    use BoardWriteWarningKind::{Detail, ExchangeFailed, InterruptedBeforePublish, PullFailed};
+
+    let sync = format!("run `bead board sync --board {alias}`");
+    let pub_name = publication_name(publication);
+    let mut messages = Vec::new();
+    for warning in warnings {
+        let detail = redact_urls_in_text(&warning.message);
+        let message = match warning.kind {
+            Detail => detail,
+            PullFailed => match change {
+                WriteChange::Emitted => {
+                    format!("could not pull before writing ({detail}); saved locally — {sync}")
+                }
+                WriteChange::NoOp => {
+                    format!("could not pull before checking board state ({detail}); {sync}")
+                }
+            },
+            InterruptedBeforePublish => format!(
+                "saved locally before publish started, but operation was interrupted ({detail}); {sync}"
+            ),
+            ExchangeFailed if publication == BoardPublication::Confirmed => {
+                format!("published to remote, but post-push follow-up failed: {detail}")
+            }
+            ExchangeFailed => {
+                let prefix = match change {
+                    WriteChange::Emitted => "saved locally",
+                    WriteChange::NoOp => "existing local board writes",
+                };
+                format!("{prefix} (publication: {pub_name}); {sync}: {detail}")
+            }
+        };
+        if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    if publication != BoardPublication::Confirmed && warnings.iter().all(|w| w.kind == Detail) {
+        let prefix = match change {
+            WriteChange::Emitted => "saved locally",
+            WriteChange::NoOp => "no change written; board has unpublished local state",
+        };
+        messages.push(format!("{prefix} (publication: {pub_name}); {sync}"));
+    }
+    messages
 }
 
 fn require_emitted_id<T>(outcome: &BoardWriteOutcome<T>) -> Result<EventId, Failure> {
@@ -395,4 +427,62 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
         Reply::new(fields.into_value(), lines).first_line_alone(),
         warnings,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exchange_errors_get_one_alias_specific_hint_unless_publication_was_confirmed() {
+        let warning = BoardWriteWarning {
+            code: Code::RemoteRefused,
+            kind: BoardWriteWarningKind::ExchangeFailed,
+            message: "remote says run `bead board sync`".to_owned(),
+        };
+        for (publication, expected) in [
+            (
+                BoardPublication::Unconfirmed,
+                "existing local board writes (publication: unconfirmed); run `bead board sync --board team`: remote says run `bead board sync`",
+            ),
+            (
+                BoardPublication::Unknown,
+                "existing local board writes (publication: unknown); run `bead board sync --board team`: remote says run `bead board sync`",
+            ),
+            (
+                BoardPublication::Confirmed,
+                "published to remote, but post-push follow-up failed: remote says run `bead board sync`",
+            ),
+        ] {
+            let messages = warning_messages(
+                "team",
+                WriteChange::NoOp,
+                publication,
+                std::slice::from_ref(&warning),
+            );
+            assert_eq!(messages, [expected]);
+        }
+    }
+
+    #[test]
+    fn remote_text_cannot_supply_or_rewrite_the_board_recovery_hint() {
+        let detail = "remote reports run `bead board sync` or bead board sync --board team at https://bob:private@example.org/x";
+        let warning = BoardWriteWarning {
+            kind: BoardWriteWarningKind::Detail,
+            code: Code::RemoteRefused,
+            message: detail.to_owned(),
+        };
+        let messages = warning_messages(
+            "team",
+            WriteChange::Emitted,
+            BoardPublication::Unconfirmed,
+            &[warning],
+        );
+        assert_eq!(messages[0], redact_urls_in_text(detail));
+        assert!(!messages[0].contains("private"));
+        assert_eq!(
+            messages[1..],
+            ["saved locally (publication: unconfirmed); run `bead board sync --board team`"]
+        );
+    }
 }

@@ -362,10 +362,12 @@ pub(super) fn invalidate_published_state_or_annotate(
     }
     Error::WithHint {
         source: Box::new(primary),
-        hint: "local publication state could not be invalidated; run `bead board sync` \
+        hint: format!(
+            "local publication state could not be invalidated; run `{}` \
                successfully before `bead board leave --forget` (forced deletion may lose \
-               unpublished data)"
-            .to_owned(),
+               unpublished data)",
+            link.board_sync_command()
+        ),
     }
 }
 

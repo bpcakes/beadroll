@@ -24,16 +24,49 @@ pub enum BoardWriteMode {
     Offline,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct BoardWriteTarget<'a> {
+    pub store: &'a BoardStore,
+    pub alias: Option<&'a str>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoardTxPlan<T> {
     Emit { op: BoardOp, output: T },
     NoOp { output: T },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardWriteWarningKind {
+    Detail,
+    PullFailed,
+    InterruptedBeforePublish,
+    ExchangeFailed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardWriteWarning {
+    pub kind: BoardWriteWarningKind,
     pub code: Code,
     pub message: String,
+}
+
+impl BoardWriteWarning {
+    fn failure(kind: BoardWriteWarningKind, error: &Error) -> Self {
+        Self {
+            kind,
+            code: error.code(),
+            message: error.to_string(),
+        }
+    }
+
+    fn detail(code: Code, message: String) -> Self {
+        Self {
+            kind: BoardWriteWarningKind::Detail,
+            code,
+            message,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -154,17 +187,24 @@ pub fn mutate_board<T>(
     lock_deadline: Deadline,
     build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, Error>,
 ) -> Result<BoardWriteOutcome<T>, Error> {
-    try_mutate_board(store, actor, mode, lock_deadline, build)
+    try_mutate_board(
+        BoardWriteTarget { store, alias: None },
+        actor,
+        mode,
+        lock_deadline,
+        build,
+    )
 }
 
 /// Preserve a caller's typed planning failure while converting transaction errors through `From`.
 pub fn try_mutate_board<T, E: From<Error>>(
-    store: &BoardStore,
+    target: BoardWriteTarget<'_>,
     actor: &ActorMeta,
     mode: BoardWriteMode,
     lock_deadline: Deadline,
     build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, E>,
 ) -> Result<BoardWriteOutcome<T>, E> {
+    let store = target.store;
     let git_env = &store.workspace().settings.git;
     git_env.check().map_err(Error::from)?;
     let effective_deadline = lock_deadline.min(git_env.deadline());
@@ -183,7 +223,7 @@ pub fn try_mutate_board<T, E: From<Error>>(
             sync_need,
         } => {
             return Ok(finish_noop(
-                store,
+                target,
                 PublishRequest {
                     mode,
                     effective_deadline,
@@ -204,12 +244,10 @@ pub fn try_mutate_board<T, E: From<Error>>(
             warnings: post_warnings,
         } => {
             if let Some(err) = &pull_fallback_error {
-                warnings.push(BoardWriteWarning {
-                    code: err.code(),
-                    message: format!(
-                        "could not pull before writing ({err}); saved locally — run `bead board sync`"
-                    ),
-                });
+                warnings.push(BoardWriteWarning::failure(
+                    BoardWriteWarningKind::PullFailed,
+                    err,
+                ));
             }
             warnings.extend(post_warnings);
             (
@@ -225,7 +263,7 @@ pub fn try_mutate_board<T, E: From<Error>>(
     };
 
     Ok(publish_after_append(
-        store,
+        target,
         PublishRequest {
             mode,
             effective_deadline,
@@ -311,24 +349,22 @@ fn append_under_ws_lock<T, E: From<Error>>(
             .hit("board.after-append")
         {
             let err = Error::injected(code, "board.after-append");
-            post_warnings.push(BoardWriteWarning {
-                code: err.code(),
-                message: format!(
-                    "saved locally, but post-append cache refresh was interrupted: {err}"
-                ),
-            });
+            post_warnings.push(BoardWriteWarning::detail(
+                err.code(),
+                format!("saved locally, but post-append cache refresh was interrupted: {err}"),
+            ));
         } else {
             match deferred.board_projection_locked_report(ws_lock) {
                 Ok((refreshed, Some(cache_err))) => {
                     short_id = refreshed
                         .as_ref()
                         .and_then(|proj| proj.message_short_id(&binding.prefix, batch.event_id));
-                    post_warnings.push(BoardWriteWarning {
-                        code: cache_err.code(),
-                        message: format!(
+                    post_warnings.push(BoardWriteWarning::detail(
+                        cache_err.code(),
+                        format!(
                             "saved locally, but failed to update board-projection cache: {cache_err}"
                         ),
-                    });
+                    ));
                 }
                 Ok((refreshed, None)) => {
                     short_id = refreshed
@@ -336,12 +372,12 @@ fn append_under_ws_lock<T, E: From<Error>>(
                         .and_then(|proj| proj.message_short_id(&binding.prefix, batch.event_id));
                 }
                 Err(refresh_err) => {
-                    post_warnings.push(BoardWriteWarning {
-                        code: refresh_err.code(),
-                        message: format!(
+                    post_warnings.push(BoardWriteWarning::detail(
+                        refresh_err.code(),
+                        format!(
                             "saved locally, but failed to refresh board-projection cache: {refresh_err}"
                         ),
-                    });
+                    ));
                 }
             }
         }

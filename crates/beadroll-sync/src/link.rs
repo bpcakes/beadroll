@@ -14,7 +14,9 @@ mod publish;
 mod read;
 mod write;
 
-pub(crate) use board::{BoardFetchDirtyState, BoardManifestPolicy, StagedBoardLinkSpec};
+pub(crate) use board::{
+    BoardFetchDirtyState, BoardManifestPolicy, StagedBoardLinkSpec, board_sync_command,
+};
 pub(crate) use board_cache::{map_endpoint_error, verify_or_rebuild_board_sync_git};
 pub(crate) use board_publish::{BoardBuiltTree, BoardPushResult, init_bare_repo};
 pub(crate) use merge::MergeFacts;

@@ -75,8 +75,16 @@ pub(crate) enum BoardFetchDirtyState {
     MarkFailed,
 }
 
+pub(crate) fn board_sync_command(alias: Option<&str>) -> std::borrow::Cow<'static, str> {
+    match alias {
+        Some(alias) => format!("bead board sync --board {alias}").into(),
+        None => "bead board sync".into(),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct BoardLinkState<'a> {
+    sync_alias: Option<&'a str>,
     pub(crate) witness: BoardTransportWitness<'a>,
     pub(crate) pinned_object_format: ObjectFormat,
     pub(crate) policy: BoardManifestPolicy,
@@ -173,6 +181,7 @@ impl<'a> Link<'a> {
             ws: spec.ws,
             endpoint,
             kind: LinkKind::Board(Box::new(BoardLinkState {
+                sync_alias: None,
                 witness: spec.witness,
                 pinned_object_format: spec.pinned_object_format,
                 policy: spec.policy,
@@ -202,6 +211,19 @@ impl<'a> Link<'a> {
             hashed: Vec::new(),
             reused_trees: Vec::new(),
             retained: Spent::default(),
+        })
+    }
+
+    pub(crate) fn set_board_sync_alias(&mut self, alias: Option<&'a str>) {
+        if let LinkKind::Board(board) = &mut self.kind {
+            board.sync_alias = alias;
+        }
+    }
+
+    pub(crate) fn board_sync_command(&self) -> std::borrow::Cow<'static, str> {
+        board_sync_command(match &self.kind {
+            LinkKind::Board(board) => board.sync_alias,
+            LinkKind::Tracker { .. } => None,
         })
     }
 

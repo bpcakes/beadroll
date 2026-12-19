@@ -186,8 +186,9 @@ impl Link<'_> {
                 JournalFormat::Board => format!(
                     "{shown_ref} on {url} names objects that remote no longer has; retrying will \
                      not help. Every joined machine keeps its own board journal: inspect or repair \
-                     {shown_ref} in that repository, then run `bead board sync` once the ref is \
-                     healthy. git said: {said}"
+                     {shown_ref} in that repository, then run `{}` once the ref is \
+                     healthy. git said: {said}",
+                    self.board_sync_command()
                 ),
             };
             return Err(Error::RemoteDamaged(message));

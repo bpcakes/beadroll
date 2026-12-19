@@ -68,7 +68,10 @@ fn rejected_board_plan_preserves_the_callers_error_and_drops_state_after_unlock(
     let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
     let (result, drops) = super::tests_drops::observe_board(&init.store, || {
         super::try_mutate_board(
-            &init.store,
+            super::BoardWriteTarget {
+                store: &init.store,
+                alias: Some("ops"),
+            },
             &ActorMeta::named("alice"),
             BoardWriteMode::Offline,
             Deadline::Never,

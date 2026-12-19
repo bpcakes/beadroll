@@ -43,7 +43,16 @@ fn exchange_conflict_error(link: &Link<'_>) -> Error {
         String::new()
     };
     Error::SyncConflict(format!(
-        "the remote board kept moving; run `bead board sync` again{detail}"
+        "the remote board kept moving; run `{}` again{detail}",
+        link.board_sync_command()
+    ))
+}
+
+fn uncertain_push_error(link: &Link<'_>, message: &str) -> Error {
+    Error::RemoteUnreachable(format!(
+        "the push did not complete; nothing was lost, run `{}` again \
+         once the cause is fixed: {message}",
+        link.board_sync_command()
     ))
 }
 
@@ -57,6 +66,16 @@ fn tip_change_since(initial: Option<&Oid>, current: &Oid) -> TipChange {
 
 pub fn exchange_board<V: BoardValidator>(
     store: &BoardStore,
+    validator: &mut V,
+    seeded: Option<SeededTip>,
+    lock_deadline: Deadline,
+) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
+    exchange_board_for(store, None, validator, seeded, lock_deadline)
+}
+
+pub(crate) fn exchange_board_for<V: BoardValidator>(
+    store: &BoardStore,
+    alias: Option<&str>,
     validator: &mut V,
     mut seeded: Option<SeededTip>,
     lock_deadline: Deadline,
@@ -80,6 +99,7 @@ pub fn exchange_board<V: BoardValidator>(
         Ok(link) => link,
         Err(err) => return Err(acc.fail(err, BoardPublication::Unconfirmed, None)),
     };
+    link.set_board_sync_alias(alias);
     let mut rebuild = Rebuild::Available;
     let mut attempt: u32 = 1;
     let initial_remote_tip = link.remote_ref_tip().ok().flatten();
@@ -242,12 +262,7 @@ fn execute_and_acknowledge<S>(
         }
         BoardPushResult::Uncertain { message, error } => {
             drop(round_state);
-            let err = error.unwrap_or_else(|| {
-                Error::RemoteUnreachable(format!(
-                    "the push did not complete; nothing was lost, run `bead board sync` again \
-                     once the cause is fixed: {message}"
-                ))
-            });
+            let err = error.unwrap_or_else(|| uncertain_push_error(link, &message));
             Err(std::mem::take(acc).fail(err, BoardPublication::Unknown, link.rebuilt.clone()))
         }
         BoardPushResult::FailedBeforeStart(error) => {

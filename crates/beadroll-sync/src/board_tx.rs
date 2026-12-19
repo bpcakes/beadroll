@@ -28,8 +28,8 @@ pub use batch::{
 pub use inbox::commit_board_inbox;
 pub use rekey::{BoardRekeyCompletion, BoardRekeyOutcome, rekey_board};
 pub use write::{
-    BoardEmitOutcome, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning,
-    emit_board_event, mutate_board, try_mutate_board,
+    BoardEmitOutcome, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteTarget,
+    BoardWriteWarning, BoardWriteWarningKind, emit_board_event, mutate_board, try_mutate_board,
 };
 
 use beadroll_core::board::{BoardCauses, BoardProjection};
@@ -44,17 +44,22 @@ use crate::tx::{BoardValidated, Deferred};
 pub(crate) const OWN_BOARD_CHAIN_BREAK: &str = "this machine's board journal no longer forms one \
     chain: run `bead board rekey` to mint a fresh store replica identity.";
 
-pub(crate) const OWN_BOARD_PREDECESSOR_UNPLACED: &str = "this machine's last board event is \
-    waiting on a missing dependency: run `bead board sync` or `bead board rekey` to recover.";
-
 #[derive(Debug, Default)]
 pub struct BoardStateValidator {
     deferred: Deferred,
+    sync_alias: Option<String>,
 }
 
 impl BoardStateValidator {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn for_alias(alias: Option<&str>) -> Self {
+        Self {
+            sync_alias: alias.map(str::to_owned),
+            ..Self::default()
+        }
     }
 }
 
@@ -74,7 +79,11 @@ impl BoardValidator for BoardStateValidator {
                     "missing board projection during validation".to_owned(),
                 ));
             };
-            checked_board_causes(projection, ws_lock.binding().replica)?;
+            checked_board_causes_for(
+                projection,
+                ws_lock.binding().replica,
+                self.sync_alias.as_deref(),
+            )?;
         }
         guard.into_board_validated()
     }
@@ -88,14 +97,24 @@ fn checked_board_causes(
     projection: &BoardProjection,
     replica: ReplicaId,
 ) -> Result<BoardCauses, Error> {
+    checked_board_causes_for(projection, replica, None)
+}
+
+fn checked_board_causes_for(
+    projection: &BoardProjection,
+    replica: ReplicaId,
+    alias: Option<&str>,
+) -> Result<BoardCauses, Error> {
     let causes = projection.causes_for(replica);
     if causes.has_chain_break {
         return Err(Error::JournalFork(OWN_BOARD_CHAIN_BREAK.to_owned()));
     }
     if !causes.predecessor_placed {
-        return Err(Error::JournalFork(
-            OWN_BOARD_PREDECESSOR_UNPLACED.to_owned(),
-        ));
+        return Err(Error::JournalFork(format!(
+            "this machine's last board event is waiting on a missing dependency: \
+             run `{}` or `bead board rekey` to recover.",
+            crate::link::board_sync_command(alias)
+        )));
     }
     Ok(causes)
 }

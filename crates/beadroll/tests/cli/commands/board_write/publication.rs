@@ -28,6 +28,15 @@ fn assert_publication_warning(
         warn_msg.contains(expected_sync_cmd),
         "warning must name {expected_sync_cmd}: {warn_doc:?}"
     );
+    assert!(!warn_msg.contains("run `bead board sync`"), "{warn_msg}");
+    if expected_publication == "unknown" {
+        assert!(
+            warn_msg.contains(&format!(
+                "run `{expected_sync_cmd}` again once the cause is fixed"
+            )),
+            "{warn_msg}"
+        );
+    }
 }
 
 #[test]
