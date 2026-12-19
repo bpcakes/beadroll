@@ -349,51 +349,58 @@ pub(crate) fn merge_board_segments(
         local_by_replica,
         merge_fork_stamp: None,
     };
-    for (replica, segments) in remote_by_replica {
-        if !scope.includes(replica) {
-            continue;
-        }
-        ws.settings.git.check()?;
-        let divergent_file = match work.local_by_replica.get(&replica) {
-            Some(local_files) => {
-                classify_replica_filename_relation(tip, replica, local_files, &segments)?
+    let merged = remote_by_replica
+        .into_iter()
+        .try_for_each(|(replica, segments)| {
+            if !scope.includes(replica) {
+                return Ok(());
             }
-            None => None,
-        };
-        if let Some(from_file) = divergent_file {
-            if replica == binding.replica {
-                return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
-            }
-            archive_foreign_from(
-                link,
-                replica,
-                Bound::Included(&from_file),
-                &segments,
-                &local,
-                &mut work,
-            )?;
-        }
-        let mut iter = segments.iter().peekable();
-        while let Some((file, &(path, remote_oid))) = iter.next() {
-            let remote_has_higher = iter.peek().is_some();
-            merge_one_segment(
-                link,
-                tip,
-                binding,
-                SegmentEntry {
-                    path,
-                    file,
+            ws.settings.git.check()?;
+            let divergent_file = match work.local_by_replica.get(&replica) {
+                Some(local_files) => {
+                    classify_replica_filename_relation(tip, replica, local_files, &segments)?
+                }
+                None => None,
+            };
+            if let Some(from_file) = divergent_file {
+                if replica == binding.replica {
+                    return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
+                }
+                archive_foreign_from(
+                    link,
                     replica,
-                    remote_oid,
-                    remote_has_higher,
-                },
-                &segments,
-                &local,
-                &mut work,
-            )?;
-        }
+                    Bound::Included(&from_file),
+                    &segments,
+                    &local,
+                    &mut work,
+                )?;
+            }
+            let mut iter = segments.iter().peekable();
+            while let Some((file, &(path, remote_oid))) = iter.next() {
+                let remote_has_higher = iter.peek().is_some();
+                merge_one_segment(
+                    link,
+                    tip,
+                    binding,
+                    SegmentEntry {
+                        path,
+                        file,
+                        replica,
+                        remote_oid,
+                        remote_has_higher,
+                    },
+                    &segments,
+                    &local,
+                    &mut work,
+                )?;
+            }
+            Ok(())
+        });
+    // A rebuild can retry this merge and skip the segments already installed by this attempt.
+    if matches!(merged, Ok(()) | Err(Error::SyncRepoDamaged(_))) {
+        work.unflushed.flush(&ws.settings.failpoints)?;
     }
-    work.unflushed.flush(&ws.settings.failpoints)?;
+    merged?;
     link.save_memo();
 
     Ok(BoardMergeResult {

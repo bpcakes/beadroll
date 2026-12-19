@@ -16,23 +16,13 @@ use crate::board_sync::pull::{
 };
 use crate::error::Error;
 use crate::link::{Link, SyncDirection};
-use crate::synchronise::Rebuild;
 
 pub(super) struct FetchedForRekey {
     pub(super) tip: Oid,
     pub(super) listing: Vec<TreeEntry>,
-    pub(super) remote_segments: BTreeMap<ReplicaId, Vec<SegmentData>>,
+    pub(super) remote_old: Vec<SegmentData>,
     pub(super) remote_replicas: BTreeSet<ReplicaId>,
     pub(super) clear_uncertain: RekeyClearUncertain,
-    pub(super) rebuilt: Option<String>,
-}
-
-struct FetchedOnce {
-    tip: Oid,
-    listing: Vec<TreeEntry>,
-    remote_segments: BTreeMap<ReplicaId, Vec<SegmentData>>,
-    remote_replicas: BTreeSet<ReplicaId>,
-    clear_uncertain: RekeyClearUncertain,
 }
 
 pub(super) fn fetch_remote_for_rekey(
@@ -42,36 +32,9 @@ pub(super) fn fetch_remote_for_rekey(
     force: ForceMode,
 ) -> Result<FetchedForRekey, Error> {
     let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-    let mut rebuild = Rebuild::Available;
-    loop {
-        match fetch_remote_once(store, &mut link, binding, force) {
-            Ok(once) => {
-                return Ok(FetchedForRekey {
-                    tip: once.tip,
-                    listing: once.listing,
-                    remote_segments: once.remote_segments,
-                    remote_replicas: once.remote_replicas,
-                    clear_uncertain: once.clear_uncertain,
-                    rebuilt: link.rebuilt.clone(),
-                });
-            }
-            Err(err) if rebuild.consume_for_damage(&err) => {
-                link.rebuild()?;
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-fn fetch_remote_once(
-    store: &BoardStore,
-    link: &mut Link<'_>,
-    binding: &BoardBinding,
-    force: ForceMode,
-) -> Result<FetchedOnce, Error> {
-    let (round_tip, listing) = fetch_and_list_round(store, link, binding, None)?;
+    let (round_tip, listing) = fetch_and_list_round(store, &mut link, binding, None)?;
     let tip = round_tip.into_oid();
-    let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
+    let reconciled = reconcile_uncertain_push(&mut link, binding, &tip, store.dir())?;
     let clear_uncertain = match reconciled {
         ReconciledUncertain::None => RekeyClearUncertain::Keep,
         ReconciledUncertain::AcceptedClear(_) | ReconciledUncertain::DisplacedClear(_) => {
@@ -97,7 +60,7 @@ fn fetch_remote_once(
         },
     };
 
-    let mut remote_segments: BTreeMap<ReplicaId, Vec<SegmentData>> = BTreeMap::new();
+    let mut remote_old = Vec::new();
     for entry in &listing {
         let Ok(path) = std::str::from_utf8(&entry.path) else {
             continue;
@@ -105,28 +68,21 @@ fn fetch_remote_once(
         let Some(parsed) = JournalPath::canonical(path) else {
             continue;
         };
-        if parsed.kind != JournalOrder::Sequenced {
+        if parsed.kind != JournalOrder::Sequenced || parsed.replica != binding.replica {
             continue;
         }
         let blob = link.blob(&tip, &entry.oid)?;
-        let bytes = complete_board_prefix(&blob);
-        remote_segments
-            .entry(parsed.replica)
-            .or_default()
-            .push(SegmentData {
-                file: parsed.file.to_owned(),
-                bytes,
-            });
+        remote_old.push(SegmentData {
+            file: parsed.file.to_owned(),
+            bytes: complete_board_prefix(&blob),
+        });
     }
-    for segs in remote_segments.values_mut() {
-        segs.sort_unstable_by(|a, b| a.file.cmp(&b.file));
-    }
-    let remote_replicas = link.listed_board_replicas();
-    Ok(FetchedOnce {
+    remote_old.sort_unstable_by(|a, b| a.file.cmp(&b.file));
+    Ok(FetchedForRekey {
         tip,
         listing,
-        remote_segments,
-        remote_replicas,
+        remote_old,
+        remote_replicas: link.listed_board_replicas(),
         clear_uncertain,
     })
 }
@@ -208,12 +164,11 @@ pub(super) fn group_quarantined_files(
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
     use std::path::Path;
 
     use beadroll_core::board::DEFAULT_BOARD_REF;
     use beadroll_git::{Deadline, ObjectFormat};
-    use beadroll_test_support::git_command;
+    use beadroll_test_support::{plumbing_in, replace_loose_object, unpack_objects};
 
     use super::*;
     use crate::board_sync::init_board;
@@ -222,33 +177,72 @@ mod tests {
     };
 
     fn git_remote(remote: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> String {
-        let mut cmd = git_command();
-        cmd.arg("--git-dir")
-            .arg(remote)
-            .env("GIT_AUTHOR_NAME", "bead")
-            .env("GIT_AUTHOR_EMAIL", "bead@localhost")
-            .env("GIT_COMMITTER_NAME", "bead")
-            .env("GIT_COMMITTER_EMAIL", "bead@localhost")
-            .args(args);
-        let out = if let Some(bytes) = stdin_bytes {
-            cmd.stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped());
-            let mut child = cmd.spawn().unwrap();
-            child.stdin.take().unwrap().write_all(bytes).unwrap();
-            child.wait_with_output().unwrap()
-        } else {
-            cmd.output().unwrap()
-        };
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
+        plumbing_in(remote, args, stdin_bytes).trim().to_owned()
+    }
+
+    fn publish_segments(
+        remote: &Path,
+        own: ReplicaId,
+        empty_rep: ReplicaId,
+        foreign: ReplicaId,
+    ) -> (String, String) {
+        let parent_tip = git_remote(remote, &["rev-parse", DEFAULT_BOARD_REF], None);
+        let manifest_oid = git_remote(
+            remote,
+            &["rev-parse", &format!("{parent_tip}:manifest.json")],
+            None,
         );
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        let empty_tree = git_remote(remote, &["mktree"], Some(b""));
+        let blob =
+            |bytes: &[u8]| git_remote(remote, &["hash-object", "-w", "--stdin"], Some(bytes));
+        let own_oid = blob(b"{}\n");
+        let foreign_oid = blob(b"{\"foreign\":true}\n");
+        let first = format!("100644 blob {own_oid}\t000001.jsonl\n");
+        let own_tree = git_remote(remote, &["mktree"], Some(first.as_bytes()));
+        let foreign_tree = git_remote(
+            remote,
+            &["mktree"],
+            Some(format!("{first}100644 blob {foreign_oid}\t000002.jsonl\n").as_bytes()),
+        );
+        let events_tree = git_remote(
+            remote,
+            &["mktree"],
+            Some(
+                format!(
+                    "040000 tree {empty_tree}\t{empty_rep}\n040000 tree {own_tree}\t{own}\n040000 tree {foreign_tree}\t{foreign}\n"
+                )
+                .as_bytes(),
+            ),
+        );
+        let root_tree = git_remote(
+            remote,
+            &["mktree"],
+            Some(
+                format!(
+                    "040000 tree {events_tree}\tevents\n100644 blob {manifest_oid}\tmanifest.json\n"
+                )
+                .as_bytes(),
+            ),
+        );
+        let commit = git_remote(
+            remote,
+            &[
+                "commit-tree",
+                &root_tree,
+                "-p",
+                &parent_tip,
+                "-m",
+                "replica trees",
+            ],
+            None,
+        );
+        git_remote(remote, &["update-ref", DEFAULT_BOARD_REF, &commit], None);
+
+        (own_oid, foreign_oid)
     }
 
     #[test]
-    fn fetch_remote_for_rekey_collects_empty_remote_replica_directories() {
+    fn rekey_keeps_only_own_blobs_but_reserves_all_remote_replica_ids() {
         let dir = TestDir::new();
         let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
         let checkout = init_sha1_checkout(dir.path());
@@ -259,50 +253,54 @@ mod tests {
         )
         .unwrap();
 
-        let empty_rep = ReplicaId::parse("deadbeef").unwrap();
-        let parent_tip = git_remote(&remote, &["rev-parse", DEFAULT_BOARD_REF], None);
-        let manifest_oid = git_remote(
-            &remote,
-            &["rev-parse", &format!("{parent_tip}:manifest.json")],
-            None,
-        );
-        let empty_tree = git_remote(&remote, &["mktree"], Some(b""));
-        let events_tree = git_remote(
-            &remote,
-            &["mktree"],
-            Some(format!("040000 tree {empty_tree}\t{empty_rep}\n").as_bytes()),
-        );
-        let root_tree = git_remote(
-            &remote,
-            &["mktree"],
-            Some(
-                format!(
-                    "040000 tree {events_tree}\tevents\n100644 blob {manifest_oid}\tmanifest.json\n"
-                )
-                .as_bytes(),
-            ),
-        );
-        let commit = git_remote(
-            &remote,
-            &[
-                "commit-tree",
-                &root_tree,
-                "-p",
-                &parent_tip,
-                "-m",
-                "empty dir",
-            ],
-            None,
-        );
-        git_remote(&remote, &["update-ref", DEFAULT_BOARD_REF, &commit], None);
+        let own = init.binding.replica;
+        let id = u32::from_str_radix(own.as_str(), 16).unwrap();
+        let empty_rep = ReplicaId::from_u32(id ^ 1);
+        let foreign = ReplicaId::from_u32(id ^ 2);
+        let (own_oid, foreign_oid) = publish_segments(&remote, own, empty_rep, foreign);
 
         let tlock = init.store.lock_transport(Deadline::Never, None).unwrap();
         let fetched =
             fetch_remote_for_rekey(&init.store, &tlock, tlock.binding(), ForceMode::Safe).unwrap();
-        assert!(!fetched.remote_segments.contains_key(&empty_rep));
-        assert!(
-            fetched.remote_replicas.contains(&empty_rep),
-            "empty remote replica directory must be excluded from new replica minting"
+        assert_eq!(
+            fetched.remote_replicas,
+            BTreeSet::from([empty_rep, own, foreign])
+        );
+        assert_eq!(fetched.remote_old.len(), 1);
+        assert_eq!(fetched.remote_old[0].bytes, b"{}\n");
+
+        // A bad foreign blob is first needed by merge. It must still get one cache rebuild.
+        let cache = init.store.sync_git_dir();
+        unpack_objects(&cache);
+        replace_loose_object(&cache, &foreign_oid, &own_oid);
+        fetch_remote_for_rekey(&init.store, &tlock, tlock.binding(), ForceMode::Safe).unwrap();
+        drop(tlock);
+        let failing = BoardStore::open(
+            detached_settings(&home, &checkout, Some("dir-flush:000001.jsonl=errno(EIO)")),
+            init.store.dir_name(),
+            &init.binding.generation,
+        )
+        .unwrap();
+        let err =
+            super::super::rekey_board(&failing, ForceMode::Safe, Deadline::Never).unwrap_err();
+        assert!(err.to_string().contains(foreign.as_str()), "{err}");
+        assert_eq!(
+            init.store.lock_ws(Deadline::Never, None).unwrap().binding(),
+            &init.binding
+        );
+        let foreign_dir = init.store.workspace().events_dir.join(foreign.as_str());
+        assert_eq!(
+            std::fs::read(foreign_dir.join("000001.jsonl")).unwrap(),
+            b"{}\n"
+        );
+        assert!(!foreign_dir.join("000002.jsonl").exists());
+
+        let result =
+            super::super::rekey_board(&init.store, ForceMode::Safe, Deadline::Never).unwrap();
+        assert!(result.rebuilt.is_some());
+        assert_eq!(
+            std::fs::read(foreign_dir.join("000002.jsonl")).unwrap(),
+            b"{\"foreign\":true}\n"
         );
     }
 }

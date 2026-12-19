@@ -20,6 +20,7 @@ use crate::board_sync::probe::mint_board_replica;
 use crate::board_sync::pull::{recover_pending_rekey_under_transport, verify_binding_unchanged};
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, SyncDirection};
+use crate::synchronise::Rebuild;
 use crate::tx::{Deferred, with_board_lock_deferred};
 use commit::{CommitInputs, PlannedRekey, commit_and_finish_rekey, merge_foreign_before_commit};
 use prep::{
@@ -64,37 +65,50 @@ pub fn rekey_board(
     recover_pending_rekey_under_transport(store, &transport_lock, effective_deadline, cancel)?;
     let binding = transport_lock.binding().clone();
 
-    // Phase A (outside ws.lock, under transport.lock): fetch fresh tip and read remote segments.
-    let fetched = fetch_remote_for_rekey(store, &transport_lock, &binding, force)?;
-
-    // Phase B + C (single ws.lock under transport.lock): diff own replica, merge foreign
-    // replicas, plan against actual post-merge state, stage, commit binding.json, recover, finish.
     let mut merge_acc = BoardMergeAcc::default();
     let mut warnings = Vec::new();
-    let committed =
-        with_board_lock_deferred(store, effective_deadline, cancel, |ws_lock, deferred| {
-            verify_binding_unchanged(ws_lock.binding(), &binding)?;
-            let planned = plan_and_merge_foreign_under_ws_lock(
-                store,
-                &transport_lock,
-                ws_lock,
-                deferred,
-                &fetched,
-                &mut merge_acc,
-            )?;
-            commit_and_finish_rekey(
-                CommitInputs {
-                    store,
-                    fetched: &fetched,
-                    planned,
-                },
-                &mut transport_lock,
-                ws_lock,
-                deferred,
-                &mut merge_acc,
-                &mut warnings,
-            )
-        })?;
+    let mut rebuild = Rebuild::Available;
+    let mut rebuilt = None;
+    let committed = loop {
+        // Foreign blobs are first read during merge. Retry cache damage only before commit,
+        // after releasing ws.lock, and keep the accounting for any segments already merged.
+        let result =
+            fetch_remote_for_rekey(store, &transport_lock, &binding, force).and_then(|fetched| {
+                with_board_lock_deferred(store, effective_deadline, cancel, |ws_lock, deferred| {
+                    verify_binding_unchanged(ws_lock.binding(), &binding)?;
+                    let planned = plan_and_merge_foreign_under_ws_lock(
+                        store,
+                        &transport_lock,
+                        ws_lock,
+                        deferred,
+                        &fetched,
+                        &mut merge_acc,
+                    )?;
+                    commit_and_finish_rekey(
+                        CommitInputs {
+                            store,
+                            fetched: &fetched,
+                            planned,
+                        },
+                        &mut transport_lock,
+                        ws_lock,
+                        deferred,
+                        &mut merge_acc,
+                        &mut warnings,
+                    )
+                })
+            });
+        match result {
+            Err(err)
+                if transport_lock.binding() == &binding && rebuild.consume_for_damage(&err) =>
+            {
+                let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
+                link.rebuild()?;
+                rebuilt = link.rebuilt.take();
+            }
+            result => break result?,
+        }
+    };
 
     let repacked = if committed.completion == BoardRekeyCompletion::Complete
         && merge_acc.progress == MergeProgress::Merged
@@ -125,7 +139,7 @@ pub fn rekey_board(
         pulled: merge_acc.pulled,
         forks: merge_acc.forks,
         repacked,
-        rebuilt: fetched.rebuilt,
+        rebuilt,
         warnings,
     })
 }
@@ -146,10 +160,7 @@ fn plan_and_merge_foreign_under_ws_lock(
         old_replica,
         &mut local_old,
     )?;
-    let remote_old = fetched
-        .remote_segments
-        .get(&old_replica)
-        .map_or(&[][..], Vec::as_slice);
+    let remote_old = &fetched.remote_old;
     let old_diff = deferred.hold_slot(diff_replica_segments(&local_old, remote_old));
     let Some(old_diff_ref) = old_diff.as_ref() else {
         return Err(Error::Validation(
@@ -203,7 +214,6 @@ fn plan_and_merge_foreign_under_ws_lock(
 
     let mut avoid = local_replicas;
     avoid.insert(old_replica);
-    avoid.extend(fetched.remote_segments.keys().copied());
     avoid.extend(fetched.remote_replicas.iter().copied());
     let new_replica = mint_board_replica(&avoid)?;
 
