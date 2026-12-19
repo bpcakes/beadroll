@@ -8,7 +8,7 @@ use beadroll_core::board::{
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, ObjectFormat};
 
-use super::tests::{install_board, test_settings};
+use super::tests::{install_board, locked_projection, test_settings};
 use super::*;
 use crate::settings::Settings;
 
@@ -319,7 +319,7 @@ fn first_ever_commit_preserves_plan_time_baseline_across_concurrent_offline_post
     );
 
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
-    let fresh_proj = load_board_projection_locked(&lock).unwrap();
+    let fresh_proj = locked_projection(&lock);
     let committed = commit_board_inbox_delivery_locked(
         &lock,
         &fresh_proj,
@@ -350,7 +350,7 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
     let base_ms = 100 * DAY_MS;
     let (_t1, _t2) = append_two_threads(&store, base_ms);
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
-    let proj = load_board_projection_locked(&lock).unwrap();
+    let proj = locked_projection(&lock);
 
     let georg = BoardCaller::by_handle("georg").unwrap();
     let sess_stale_1 = BoardCaller::by_session("claude", "old-1", "claude-beadroll").unwrap();

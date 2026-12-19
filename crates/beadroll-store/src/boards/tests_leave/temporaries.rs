@@ -1,3 +1,4 @@
+use super::super::tests::locked_projection;
 use super::*;
 
 #[test]
@@ -82,7 +83,7 @@ fn locked_scans_clean_only_abandoned_board_files() {
     assert!(removed.iter().all(|path| path.exists()));
     let _reg = BoardRegistryLock::acquire(&settings, Deadline::Never, None).unwrap();
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
-    load_board_projection_locked(&lock).unwrap();
+    locked_projection(&lock);
     for path in removed {
         assert!(!path.exists(), "{}", path.display());
     }

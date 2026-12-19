@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt as _;
 
 use beadroll_core::board::{
-    BOARD_MAX_EVENT_BYTES, DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData,
+    BOARD_MAX_EVENT_BYTES, BoardJournal, DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData,
 };
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat};
@@ -328,7 +328,7 @@ fn assert_old_cleanup_complete(
 }
 
 #[test]
-fn load_board_projection_locked_report_surfaces_cache_write_failure_without_losing_projection() {
+fn a_failed_cache_write_preserves_the_replayed_projection_and_journal() {
     let tmp = tempfile::tempdir().unwrap();
     let mut base = (*test_settings(tmp.path())).clone();
     base.build = Some("test-build".to_owned());
@@ -345,6 +345,7 @@ fn load_board_projection_locked_report_surfaces_cache_write_failure_without_losi
 
     // Replace board-projection with a directory so cache write fails cleanly.
     std::fs::create_dir(board_projection_path(&store)).unwrap();
+    let mut journal = BoardJournal::new();
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     append_board_events_locked(
         &ws_lock,
@@ -352,7 +353,9 @@ fn load_board_projection_locked_report_surfaces_cache_write_failure_without_losi
     )
     .unwrap();
 
-    let (proj, cache_err) = load_board_projection_locked_report(&ws_lock).unwrap();
+    let (proj, cache_err) = load_board_projection_locked_into(&ws_lock, &mut journal).unwrap();
+    drop(ws_lock);
+    assert_eq!(proj, journal.replay());
     assert_eq!(proj.threads().len(), 1);
     assert!(
         cache_err.is_some(),

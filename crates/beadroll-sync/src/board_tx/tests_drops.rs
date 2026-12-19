@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use beadroll_core::board::{
-    ActorMeta, BoardCaller, BoardCursor, BoardEvent, BoardInboxDelta, BoardOp, DEFAULT_THREAD_KIND,
-    encode_board_event,
+    ActorMeta, BoardCaller, BoardCursor, BoardEvent, BoardInboxDelta, BoardJournal, BoardOp,
+    DEFAULT_THREAD_KIND, encode_board_event,
 };
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, ObjectFormat};
 use beadroll_store::{
     BoardStore, ForceMode, LockState, append_board_events_locked, layout,
-    load_board_projection_locked, uuid7,
+    load_board_projection_locked_into, uuid7,
 };
 use beadroll_test_support::{Gate, wait_until};
 
@@ -127,8 +127,9 @@ fn open_op(body: &str) -> BoardOp {
 fn board_drop_probe_detects_direct_projection_drop_inside_ws_lock() {
     let (_dir, store) = setup_board(None);
     let ((), states) = observe_board(&store, || {
+        let mut journal = BoardJournal::new();
         let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
-        let proj = load_board_projection_locked(&ws_lock).unwrap();
+        let (proj, _) = load_board_projection_locked_into(&ws_lock, &mut journal).unwrap();
         let probe = board_drop_probe(&store).unwrap();
         drop(proj);
         drop(probe);

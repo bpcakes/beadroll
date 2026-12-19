@@ -243,33 +243,9 @@ pub fn read_board_segments_with_repair_nofollow(
     Ok(by_replica)
 }
 
-#[derive(Debug)]
-pub struct LoadedBoardProjection {
-    pub projection: BoardProjection,
-    pub journal: Option<BoardJournal>,
-    pub cache_error: Option<Error>,
-}
-
-/// Load a board projection while holding `ws.lock`: uses a validated `board-projection` snapshot
-/// cache when current, otherwise replays segments and atomically refreshes `board-projection`
-/// without fsync.
-pub fn load_board_projection_locked(lock: &BoardWsLock<'_>) -> Result<BoardProjection, Error> {
-    let loaded = load_board_projection_locked_with_journal(lock)?;
-    Ok(loaded.projection)
-}
-
-/// Same as [`load_board_projection_locked`], additionally reporting any non-fatal cache save
-/// failure so callers (such as durable post-append mutations) can warn without discarding state.
-pub fn load_board_projection_locked_report(
-    lock: &BoardWsLock<'_>,
-) -> Result<(BoardProjection, Option<Error>), Error> {
-    let loaded = load_board_projection_locked_with_journal(lock)?;
-    Ok((loaded.projection, loaded.cache_error))
-}
-
-/// Same as [`load_board_projection_locked_report`], populating the caller-provided `journal`
-/// in place on cache miss so a deferred owner retains all partially read segments even if reading
-/// a later segment fails under `ws.lock`.
+/// Load the current cached projection or replay into the caller's empty journal. Retain the
+/// journal until after releasing `ws.lock`, including on a partial read. Cache write failures
+/// are returned separately so callers can keep the replayed projection.
 pub fn load_board_projection_locked_into(
     lock: &BoardWsLock<'_>,
     journal: &mut BoardJournal,
@@ -304,20 +280,6 @@ pub fn load_board_projection_locked_into(
         None
     };
     Ok((projection, cache_error))
-}
-
-/// Same as [`load_board_projection_locked_report`], additionally returning any [`BoardJournal`]
-/// constructed during replay so callers can defer dropping it until after `ws.lock` releases.
-pub fn load_board_projection_locked_with_journal(
-    lock: &BoardWsLock<'_>,
-) -> Result<LoadedBoardProjection, Error> {
-    let mut journal = BoardJournal::new();
-    let (projection, cache_error) = load_board_projection_locked_into(lock, &mut journal)?;
-    Ok(LoadedBoardProjection {
-        projection,
-        journal: Some(journal),
-        cache_error,
-    })
 }
 
 struct ReadSegments {

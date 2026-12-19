@@ -8,7 +8,7 @@ use beadroll_git::{Deadline, ObjectFormat};
 use beadroll_test_support::{Gate, wait_until};
 use rustix::fs::AtFlags;
 
-use super::tests::{install_board, test_settings_with_failpoints};
+use super::tests::{install_board, locked_projection, test_settings_with_failpoints};
 use super::*;
 use crate::settings::Settings;
 
@@ -99,7 +99,7 @@ fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_cont
 
     // 2. Locked load replays and writes 0600 board-projection WITHOUT fsync.
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
-    let locked = load_board_projection_locked(&lock).unwrap();
+    let locked = locked_projection(&lock);
     assert_eq!(locked, ro);
     assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
     assert!(board_projection_path(&store).exists());
@@ -120,7 +120,7 @@ fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_cont
     let ro_hit = load_board_projection_readonly(&store).unwrap();
     assert_eq!(ro_hit, ro);
     assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
-    let locked_hit = load_board_projection_locked(&lock).unwrap();
+    let locked_hit = locked_projection(&lock);
     assert_eq!(locked_hit, ro);
     assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
 }
@@ -166,7 +166,7 @@ fn board_projection_unsettled_cache_runs_content_sum_while_settled_trusts_file_k
     };
     rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
-    let locked = load_board_projection_locked(&lock).unwrap();
+    let locked = locked_projection(&lock);
     assert_eq!(settings.failpoints.hits("journal.before-read"), 1);
 
     // Construct a cache whose FileKey is IDENTICAL to the untouched segment on disk but whose
@@ -263,9 +263,9 @@ fn board_projection_recovers_from_corrupt_cache_and_invalidates_valid_cache_on_b
     rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
     {
         let lock_v1 = store_v1.lock_ws(Deadline::Never, None).unwrap();
-        let _ = load_board_projection_locked(&lock_v1).unwrap();
+        let _ = locked_projection(&lock_v1);
         assert_eq!(settings_v1.failpoints.hits("journal.before-read"), 1);
-        let _ = load_board_projection_locked(&lock_v1).unwrap();
+        let _ = locked_projection(&lock_v1);
         assert_eq!(settings_v1.failpoints.hits("journal.before-read"), 1);
     }
 
@@ -283,11 +283,11 @@ fn board_projection_recovers_from_corrupt_cache_and_invalidates_valid_cache_on_b
     .unwrap();
     {
         let lock_v2 = store_v2.lock_ws(Deadline::Never, None).unwrap();
-        let rebuilt = load_board_projection_locked(&lock_v2).unwrap();
+        let rebuilt = locked_projection(&lock_v2);
         assert_eq!(rebuilt.message(t1).unwrap().body, "hello");
         assert_eq!(settings_v2.failpoints.hits("journal.before-read"), 1);
         // Once rebuilt for build-v2, subsequent build-v2 loads hit the cache!
-        let hit_v2 = load_board_projection_locked(&lock_v2).unwrap();
+        let hit_v2 = locked_projection(&lock_v2);
         assert_eq!(hit_v2.message(t1).unwrap().body, "hello");
         assert_eq!(settings_v2.failpoints.hits("journal.before-read"), 1);
     }
@@ -327,7 +327,7 @@ fn board_projection_strips_torn_tail_and_rejects_symlink_segments() {
 
     // Torn tail is stripped on replay and NOT cached until repaired.
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
-    let proj = load_board_projection_locked(&lock).unwrap();
+    let proj = locked_projection(&lock);
     assert_eq!(proj.threads().len(), 1);
     assert!(proj.diagnostics().is_empty());
     assert!(!board_projection_path(&store).exists());
@@ -391,7 +391,7 @@ fn board_projection_loads_many_replicas_with_bounded_file_descriptors() {
     drop(pinned);
 
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
-    let loaded = load_board_projection_locked(&lock).unwrap();
+    let loaded = locked_projection(&lock);
     assert_eq!(loaded.threads().len(), 300);
     let cached = load_board_projection_readonly(&store).unwrap();
     assert_eq!(cached.threads().len(), 300);

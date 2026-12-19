@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use beadroll_core::board::{
-    BOARD_FORMAT, BOARD_KIND_CURRENT, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, board_store_id,
+    BOARD_FORMAT, BOARD_KIND_CURRENT, BoardJournal, BoardProjection, DEFAULT_BOARD_PREFIX,
+    DEFAULT_BOARD_REF, board_store_id,
 };
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
@@ -20,6 +21,12 @@ use crate::projection::{projection, projection_replayed};
 use crate::recap::home_stores;
 use crate::settings::Settings;
 use crate::testing::failpoints;
+
+pub(super) fn locked_projection(lock: &BoardWsLock<'_>) -> BoardProjection {
+    load_board_projection_locked_into(lock, &mut BoardJournal::new())
+        .unwrap()
+        .0
+}
 
 pub(super) fn test_settings(home: &Path) -> Arc<Settings> {
     test_settings_with_failpoints(home, None)
