@@ -8,12 +8,11 @@ use std::path::{Path, PathBuf};
 use beadroll_git::{Cancel, Deadline, Env, IoError, realpath};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 
-use super::dir_io::{open_pinned_regular_at, read_bounded_regular_at};
+use super::dir_io::read_bounded_regular_at;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::temp::{TempFile, TempName};
 use crate::fs::{LockIdentity, LockedFile, fsync};
-use crate::memo::FileKey;
 
 const MAX_ANCESTOR_STEPS: usize = 256;
 
@@ -105,11 +104,12 @@ impl PinnedCursorDir {
         )
     }
 
-    pub fn lock_sibling(
+    pub fn lock_and_read(
         &self,
         deadline: Deadline,
         cancel: Option<&Cancel>,
-    ) -> Result<LockedCursorFile<'_>, Error> {
+        max_bytes: usize,
+    ) -> Result<(LockedCursorFile<'_>, Option<Vec<u8>>), Error> {
         let lock_path = self.dir_path.join(&self.lock_name);
         let lock = LockedFile::open_sibling_until(
             &self.dir_fd,
@@ -119,8 +119,9 @@ impl PinnedCursorDir {
             cancel,
             || self.check_location(),
         )?;
-        self.check_location()?;
-        Ok(LockedCursorFile { cursor: self, lock })
+        let guard = LockedCursorFile { cursor: self, lock };
+        let bytes = guard.read(max_bytes)?;
+        Ok((guard, bytes))
     }
 }
 
@@ -141,7 +142,7 @@ impl LockedCursorFile<'_> {
         dir.check_location()
     }
 
-    pub fn read(&self, max_bytes: usize) -> Result<Option<Vec<u8>>, Error> {
+    fn read(&self, max_bytes: usize) -> Result<Option<Vec<u8>>, Error> {
         self.verify()?;
         let cursor = self.cursor;
         let path = &cursor.display_path;
@@ -165,13 +166,6 @@ impl LockedCursorFile<'_> {
         )
     }
 
-    pub fn matches(&self, key: &FileKey) -> bool {
-        self.verify().is_ok()
-            && open_pinned_regular_at(&self.cursor.dir_fd, &self.cursor.file_name)
-                .and_then(|file| file.metadata())
-                .is_ok_and(|meta| FileKey::of_meta(&meta).as_ref() == Some(key))
-    }
-
     fn verify_target(&self) -> Result<(), Error> {
         self.verify()?;
         check_regular_or_absent(
@@ -187,7 +181,7 @@ impl LockedCursorFile<'_> {
         bytes: &[u8],
         failpoints: &Failpoints,
         batch_limits: Option<&Env>,
-    ) -> Result<Option<FileKey>, Error> {
+    ) -> Result<(), Error> {
         self.verify_target()?;
         let cursor = self.cursor;
         let name = Path::new(&cursor.file_name);
@@ -201,9 +195,6 @@ impl LockedCursorFile<'_> {
         file.write_all(bytes)
             .map_err(|err| IoError::at(&err, &tmp_path))?;
         fsync(&file, &tmp_path)?;
-        let file_key = || file.metadata().ok().as_ref().and_then(FileKey::of_meta);
-        let prepared = file_key();
-
         failpoints.hit("wait.cursor.before-rename");
         self.verify_target()?;
         if let Some(limits) = batch_limits {
@@ -211,17 +202,11 @@ impl LockedCursorFile<'_> {
         }
         tmp.rename(name)
             .map_err(|err| IoError::at(&err, &cursor.display_path))?;
-        // Rename may change ctime. Capture the installed inode before any later writer can
-        // supply a key for bytes other than the ones this caller encoded.
-        let installed = file_key().filter(|key| {
-            key.byte_len() == bytes.len() as u64
-                && prepared.is_some_and(|prior| prior.written() == key.written())
-        });
         drop(file);
         failpoints.hit("wait.cursor.after-rename");
         rustix::fs::fsync(&cursor.dir_fd)
             .map_err(|err| IoError::at(&io::Error::from(err), &cursor.dir_path))?;
-        Ok(installed)
+        Ok(())
     }
 }
 

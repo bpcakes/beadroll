@@ -69,14 +69,18 @@ impl BoardCursor {
             if !Self::shed_encoded_dependencies(value) {
                 return false;
             }
-            let per_thread = self.threads.values_mut().flat_map(|tc| &mut tc.heads);
-            for head in self.baseline_heads.iter_mut().chain(per_thread) {
-                head.deps.clear();
-            }
+            self.clear_dependency_hints();
             true
         })?
         .ok_or(CursorError::TooLarge { max_bytes })?;
         Ok((self, bytes))
+    }
+
+    pub(in super::super) fn clear_dependency_hints(&mut self) {
+        let per_thread = self.threads.values_mut().flat_map(|tc| &mut tc.heads);
+        for head in self.baseline_heads.iter_mut().chain(per_thread) {
+            head.deps.clear();
+        }
     }
 }
 

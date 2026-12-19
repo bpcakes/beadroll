@@ -149,14 +149,17 @@ pub struct WaitCursorFile {
     pub boards: BTreeMap<BoardKey, BoardWatchState>,
 }
 
-pub fn encode_wait_cursor_file(file: &WaitCursorFile) -> Result<Vec<u8>, WatchCursorError> {
+/// Return the state actually saved, including any compaction of optional dependency hints.
+pub fn encode_wait_cursor_file(
+    file: WaitCursorFile,
+) -> Result<(WaitCursorFile, Vec<u8>), WatchCursorError> {
     encode_wait_cursor_bounded(file, MAX_WAIT_CURSOR_BYTES)
 }
 
 fn encode_wait_cursor_bounded(
-    file: &WaitCursorFile,
+    mut file: WaitCursorFile,
     max_bytes: usize,
-) -> Result<Vec<u8>, WatchCursorError> {
+) -> Result<(WaitCursorFile, Vec<u8>), WatchCursorError> {
     let mut boards_obj = Object::new();
     for (key, entry) in &file.boards {
         boards_obj.insert(key.as_map_key(), encode_board_entry(entry)?);
@@ -172,11 +175,21 @@ fn encode_wait_cursor_bounded(
     );
     root.insert("filter".to_owned(), encode_filter(&file.filter));
     root.insert("boards".to_owned(), Value::from(boards_obj));
-    write_bounded_cursor(Value::from(root), max_bytes, shed_board_dependencies)?.ok_or_else(|| {
+    let bytes = write_bounded_cursor(Value::from(root), max_bytes, |value| {
+        if !shed_board_dependencies(value) {
+            return false;
+        }
+        for state in file.boards.values_mut() {
+            state.cursor.clear_dependency_hints();
+        }
+        true
+    })?
+    .ok_or_else(|| {
         invalid(format!(
             "wait cursor file exceeds maximum size of {max_bytes} bytes"
         ))
-    })
+    })?;
+    Ok((file, bytes))
 }
 
 fn shed_board_dependencies(value: &mut Value) -> bool {

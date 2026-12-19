@@ -406,7 +406,11 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
         first_cycle = false;
 
         let mut collected = collect_session_events(session)?;
-        let mut cache = DeliveryCache::default();
+        let mut cache = if session.cursor_file.is_some() {
+            DeliveryCache::for_events(&collected.events)
+        } else {
+            DeliveryCache::default()
+        };
         for event in collected.events {
             let line = encode_ndjson_line(&event)?;
             match sink.write_line(&line)? {

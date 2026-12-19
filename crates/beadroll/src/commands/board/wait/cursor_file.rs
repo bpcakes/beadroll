@@ -6,7 +6,7 @@ use std::time::Duration;
 use beadroll_core::board::BoardCaller;
 use beadroll_core::board::watch::{
     BoardKey, BoardWatchState, MAX_WAIT_CURSOR_BYTES, RetractionFrontier, WAIT_CURSOR_VERSION,
-    WaitCursorFile, WaitFilter, WatchAdvance, WatchCursorError, WatchedThreadState,
+    WaitCursorFile, WaitFilter, WatchAdvance, WatchCursorError, WatchEvent, WatchedThreadState,
     apply_owned_active_sync_monotonic, apply_watch_advances_monotonic, decode_wait_cursor_file,
     encode_wait_cursor_file,
 };
@@ -86,9 +86,32 @@ pub(super) struct BoundCursorFile {
     deadline: Deadline,
 }
 
+type SavedCursor = (WaitCursorFile, Vec<u8>);
+
 #[derive(Default)]
 pub(super) struct DeliveryCache {
-    last_read: Option<Arc<BoardReadSnapshot>>,
+    cursor: Option<SavedCursor>,
+    boards: BTreeMap<BoardKey, PendingReads>,
+}
+
+#[derive(Default)]
+struct PendingReads {
+    remaining: usize,
+    snapshot: Option<Arc<BoardReadSnapshot>>,
+}
+
+impl DeliveryCache {
+    pub(super) fn for_events(events: &[WatchEvent]) -> Self {
+        let mut cache = Self::default();
+        for event in events {
+            cache
+                .boards
+                .entry(event.board_key.clone())
+                .or_default()
+                .remaining += 1;
+        }
+        cache
+    }
 }
 
 pub(super) struct BoardAdvanceCommit {
@@ -145,29 +168,41 @@ impl CursorFileHandle {
 }
 
 impl BoundCursorFile {
-    fn lock(&self) -> Result<LockedCursorFile<'_>, Failure> {
+    fn lock_and_read(
+        &self,
+        cached: Option<SavedCursor>,
+    ) -> Result<(LockedCursorFile<'_>, Option<WaitCursorFile>), Failure> {
         let lock_deadline = Deadline::after(CURSOR_LOCK_TIMEOUT).min(self.deadline);
         let cancel = self.detached.git.cancellation().map(Arc::as_ref);
-        Ok(self.dir.lock_sibling(lock_deadline, cancel)?)
+        let (guard, bytes) =
+            self.dir
+                .lock_and_read(lock_deadline, cancel, MAX_WAIT_CURSOR_BYTES)?;
+        let Some(bytes) = bytes else {
+            return Ok((guard, None));
+        };
+        let file = match cached {
+            Some((file, saved)) if saved == bytes => file,
+            _ => self.decode_validated(&bytes)?,
+        };
+        Ok((guard, Some(file)))
     }
 
     pub(super) fn load(&self) -> Result<Option<WaitCursorFile>, Failure> {
-        let guard = self.lock()?;
-        self.read_validated_locked(&guard)
+        Ok(self.lock_and_read(None)?.1)
     }
 
     fn load_or_create_locked(
         &self,
-        guard: &LockedCursorFile<'_>,
-    ) -> Result<WaitCursorFile, Failure> {
-        Ok(self
-            .read_validated_locked(guard)?
-            .unwrap_or_else(|| WaitCursorFile {
-                version: WAIT_CURSOR_VERSION,
-                caller_binding: self.caller_binding.clone(),
-                filter: self.filter.clone(),
-                boards: BTreeMap::new(),
-            }))
+        cached: Option<SavedCursor>,
+    ) -> Result<(LockedCursorFile<'_>, WaitCursorFile), Failure> {
+        let (guard, file) = self.lock_and_read(cached)?;
+        let file = file.unwrap_or_else(|| WaitCursorFile {
+            version: WAIT_CURSOR_VERSION,
+            caller_binding: self.caller_binding.clone(),
+            filter: self.filter.clone(),
+            boards: BTreeMap::new(),
+        });
+        Ok((guard, file))
     }
 
     /// Persist initial seeded baselines for any tracked boards absent from the cursor file so
@@ -179,8 +214,7 @@ impl BoundCursorFile {
         if seeds.len() == 0 {
             return Ok(());
         }
-        let guard = self.lock()?;
-        let mut file = self.load_or_create_locked(&guard)?;
+        let (guard, mut file) = self.load_or_create_locked(None)?;
         let mut changed = false;
         for seed in seeds {
             match file.boards.entry(seed.key.clone()) {
@@ -196,7 +230,7 @@ impl BoundCursorFile {
         if !changed {
             return Ok(());
         }
-        let bytes = encode_wait_cursor_file(&file)?;
+        let (_, bytes) = encode_wait_cursor_file(file)?;
         guard.write_atomic(&bytes, &self.detached.failpoints, None)?;
         Ok(())
     }
@@ -212,8 +246,7 @@ impl BoundCursorFile {
             return Ok(());
         }
         self.detached.failpoints.hit("wait.cursor.before-persist");
-        let guard = self.lock()?;
-        let mut file = self.load_or_create_locked(&guard)?;
+        let (guard, mut file) = self.load_or_create_locked(cache.cursor.take())?;
 
         for commit in commits {
             let mut settings = (*self.detached).clone();
@@ -223,13 +256,10 @@ impl BoundCursorFile {
                 &commit.store_dir,
                 &commit.board_key.generation,
             )?;
-            let previous = cache
-                .last_read
+            let pending = cache.boards.get_mut(&commit.board_key);
+            let previous = pending
                 .as_ref()
-                .filter(|read| {
-                    read.binding().store_id == commit.board_key.store_id
-                        && read.binding().generation == commit.board_key.generation
-                })
+                .and_then(|pending| pending.snapshot.as_ref())
                 .or(commit.snapshot.as_ref());
             let read = load_board_snapshot_readonly_reusing(&store, previous)?;
             let binding = read.binding();
@@ -271,23 +301,21 @@ impl BoundCursorFile {
                 &commit.updates.advances,
                 now_ms,
             );
-            cache.last_read = Some(read);
+            if let Some(pending) = pending {
+                pending.remaining = pending.remaining.saturating_sub(1);
+                pending.snapshot = (pending.remaining > 0).then_some(read);
+            }
         }
 
-        let bytes = encode_wait_cursor_file(&file)?;
+        let (file, bytes) = encode_wait_cursor_file(file)?;
         guard.write_atomic(&bytes, &self.detached.failpoints, batch_limits)?;
+        cache.cursor = Some((file, bytes));
         Ok(())
     }
 
-    fn read_validated_locked(
-        &self,
-        guard: &LockedCursorFile<'_>,
-    ) -> Result<Option<WaitCursorFile>, Failure> {
-        let Some(bytes) = guard.read(MAX_WAIT_CURSOR_BYTES)? else {
-            return Ok(None);
-        };
+    fn decode_validated(&self, bytes: &[u8]) -> Result<WaitCursorFile, Failure> {
         let display = self.dir.display_path();
-        let file = decode_wait_cursor_file(&bytes).map_err(|error| {
+        let file = decode_wait_cursor_file(bytes).map_err(|error| {
             let mut err = Failure::from(error);
             err.message = format!("{}: {}", display.display(), err.message);
             err
@@ -314,6 +342,6 @@ impl BoundCursorFile {
                 ),
             ));
         }
-        Ok(Some(file))
+        Ok(file)
     }
 }

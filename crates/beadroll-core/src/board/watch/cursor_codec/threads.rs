@@ -119,17 +119,11 @@ pub(super) fn decode_watched_threads(
         let status_raw = require_str(obj, "status")?;
         let status = ThreadStatus::parse(status_raw)
             .ok_or_else(|| invalid(format!("invalid watched thread status {status_raw:?}")))?;
-        let status_winner_id = optional_id(obj.get("status_winner_id"), "status_winner_id")?;
-        let status_frontier = match obj.get("status_frontier") {
-            None => status_winner_id.into_iter().collect(),
-            Some(val) => decode_id_vec(Some(val), "status_frontier")?,
-        };
+        let (status_winner_id, status_frontier) =
+            decode_register(obj, "status_winner_id", "status_frontier")?;
         let kind = require_str(obj, "kind")?.to_owned();
-        let kind_winner_id = optional_id(obj.get("kind_winner_id"), "kind_winner_id")?;
-        let kind_frontier = match obj.get("kind_frontier") {
-            None => kind_winner_id.into_iter().collect(),
-            Some(val) => decode_id_vec(Some(val), "kind_frontier")?,
-        };
+        let (kind_winner_id, kind_frontier) =
+            decode_register(obj, "kind_winner_id", "kind_frontier")?;
         let root_retracted = require_bool(obj, "root_retracted")?;
         let known_active_messages =
             decode_ids(obj.get("known_active_messages"), "known_active_messages")?;
@@ -176,6 +170,22 @@ pub(super) fn decode_watched_threads(
         );
     }
     Ok(out)
+}
+
+fn decode_register(
+    obj: &Object,
+    winner_field: &'static str,
+    frontier_field: &'static str,
+) -> Result<(Option<EventId>, Vec<EventId>), WatchCursorError> {
+    let winner = optional_id(obj.get(winner_field), winner_field)?;
+    let mut frontier = match obj.get(frontier_field) {
+        Some(ids) => decode_id_vec(Some(ids), frontier_field)?,
+        None => Vec::new(),
+    };
+    if frontier.is_empty() {
+        frontier.extend(winner);
+    }
+    Ok((winner, frontier))
 }
 
 fn decode_delivered_escalations(

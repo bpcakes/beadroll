@@ -56,6 +56,38 @@ fn private_cursor_canonicalizes_frontiers_and_caller_tags_before_comparison() {
 }
 
 #[test]
+fn empty_register_frontiers_round_trip_with_and_without_winners() {
+    let uid = EventId::from_u128(1);
+    let status = EventId::from_u128(2);
+    let kind = EventId::from_u128(3);
+    let winners = format!(r#""status_winner_id":"{status}", "kind_winner_id":"{kind}","#);
+    for (fields, status_id, kind_id) in [
+        (winners.as_str(), Some(status), Some(kind)),
+        ("", None, None),
+    ] {
+        let raw = format!(
+            r#"{{"{uid}": {{
+                {fields}
+                "status":"open", "status_frontier":[], "kind":"question", "kind_frontier":[],
+                "root_retracted":false, "known_active_messages":[], "retracted_messages":[],
+                "actionable_handles":[], "caller_actionable":false, "caller_handoffs":[],
+                "caller_tag_ids":[], "caller_requesters":[]
+            }} }}"#
+        );
+        let parsed = json::parse_strict(raw.as_bytes()).unwrap();
+        let states = decode_watched_threads(Some(&parsed.value)).unwrap();
+        let state = &states[&uid];
+        let encoded = Value::from(Object::from([(
+            uid.to_string(),
+            encode_watched_thread(state),
+        )]));
+        assert_eq!(decode_watched_threads(Some(&encoded)).unwrap(), states);
+        assert_eq!(state.status_frontier, status_id.as_slice());
+        assert_eq!(state.kind_frontier, kind_id.as_slice());
+    }
+}
+
+#[test]
 fn private_cursor_field_errors_identify_the_invalid_value() {
     for (raw, expected) in [
         ("{}", "wait cursor missing integer `version`"),
@@ -122,11 +154,11 @@ fn private_cursor_compacts_all_boards_without_shedding_coverage() {
         );
     }
 
-    let full = encode_wait_cursor_file(&file).unwrap();
-    let compact = encode_wait_cursor_bounded(&file, full.len() - 1).unwrap();
+    let (file, full) = encode_wait_cursor_file(file).unwrap();
+    let (mut file, compact) = encode_wait_cursor_bounded(file, full.len() - 1).unwrap();
     assert_eq!(decode_wait_cursor_file(&compact).unwrap(), file);
 
-    let shed = encode_wait_cursor_bounded(&file, compact.len() - 1).unwrap();
+    let (persisted, shed) = encode_wait_cursor_bounded(file.clone(), compact.len() - 1).unwrap();
     assert!(shed.len() < compact.len());
     for board in file.boards.values_mut() {
         board.cursor.baseline_heads[0].deps.clear();
@@ -134,8 +166,9 @@ fn private_cursor_compacts_all_boards_without_shedding_coverage() {
             .deps
             .clear();
     }
-    assert_eq!(decode_wait_cursor_file(&shed).unwrap(), file);
-    let error = encode_wait_cursor_bounded(&file, 1).unwrap_err();
+    assert_eq!(persisted, file);
+    assert_eq!(decode_wait_cursor_file(&shed).unwrap(), persisted);
+    let error = encode_wait_cursor_bounded(file, 1).unwrap_err();
     assert_eq!(
         error,
         WatchCursorError::Invalid("wait cursor file exceeds maximum size of 1 bytes".to_owned())

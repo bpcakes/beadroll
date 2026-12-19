@@ -32,23 +32,23 @@ fn a_moved_parent_cannot_put_a_cursor_or_lock_inside_bead_home() {
     let moved = home.join("moved");
     std::fs::rename(&dir, &moved).unwrap();
     assert!(matches!(
-        cursor.lock_sibling(Deadline::after(Duration::ZERO), None),
+        cursor.lock_and_read(Deadline::after(Duration::ZERO), None, 3),
         Err(Error::Timeout)
     ));
     let cancel = Cancel::new().unwrap();
     cancel.cancel();
     assert!(matches!(
-        cursor.lock_sibling(Deadline::Never, Some(&cancel)),
+        cursor.lock_and_read(Deadline::Never, Some(&cancel), 3),
         Err(Error::Cancelled)
     ));
     assert!(matches!(
-        cursor.lock_sibling(Deadline::Never, None),
+        cursor.lock_and_read(Deadline::Never, None, 3),
         Err(Error::Validation(_))
     ));
     assert!(crate::fs::dir_entries(&moved).unwrap().is_empty());
 
     std::fs::rename(&moved, &dir).unwrap();
-    let guard = cursor.lock_sibling(Deadline::Never, None).unwrap();
+    let (guard, _) = cursor.lock_and_read(Deadline::Never, None, 3).unwrap();
     std::fs::rename(&dir, &moved).unwrap();
     assert!(matches!(guard.read(10), Err(Error::Validation(_))));
     assert!(matches!(
@@ -59,21 +59,20 @@ fn a_moved_parent_cannot_put_a_cursor_or_lock_inside_bead_home() {
 }
 
 #[test]
-fn locked_cursor_checks_limits_replacements_and_the_installed_file_identity() {
+fn locked_cursor_checks_limits_and_rejects_replaced_locks_or_symlinks() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("x".repeat(224));
     let cursor = PinnedCursorDir::resolve(&path, tmp.path(), tmp.path().join("home")).unwrap();
-    let guard = cursor.lock_sibling(Deadline::Never, None).unwrap();
-    assert_eq!(guard.read(3).unwrap(), None);
+    let (guard, bytes) = cursor.lock_and_read(Deadline::Never, None, 3).unwrap();
+    assert_eq!(bytes, None);
     let faults = crate::testing::failpoints(
         "wait.cursor.before-rename=count;wait.cursor.after-rename=count",
     );
-    let key = guard.write_atomic(b"old", &faults, None).unwrap().unwrap();
+    guard.write_atomic(b"old", &faults, None).unwrap();
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert!(guard.matches(&key));
     assert!(matches!(guard.read(2), Err(Error::Config(_))));
     let expired = crate::Settings::at_home(tmp.path(), None)
         .git
@@ -85,13 +84,11 @@ fn locked_cursor_checks_limits_replacements_and_the_installed_file_identity() {
     assert_eq!(faults.hits("wait.cursor.before-rename"), 2);
     assert_eq!(faults.hits("wait.cursor.after-rename"), 1);
     assert_eq!(guard.read(3).unwrap().unwrap(), b"old");
-    assert!(guard.matches(&key));
     assert_eq!(crate::fs::dir_entries(tmp.path()).unwrap().len(), 2);
 
     let other = tmp.path().join("other");
     std::fs::rename(&path, &other).unwrap();
     std::os::unix::fs::symlink(&other, &path).unwrap();
-    assert!(!guard.matches(&key));
     assert!(guard.read(3).is_err());
     assert!(matches!(
         guard.write_atomic(b"new", &faults, None),
@@ -99,20 +96,19 @@ fn locked_cursor_checks_limits_replacements_and_the_installed_file_identity() {
     ));
     std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, b"new").unwrap();
-    assert!(!guard.matches(&key));
     std::fs::remove_file(tmp.path().join(&cursor.lock_name)).unwrap();
     assert!(guard.write_atomic(b"bad", &faults, None).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
 }
 
 #[test]
-fn the_written_cursor_key_never_adopts_an_edit_after_rename() {
+fn the_next_locked_cursor_read_sees_an_edit_after_rename() {
     use beadroll_test_support::{Gate, alongside};
 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("cursor");
     let cursor = PinnedCursorDir::resolve(&path, tmp.path(), tmp.path().join("home")).unwrap();
-    let guard = cursor.lock_sibling(Deadline::Never, None).unwrap();
+    let (guard, _) = cursor.lock_and_read(Deadline::Never, None, 3).unwrap();
     let gate = Gate::from_path(tmp.path().join("gate"));
     let faults = crate::testing::failpoints(&gate.at("wait.cursor.after-rename"));
     let (result, met) = alongside(
@@ -120,7 +116,10 @@ fn the_written_cursor_key_never_adopts_an_edit_after_rename() {
         |finished| gate.meet(finished, || std::fs::write(&path, b"edited").unwrap()),
     );
     assert_eq!(met, Some(()));
-    assert!(!guard.matches(&result.unwrap().unwrap()));
+    result.unwrap();
+    drop(guard);
+    let (_guard, bytes) = cursor.lock_and_read(Deadline::Never, None, 6).unwrap();
+    assert_eq!(bytes.unwrap(), b"edited");
 }
 
 #[test]
@@ -131,7 +130,7 @@ fn the_cursor_refuses_an_unverifiable_home_or_parent_chain() {
     std::fs::create_dir(&dir).unwrap();
     let cursor = PinnedCursorDir::resolve(Path::new("cursor"), &dir, home.clone()).unwrap();
     std::os::unix::fs::symlink(&home, &home).unwrap();
-    let error = cursor.lock_sibling(Deadline::Never, None).unwrap_err();
+    let error = cursor.lock_and_read(Deadline::Never, None, 3).unwrap_err();
     assert!(
         error.to_string().contains(home.to_str().unwrap()),
         "{error}"
@@ -146,7 +145,7 @@ fn the_cursor_refuses_an_unverifiable_home_or_parent_chain() {
     let moved = deep.join("moved");
     std::fs::rename(&dir, &moved).unwrap();
     assert!(matches!(
-        cursor.lock_sibling(Deadline::Never, None),
+        cursor.lock_and_read(Deadline::Never, None, 3),
         Err(Error::Validation(_))
     ));
     assert!(crate::fs::dir_entries(&moved).unwrap().is_empty());
@@ -183,7 +182,7 @@ fn search_only_ancestors_outside_the_store_allow_a_cursor() {
     let resolved = PinnedCursorDir::resolve(Path::new("cursor"), &dir, home);
     let result = resolved
         .as_ref()
-        .map(|cursor| cursor.lock_sibling(Deadline::Never, None));
+        .map(|cursor| cursor.lock_and_read(Deadline::Never, None, 3));
     std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o700)).unwrap();
     drop(result.unwrap().unwrap());
 }
