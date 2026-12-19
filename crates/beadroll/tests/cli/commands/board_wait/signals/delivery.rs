@@ -153,6 +153,9 @@ fn wait_delivers_a_large_batch_to_a_draining_terminal_and_interrupts_a_stalled_o
     kill_process(child.pid(), Signal::TERM).unwrap();
     let status = exited_within(child.as_mut(), Duration::from_secs(6)).unwrap();
     assert_eq!(status.code(), Some(130));
+
+    let (child, _stalled_terminal) = batch_on_terminal(&sandbox, &env, "1500ms");
+    assert_batch_timeout(child);
 }
 
 fn paused_delivery(
@@ -255,6 +258,16 @@ fn batch_deadline_before_cursor_rename_preserves_the_prior_cursor() {
     assert_batch_timeout(child);
     assert_eq!(std::fs::read(&cursor).unwrap(), prior);
     assert_eq!(resume(cmd)["events"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn batch_deadline_after_cursor_rename_keeps_the_successful_delivery() {
+    let sandbox = crate::sandbox();
+    let (_, mut child, gate) = paused_batch(&sandbox, "wait.cursor.after-rename@nth(2)", "1500ms");
+    assert!(exited_within(child.as_mut(), Duration::from_millis(1500)).is_none());
+    gate.open();
+    let status = exited_within(child.as_mut(), Duration::from_secs(6)).unwrap();
+    assert!(status.success(), "{status}");
 }
 
 #[test]

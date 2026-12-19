@@ -29,7 +29,8 @@ pub(super) fn deliver(printed: Printed, limits: Option<&beadroll_git::Env>) -> R
         delivered.done()?;
     }
     if let Some(limits) = limits {
-        limits.check().map_err(beadroll_store::Error::from)?;
+        // A deadline that expires after acknowledgment cannot make the batch retryable.
+        limits.check_cancel().map_err(beadroll_store::Error::from)?;
     }
     if let Some(warning) = printed.stderr_warning {
         let _ = emit(&warning, Stream::Stderr);

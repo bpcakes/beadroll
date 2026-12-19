@@ -304,6 +304,7 @@ impl PinnedCursorDir {
         )
         .map_err(|err| Failure::from(IoError::at(&io::Error::from(err), &self.display_path)))?;
         cleanup.armed = false;
+        failpoints.hit("wait.cursor.after-rename");
         fsync(&self.dir_fd)
             .map_err(|err| Failure::from(IoError::at(&io::Error::from(err), &self.dir_path)))?;
         Ok(())
