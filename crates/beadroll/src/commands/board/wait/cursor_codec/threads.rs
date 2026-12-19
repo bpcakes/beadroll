@@ -300,6 +300,8 @@ fn decode_id_vec(val: Option<&Value>, field: &'static str) -> Result<Vec<EventId
         };
         out.push(parse_id(text, field)?);
     }
+    out.sort_unstable();
+    out.dedup();
     Ok(out)
 }
 

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod tests;
 mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -139,6 +141,10 @@ pub(super) struct WaitCursorFile {
 }
 
 pub(super) fn encode_wait_cursor_file(file: &WaitCursorFile) -> Result<Vec<u8>, Failure> {
+    encode_wait_cursor_bounded(file, MAX_WAIT_CURSOR_BYTES)
+}
+
+fn encode_wait_cursor_bounded(file: &WaitCursorFile, max_bytes: usize) -> Result<Vec<u8>, Failure> {
     let mut boards_obj = Object::new();
     for (key, entry) in &file.boards {
         boards_obj.insert(key.as_map_key(), encode_board_entry(entry)?);
@@ -154,20 +160,38 @@ pub(super) fn encode_wait_cursor_file(file: &WaitCursorFile) -> Result<Vec<u8>, 
     );
     root.insert("filter".to_owned(), encode_filter(&file.filter));
     root.insert("boards".to_owned(), Value::from(boards_obj));
-    let val = Value::from(root);
-
-    let indented = json::write(&val, Format::INDENTED)?.into_bytes();
-    if indented.len() <= MAX_WAIT_CURSOR_BYTES {
-        return Ok(indented);
+    let mut value = Value::from(root);
+    if let Some(bytes) = write_if_fits(&value, max_bytes)? {
+        return Ok(bytes);
     }
-    let compact = json::write(&val, Format::COMPACT)?.into_bytes();
-    if compact.len() <= MAX_WAIT_CURSOR_BYTES {
-        return Ok(compact);
+    if let Value::Object(root) = &mut value
+        && let Some(Value::Object(boards)) = root.get_mut("boards")
+    {
+        for board in boards.values_mut() {
+            if let Value::Object(entry) = board
+                && let Some(cursor) = entry.get_mut("cursor")
+            {
+                BoardCursor::shed_encoded_dependencies(cursor);
+            }
+        }
+    }
+    if let Some(bytes) = write_if_fits(&value, max_bytes)? {
+        return Ok(bytes);
     }
     Err(Failure::new(
         Code::Config,
-        format!("wait cursor file exceeds maximum size of {MAX_WAIT_CURSOR_BYTES} bytes"),
+        format!("wait cursor file exceeds maximum size of {max_bytes} bytes"),
     ))
+}
+
+fn write_if_fits(value: &Value, max_bytes: usize) -> Result<Option<Vec<u8>>, json::WriteError> {
+    for format in [Format::INDENTED, Format::COMPACT] {
+        let bytes = json::write(value, format)?.into_bytes();
+        if bytes.len() <= max_bytes {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn decode_wait_cursor_file(bytes: &[u8]) -> Result<WaitCursorFile, Failure> {

@@ -78,6 +78,19 @@ impl BoardCursor {
         Ok(Value::from(obj))
     }
 
+    /// Clear optional dependency hints in a value produced by `to_value`, preserving all coverage.
+    pub fn shed_encoded_dependencies(value: &mut Value) {
+        let Value::Object(cursor) = value else { return };
+        clear_head_deps(cursor.get_mut("baseline_heads"));
+        if let Some(Value::Object(threads)) = cursor.get_mut("threads") {
+            for thread in threads.values_mut() {
+                if let Value::Object(fields) = thread {
+                    clear_head_deps(fields.get_mut("heads"));
+                }
+            }
+        }
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, CursorError> {
         self.encode_with_format(Format::INDENTED)
     }
@@ -246,6 +259,18 @@ fn validate_head_list(heads: &[HeadRef], field: &'static str) -> Result<(), Curs
         }
     }
     Ok(())
+}
+
+fn clear_head_deps(heads: Option<&mut Value>) {
+    if let Some(Value::Array(heads)) = heads {
+        for head in heads {
+            if let Value::Object(fields) = head
+                && let Some(Value::Array(deps)) = fields.get_mut("deps")
+            {
+                deps.clear();
+            }
+        }
+    }
 }
 
 fn encode_head_list(heads: &[HeadRef]) -> Value {
