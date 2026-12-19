@@ -6,14 +6,14 @@ use beadroll_test_support::{Gate, Json, Machine, code, parse_json};
 
 use super::super::regressions_monotonic::{append_raw_events, fixed_event_id};
 use super::{
-    BoardEnv, append_compound_ask_and_blocker, board_dir, board_replica, hidden_compound_ask,
-    inbox_args, inbox_stream, new_thread_after_inbox, replace_escalation, retract_clearing_reply,
+    BoardEnv, append_compound_ask_and_blocker, board_replica, hidden_compound_ask, inbox_args,
+    inbox_stream, new_thread_after_inbox, replace_escalation, retract_clearing_reply,
     wait_inbox_cursor,
 };
 
 fn replace_during_delivery(
     machine: &Machine,
-    env: &BoardEnv,
+    env: &BoardEnv<'_>,
     cursor: &Path,
     on_replaced: impl FnOnce(),
 ) -> Json {
@@ -36,9 +36,10 @@ fn replace_during_delivery(
 #[test]
 fn replacing_a_first_escalation_preserves_visibility_of_an_independent_delivered_reply() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
-    let (env, cursor, opened) = new_thread_after_inbox(&sandbox.root().join("concurrent-reply"));
+    let (env, cursor, opened) =
+        new_thread_after_inbox(&sandbox, &sandbox.root().join("concurrent-reply"));
     let root = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
     let ask = append_compound_ask_and_blocker(&env.home, &dir, root, root);
     let local = board_replica(&env.home, &dir);
     let replica = ReplicaId::from_u32(u32::from_str_radix(local.as_str(), 16).unwrap() ^ 1);
@@ -85,7 +86,8 @@ fn replacing_a_first_escalation_preserves_visibility_of_an_independent_delivered
 #[test]
 fn stale_first_escalation_cannot_replace_a_newer_delivery_receipt() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
-    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("concurrent-receipt"));
+    let (env, cursor, reply) =
+        hidden_compound_ask(&sandbox, &sandbox.root().join("concurrent-receipt"));
     let original = replace_during_delivery(&machine, &env, &cursor, || {
         let current = wait_inbox_cursor(&env, &cursor, "3s").assert_json();
         assert_eq!(current["events"][0]["kind"].as_str(), Some("question"));

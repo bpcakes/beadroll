@@ -9,15 +9,7 @@ use rustix::process::Signal;
 use super::regressions_monotonic::{
     alice_actor, append_raw_events, fixed_event_id, wait_before_persist, wait_thread_cursor,
 };
-use super::{StreamChild, board_dir, init_board, post_msg, reply_msg};
-
-fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
-    crate::sandbox()
-        .cmd(args)
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()
-}
+use super::{BoardEnv, StreamChild, init_board};
 
 fn retract_event(
     id: EventId,
@@ -41,8 +33,7 @@ fn retract_event(
 }
 
 fn wait_cursor(
-    work: &Path,
-    home: &Path,
+    env: &BoardEnv<'_>,
     mode_flag: Option<&str>,
     cursor_path: &Path,
     timeout: &str,
@@ -64,75 +55,49 @@ fn wait_cursor(
         "--as",
         "georg",
     ]);
-    crate::sandbox()
-        .cmd(args)
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .run_json()
+    env.cmd(args).run_json()
 }
 
 #[test]
 fn board_wait_unread_previously_restored_reply_still_emits_later_retract_after_restart() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-unread-restored-retract");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let inbox_cursor = root.join("inbox-cursor.json");
     let all_cursor = root.join("all-cursor.json");
 
     // Baseline empty default (`all`) cursor file before the thread exists.
-    assert_eq!(
-        code(&wait_cursor(&env.work, &env.home, None, &all_cursor, "1s")),
-        "TIMEOUT"
-    );
+    assert_eq!(code(&wait_cursor(&env, None, &all_cursor, "1s")), "TIMEOUT");
 
     // Alice opens a thread, posts reply M, retracts M, and restores M BEFORE Georg sees M.
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "root @georg", "alice");
+    let opened = env.post_msg("alpha", "eng", "root @georg", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
-    let rep = reply_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        &tid,
-        "restored reply",
-        "alice",
-    );
+    let rep = env.reply_msg("alpha", &tid, "restored reply", "alice");
     let rep_id = rep["id"].as_str().unwrap().to_owned();
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &rep_id, "oops", "--board", "alpha", "--as", "alice",
-        ],
-    );
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &rep_id, "--undo", "--board", "alpha", "--as", "alice",
-        ],
-    );
+    env.run_cmd(&[
+        "board", "retract", &rep_id, "oops", "--board", "alpha", "--as", "alice",
+    ]);
+    env.run_cmd(&[
+        "board", "retract", &rep_id, "--undo", "--board", "alpha", "--as", "alice",
+    ]);
 
     // Deliver M in both `--inbox` and default (`all`) cursor-file modes.
-    let inbox_run = wait_cursor(&env.work, &env.home, Some("--inbox"), &inbox_cursor, "5s");
+    let inbox_run = wait_cursor(&env, Some("--inbox"), &inbox_cursor, "5s");
     assert_eq!(inbox_run.returncode(), 0, "{inbox_run:?}");
     let inbox_first: Json = parse_json(&inbox_run.stdout).unwrap();
     assert_eq!(inbox_first["count"].as_i64(), Some(2), "{inbox_first:?}");
 
-    let all_run = wait_cursor(&env.work, &env.home, None, &all_cursor, "5s");
+    let all_run = wait_cursor(&env, None, &all_cursor, "5s");
     assert_eq!(all_run.returncode(), 0, "{all_run:?}");
     let all_first: Json = parse_json(&all_run.stdout).unwrap();
     assert_eq!(all_first["count"].as_i64(), Some(2), "{all_first:?}");
 
     // Now Alice retracts M again: BOTH resumed watchers MUST emit `retract` for M!
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &rep_id, "final", "--board", "alpha", "--as", "alice",
-        ],
-    );
+    env.run_cmd(&[
+        "board", "retract", &rep_id, "final", "--board", "alpha", "--as", "alice",
+    ]);
 
-    let all_retract_run = wait_cursor(&env.work, &env.home, None, &all_cursor, "5s");
+    let all_retract_run = wait_cursor(&env, None, &all_cursor, "5s");
     assert_eq!(all_retract_run.returncode(), 0, "{all_retract_run:?}");
     let all_retract: Json = parse_json(&all_retract_run.stdout).unwrap();
     assert_eq!(
@@ -146,7 +111,7 @@ fn board_wait_unread_previously_restored_reply_still_emits_later_retract_after_r
         "{all_retract:?}"
     );
 
-    let stream_cmd = sandbox
+    let stream_cmd = env
         .cmd([
             "board",
             "wait",
@@ -164,8 +129,6 @@ fn board_wait_unread_previously_restored_reply_still_emits_later_retract_after_r
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .command();
     let child = StreamChild::spawn(stream_cmd);
     let ev = child.next_json(Duration::from_secs(10));
@@ -181,14 +144,14 @@ fn board_wait_unread_previously_restored_reply_still_emits_later_retract_after_r
 fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later_retract() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-concurrent-retract-flip");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("concurrent-retract-cursor.json");
 
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "root", "alice");
+    let opened = env.post_msg("alpha", "eng", "root", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
-    let rep = reply_msg(&env.work, &env.home, "alpha", &tid, "reply", "alice");
+    let rep = env.reply_msg("alpha", &tid, "reply", "alice");
     let rep_uid = EventId::parse(rep["uid"].as_str().unwrap()).unwrap();
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
 
     // Branch A retracts M at ts=15; seed cursor file at frontier [15].
     let rep_a = ReplicaId::parse("aaaaaaaa").unwrap();
@@ -208,13 +171,7 @@ fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later
         )],
     );
     assert_eq!(
-        code(&wait_thread_cursor(
-            &env.work,
-            &env.home,
-            &tid,
-            &cursor_path,
-            "1s"
-        )),
+        code(&wait_thread_cursor(&env, &tid, &cursor_path, "1s")),
         "TIMEOUT"
     );
 
@@ -263,7 +220,7 @@ fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later
     );
 
     // Resuming MUST emit `retract` (never swallowed by stale branch-A survival)!
-    let next = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "5s");
+    let next = wait_thread_cursor(&env, &tid, &cursor_path, "5s");
     assert_eq!(next.returncode(), 0, "{next:?}");
     let next_doc: Json = parse_json(&next.stdout).unwrap();
     assert_eq!(
@@ -303,30 +260,26 @@ fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without
     let root = sandbox
         .root()
         .join("board-wait-await-frontier-retract-heads");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("await-frontier-cursor.json");
 
-    let opened = run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board",
-            "post",
-            "eng",
-            "please approve",
-            "--board",
-            "alpha",
-            "--ask",
-            "georg",
-            "--as",
-            "alice",
-        ],
-    );
+    let opened = env.run_cmd(&[
+        "board",
+        "post",
+        "eng",
+        "please approve",
+        "--board",
+        "alpha",
+        "--ask",
+        "georg",
+        "--as",
+        "alice",
+    ]);
     let tid = opened["id"].as_str().unwrap().to_owned();
     let thread_uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
-    let ans = reply_msg(&env.work, &env.home, "alpha", &tid, "approved", "georg");
+    let ans = env.reply_msg("alpha", &tid, "approved", "georg");
     let ans_uid = EventId::parse(ans["uid"].as_str().unwrap()).unwrap();
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
 
     // Branch A retracts georg's answer (ts=15) then adds an await op (ts=25).
     // Branch B independently retracts (ts=5) then restores (ts=20) so M is active (winner 20).
@@ -355,13 +308,7 @@ fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without
         ],
     );
     assert_eq!(
-        code(&wait_thread_cursor(
-            &env.work,
-            &env.home,
-            &tid,
-            &cursor_path,
-            "1s"
-        )),
+        code(&wait_thread_cursor(&env, &tid, &cursor_path, "1s")),
         "TIMEOUT"
     );
 
@@ -382,7 +329,7 @@ fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without
         )],
     );
 
-    let batch = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "5s");
+    let batch = wait_thread_cursor(&env, &tid, &cursor_path, "5s");
     assert_eq!(batch.returncode(), 0, "{batch:?}");
     let doc: Json = parse_json(&batch.stdout).unwrap();
     assert!(
@@ -395,7 +342,7 @@ fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without
         "reactivated await must emit: {doc:?}"
     );
 
-    let after = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "1s");
+    let after = wait_thread_cursor(&env, &tid, &cursor_path, "1s");
     assert_eq!(
         code(&after),
         "TIMEOUT",

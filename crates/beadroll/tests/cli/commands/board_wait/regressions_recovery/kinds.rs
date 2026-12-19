@@ -2,30 +2,26 @@ use std::path::Path;
 
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, ThreadAwaitDelta};
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_test_support::{Json, code};
+use beadroll_test_support::{Json, Sandbox, code};
 
 use super::super::regressions_monotonic::fixed_event_id;
 use super::{
-    BoardEnv, append_raw_events, board_dir, board_replica, init_board, interrupt_after_escalation,
-    post_msg, run_cmd, wait_inbox_cursor,
+    BoardEnv, append_raw_events, board_replica, init_board, interrupt_after_escalation,
+    wait_inbox_cursor,
 };
 
-fn post_question(env: &BoardEnv) -> Json {
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board",
-            "post",
-            "eng",
-            "request",
-            "--kind",
-            "question",
-            "--as",
-            "georg",
-            "--offline",
-        ],
-    )
+fn post_question(env: &BoardEnv<'_>) -> Json {
+    env.run_cmd(&[
+        "board",
+        "post",
+        "eng",
+        "request",
+        "--kind",
+        "question",
+        "--as",
+        "georg",
+        "--offline",
+    ])
 }
 
 fn check_escalation(event: &Json, previous: &str, kind: &str) {
@@ -38,33 +34,25 @@ fn check_escalation(event: &Json, previous: &str, kind: &str) {
 fn fresh_inbox_watch_seeds_the_last_read_kind_even_after_it_was_superseded() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("kind-history");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let opened = post_question(&env);
     let tid = opened["id"].as_str().unwrap();
     let escalate = |kind| {
-        run_cmd(
-            &env.work,
-            &env.home,
-            &[
-                "board",
-                "escalate",
-                tid,
-                "--kind",
-                kind,
-                "--as",
-                "alice",
-                "--offline",
-            ],
-        )
+        env.run_cmd(&[
+            "board",
+            "escalate",
+            tid,
+            "--kind",
+            kind,
+            "--as",
+            "alice",
+            "--offline",
+        ])
     };
     escalate("decision");
     let first = wait_inbox_cursor(&env, &root.join("first.json"), "3s").assert_json();
     check_escalation(&first["events"][0], "question", "decision");
-    run_cmd(
-        &env.work,
-        &env.home,
-        &["board", "inbox", "--local", "--as", "georg"],
-    );
+    env.run_cmd(&["board", "inbox", "--local", "--as", "georg"]);
     escalate("approval");
     escalate("blocker");
     let resumed = wait_inbox_cursor(&env, &root.join("second.json"), "3s").assert_json();
@@ -72,14 +60,14 @@ fn fresh_inbox_watch_seeds_the_last_read_kind_even_after_it_was_superseded() {
     check_escalation(&resumed["events"][0], "decision", "blocker");
 }
 
-fn concurrent_escalations(root: &Path) -> BoardEnv {
-    let env = init_board(root, "alpha", "alp");
+fn concurrent_escalations<'s>(sandbox: &'s Sandbox, root: &Path) -> BoardEnv<'s> {
+    let env = init_board(sandbox, root, "alpha", "alp");
     let prior = root.join("prior.json");
-    post_msg(&env.work, &env.home, "alpha", "eng", "earlier", "alice");
+    env.post_msg("alpha", "eng", "earlier", "alice");
     wait_inbox_cursor(&env, &prior, "3s").assert_json();
     let opened = post_question(&env);
     let thread_uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
     let local = board_replica(&env.home, &dir);
     let local_number = u32::from_str_radix(local.as_str(), 16).unwrap();
     for (offset, kind) in [(1, "decision"), (2, "blocker")] {
@@ -111,7 +99,7 @@ fn concurrent_escalations(root: &Path) -> BoardEnv {
 fn concurrent_escalations_step_their_own_kinds_in_delivery_order() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("concurrent-kinds");
-    let env = concurrent_escalations(&root);
+    let env = concurrent_escalations(&sandbox, &root);
     let cursor = root.join("prior.json");
     let first = wait_inbox_cursor(&env, &cursor, "3s").assert_json();
     assert_eq!(first["count"].as_i64(), Some(2), "{first:?}");
@@ -124,7 +112,7 @@ fn concurrent_escalations_step_their_own_kinds_in_delivery_order() {
 fn interrupted_concurrent_escalations_resume_from_the_kind_actually_flushed() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
     let root = sandbox.root().join("interrupted-kinds");
-    let env = concurrent_escalations(&root);
+    let env = concurrent_escalations(&sandbox, &root);
     let cursor = root.join("prior.json");
     let first = interrupt_after_escalation(&machine, &env, &cursor);
     let resumed = wait_inbox_cursor(&env, &cursor, "3s").assert_json();

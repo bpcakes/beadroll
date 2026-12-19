@@ -4,27 +4,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, Sandbox, path_text};
 
-use super::board_fixture::make_bare_remote;
-
-pub(super) fn init_named_board(
-    sandbox: &Sandbox,
-    root: &Path,
-    work: &Path,
-    home: &Path,
-    name: &str,
-    alias: &str,
-    prefix: &str,
-) {
-    let remote = make_bare_remote(root, &format!("{name}.git"));
-    let remote_str = path_text(&remote);
-    sandbox
-        .cmd([
-            "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", prefix,
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
-}
+use super::board_fixture::init_named_board;
 
 pub(super) fn setup_two_boards(sandbox: &Sandbox, root: &Path) -> (PathBuf, PathBuf) {
     let work = root.join("work");

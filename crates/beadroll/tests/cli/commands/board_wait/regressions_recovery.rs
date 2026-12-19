@@ -8,22 +8,12 @@ use beadroll_core::board::{BoardCaller, BoardEvent, BoardOp, ClearAwaiting, Thre
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_store::{Clock, cursor_file_name, layout, uuid7};
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, code, exited_within, git, parse_json, path_text, wait_until,
+    Gate, Invocation, Json, Machine, Sandbox, code, exited_within, parse_json, path_text,
+    wait_until,
 };
 
 use super::regressions_monotonic::{alice_actor, append_raw_events};
-use super::{
-    BoardEnv, board_dir, init_board, post_msg, read_one_line_unbuffered, reply_msg,
-    spawn_raw_stream,
-};
-
-fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
-    crate::sandbox()
-        .cmd(args)
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()
-}
+use super::{BoardEnv, init_board, read_one_line_unbuffered, spawn_raw_stream};
 
 fn board_replica(home: &Path, dir: &str) -> ReplicaId {
     let binding: Json = parse_json(
@@ -84,62 +74,54 @@ fn inbox_args<'a>(cursor_path: &'a Path, timeout: &'a str) -> impl Iterator<Item
     .into_iter()
 }
 
-fn wait_inbox_cursor(env: &BoardEnv, cursor: &Path, timeout: &str) -> beadroll_test_support::Run {
-    crate::sandbox()
-        .cmd(inbox_args(cursor, timeout))
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .run_json()
+pub(super) fn wait_inbox_cursor(
+    env: &BoardEnv<'_>,
+    cursor: &Path,
+    timeout: &str,
+) -> beadroll_test_support::Run {
+    env.cmd(inbox_args(cursor, timeout)).run_json()
 }
 
-fn new_thread_after_inbox(root: &Path) -> (BoardEnv, PathBuf, Json) {
-    let env = init_board(root, "alpha", "alp");
+fn new_thread_after_inbox<'s>(sandbox: &'s Sandbox, root: &Path) -> (BoardEnv<'s>, PathBuf, Json) {
+    let env = init_board(sandbox, root, "alpha", "alp");
     let cursor = root.join("watch.json");
-    post_msg(&env.work, &env.home, "alpha", "eng", "earlier", "alice");
+    env.post_msg("alpha", "eng", "earlier", "alice");
     assert_eq!(
         wait_inbox_cursor(&env, &cursor, "3s").assert_json()["count"].as_i64(),
         Some(1)
     );
 
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "request", "georg");
+    let opened = env.post_msg("alpha", "eng", "request", "georg");
     (env, cursor, opened)
 }
 
-fn hidden_compound_ask(root: &Path) -> (BoardEnv, PathBuf, Json) {
-    let (env, cursor, opened) = new_thread_after_inbox(root);
+fn hidden_compound_ask<'s>(sandbox: &'s Sandbox, root: &Path) -> (BoardEnv<'s>, PathBuf, Json) {
+    let (env, cursor, opened) = new_thread_after_inbox(sandbox, root);
     let tid = opened["id"].as_str().unwrap();
     let uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
     append_compound_ask_and_blocker(&env.home, &dir, uid, uid);
-    let reply = run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board",
-            "reply",
-            tid,
-            "done",
-            "--clear-awaiting",
-            "--as",
-            "bob",
-            "--offline",
-        ],
-    );
+    let reply = env.run_cmd(&[
+        "board",
+        "reply",
+        tid,
+        "done",
+        "--clear-awaiting",
+        "--as",
+        "bob",
+        "--offline",
+    ]);
     (env, cursor, reply)
 }
 
-fn retract_clearing_reply(env: &BoardEnv, reply: &Json) {
+fn retract_clearing_reply(env: &BoardEnv<'_>, reply: &Json) {
     let mid = reply["id"].as_str().unwrap();
-    run_cmd(
-        &env.work,
-        &env.home,
-        &["board", "retract", mid, "--as", "bob", "--offline"],
-    );
+    env.run_cmd(&["board", "retract", mid, "--as", "bob", "--offline"]);
 }
 
 fn inbox_stream<'a>(
     machine: &'a Machine,
-    env: &BoardEnv,
+    env: &BoardEnv<'_>,
     cursor_path: &Path,
     timeout: &str,
 ) -> Invocation<'a> {
@@ -149,7 +131,7 @@ fn inbox_stream<'a>(
         .env("BEAD_HOME", &env.home)
 }
 
-fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv, cursor: &Path) -> Json {
+fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv<'_>, cursor: &Path) -> Json {
     let gate = Gate::from_path(cursor.with_extension("gate"));
     let cmd = inbox_stream(machine, env, cursor, "15s")
         .failpoints(&gate.at("wait.cursor.before-persist"))
@@ -173,7 +155,8 @@ fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv, cursor: &Path) 
 #[test]
 fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
     let sandbox = crate::sandbox();
-    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("compound-before-wait"));
+    let (env, cursor, reply) =
+        hidden_compound_ask(&sandbox, &sandbox.root().join("compound-before-wait"));
     let wait = |timeout| wait_inbox_cursor(&env, &cursor, timeout);
     let first = wait("3s").assert_json();
     let events = first["events"].as_array().unwrap();
@@ -190,8 +173,8 @@ fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
     assert_eq!(code(&wait("300ms")), "TIMEOUT");
 }
 
-fn replace_escalation(env: &BoardEnv) {
-    let dir = board_dir(&env.work, &env.home, "alpha");
+fn replace_escalation(env: &BoardEnv<'_>) {
+    let dir = env.board_dir("alpha");
     let store = env.home.join(".boards").join(&dir);
     let segment = store
         .join("events")
@@ -207,7 +190,8 @@ fn replace_escalation(env: &BoardEnv) {
 #[test]
 fn private_wait_redelivers_a_replaced_escalation_with_the_same_id() {
     let sandbox = crate::sandbox();
-    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("replaced-escalation"));
+    let (env, cursor, reply) =
+        hidden_compound_ask(&sandbox, &sandbox.root().join("replaced-escalation"));
     let wait = |timeout| wait_inbox_cursor(&env, &cursor, timeout);
     let first = wait("3s").assert_json();
     let original = &first["events"][0];
@@ -231,7 +215,8 @@ fn private_wait_redelivers_a_replaced_escalation_with_the_same_id() {
 #[test]
 fn legacy_escalation_markers_still_resume_with_only_the_unflushed_ask() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
-    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("legacy-escalation"));
+    let (env, cursor, reply) =
+        hidden_compound_ask(&sandbox, &sandbox.root().join("legacy-escalation"));
     let escalation = interrupt_after_escalation(&machine, &env, &cursor);
     let saved = std::fs::read_to_string(&cursor).unwrap();
     let legacy = saved.replace(r#""delivered_escalate_digests""#, r#""unused""#);
@@ -248,7 +233,8 @@ fn legacy_escalation_markers_still_resume_with_only_the_unflushed_ask() {
 #[test]
 fn interrupted_escalation_does_not_make_an_unflushed_reply_visible() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
-    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("interrupted-escalation"));
+    let (env, cursor, reply) =
+        hidden_compound_ask(&sandbox, &sandbox.root().join("interrupted-escalation"));
     let escalation = interrupt_after_escalation(&machine, &env, &cursor);
     retract_clearing_reply(&env, &reply);
     let resumed = inbox_stream(&machine, &env, &cursor, "1s").run_json();
@@ -267,37 +253,29 @@ fn interrupted_escalation_does_not_make_an_unflushed_reply_visible() {
 fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_before_resume() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-compound-discharged");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("compound-discharged.json");
 
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "base", "alice");
+    let opened = env.post_msg("alpha", "eng", "base", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
     let thread_uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
     // Make georg a participant so standalone Escalated ops are inbox-visible.
-    let rep = reply_msg(&env.work, &env.home, "alpha", &tid, "watching", "georg");
+    let rep = env.reply_msg("alpha", &tid, "watching", "georg");
     let last_uid = EventId::parse(rep["uid"].as_str().unwrap()).unwrap();
-    run_cmd(
-        &env.work,
-        &env.home,
-        &["board", "inbox", "--board", "alpha", "--as", "georg"],
-    );
+    env.run_cmd(&["board", "inbox", "--board", "alpha", "--as", "georg"]);
 
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
     append_compound_ask_and_blocker(&env.home, &dir, thread_uid, last_uid);
 
     interrupt_after_escalation(&crate::this_build(&sandbox, "watcher"), &env, &cursor_path);
 
     // Before resuming, georg answers from another device (discharging the await tag) AND
     // supersedes kind (making it unclassified); resume MUST NOT emit a duplicate `escalate`!
-    let answer = reply_msg(&env.work, &env.home, "alpha", &tid, "handled", "georg");
+    let answer = env.reply_msg("alpha", &tid, "handled", "georg");
     let answer_id = answer["id"].as_str().unwrap().to_owned();
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "escalate", &tid, "--kind", "question", "--board", "alpha", "--as", "georg",
-        ],
-    );
+    env.run_cmd(&[
+        "board", "escalate", &tid, "--kind", "question", "--board", "alpha", "--as", "georg",
+    ]);
     let resumed = wait_inbox_cursor(&env, &cursor_path, "1s");
     assert_eq!(
         code(&resumed),
@@ -306,20 +284,16 @@ fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_befo
     );
 
     // Retracting georg's answer reactivates the unflushed await: resuming MUST deliver ONLY await!
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board",
-            "retract",
-            &answer_id,
-            "reconsider",
-            "--board",
-            "alpha",
-            "--as",
-            "georg",
-        ],
-    );
+    env.run_cmd(&[
+        "board",
+        "retract",
+        &answer_id,
+        "reconsider",
+        "--board",
+        "alpha",
+        "--as",
+        "georg",
+    ]);
     let reactivated_run = wait_inbox_cursor(&env, &cursor_path, "5s");
     assert_eq!(reactivated_run.returncode(), 0, "{reactivated_run:?}");
     let reactivated: Json = parse_json(&reactivated_run.stdout).unwrap();
@@ -340,25 +314,14 @@ fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_befo
 fn board_wait_per_board_handle_works_without_valid_os_login_with_and_without_cursor_file() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-per-board-no-login");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("per-board-cursor.json");
 
-    run_cmd(
-        &env.work,
-        &env.home,
-        &["board", "config", "--board", "alpha", "--handle", "georg-a"],
-    );
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "ping @georg-a",
-        "alice",
-    );
+    env.run_cmd(&["board", "config", "--board", "alpha", "--handle", "georg-a"]);
+    env.post_msg("alpha", "eng", "ping @georg-a", "alice");
 
     // Without `--cursor-file` and with invalid OS logins (`LOGNAME=all`, `USER=---`).
-    let without = sandbox
+    let without = env
         .cmd([
             "board",
             "wait",
@@ -369,15 +332,13 @@ fn board_wait_per_board_handle_works_without_valid_os_login_with_and_without_cur
             "--timeout",
             "5s",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .env("LOGNAME", "all")
         .env("USER", "---")
         .expect_json();
     assert_eq!(without["count"].as_i64(), Some(1), "{without:?}");
 
     // With `--cursor-file` and the same invalid OS logins.
-    let with_cursor = sandbox
+    let with_cursor = env
         .cmd([
             "board",
             "wait",
@@ -390,15 +351,13 @@ fn board_wait_per_board_handle_works_without_valid_os_login_with_and_without_cur
             "--timeout",
             "5s",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .env("LOGNAME", "all")
         .env("USER", "---")
         .expect_json();
     assert_eq!(with_cursor["count"].as_i64(), Some(1), "{with_cursor:?}");
     assert!(cursor_path.exists());
 
-    let wrong = sandbox
+    let wrong = env
         .cmd([
             "board",
             "wait",
@@ -413,8 +372,6 @@ fn board_wait_per_board_handle_works_without_valid_os_login_with_and_without_cur
             "--as",
             "carol",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .run_json();
     assert_eq!(code(&wrong), "VALIDATION", "{wrong:?}");
 }
@@ -423,35 +380,13 @@ fn board_wait_per_board_handle_works_without_valid_os_login_with_and_without_cur
 fn board_wait_startup_recovery_with_max_u64_interval_never_panics() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-max-interval");
-    let env = init_board(&root, "alpha", "alp");
-    let beta_remote = root.join("beta.git");
-    std::fs::create_dir_all(&beta_remote).unwrap();
-    git(["init", "--bare"], Some(&beta_remote));
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board",
-            "init",
-            "--remote",
-            path_text(&beta_remote),
-            "--alias",
-            "beta",
-            "--prefix",
-            "bet",
-        ],
-    );
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "hello @georg",
-        "alice",
-    );
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.init_peer(&root, "beta", "bet");
+
+    env.post_msg("alpha", "eng", "hello @georg", "alice");
 
     // Corrupt beta's shared cursor so skip_seed_board records backoff with max u64 interval.
-    let beta_dir = board_dir(&env.work, &env.home, "beta");
+    let beta_dir = env.board_dir("beta");
     let caller = BoardCaller::by_handle("georg").unwrap();
     let cursors = env
         .home
@@ -461,7 +396,7 @@ fn board_wait_startup_recovery_with_max_u64_interval_never_panics() {
     std::fs::create_dir_all(&cursors).unwrap();
     std::fs::write(cursors.join(cursor_file_name(&caller)), b"{corrupt").unwrap();
 
-    let batch = sandbox
+    let batch = env
         .cmd([
             "board",
             "wait",
@@ -475,8 +410,6 @@ fn board_wait_startup_recovery_with_max_u64_interval_never_panics() {
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .expect_json();
     assert_eq!(batch["count"].as_i64(), Some(1), "{batch:?}");
 }

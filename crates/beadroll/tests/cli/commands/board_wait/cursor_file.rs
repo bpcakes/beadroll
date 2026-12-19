@@ -2,37 +2,34 @@ use std::path::Path;
 use std::process::Command;
 
 use beadroll_core::json::{self, Format};
-use beadroll_test_support::{Json, code, git, parse_json, path_text};
+use beadroll_test_support::{Json, code, parse_json, path_text};
 
-use super::{init_board, post_msg};
+use super::{BoardEnv, init_board};
 
-fn wait_cursor_cmd(work: &Path, home: &Path, alias: &str, cursor_path: &Path) -> Command {
-    crate::sandbox()
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            alias,
-            "--local",
-            "--cursor-file",
-            path_text(cursor_path),
-            "--timeout",
-            "10s",
-            "--as",
-            "georg",
-            "--json",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .command()
+fn wait_cursor_cmd(env: &BoardEnv<'_>, alias: &str, cursor_path: &Path) -> Command {
+    env.cmd([
+        "board",
+        "wait",
+        "--inbox",
+        "--board",
+        alias,
+        "--local",
+        "--cursor-file",
+        path_text(cursor_path),
+        "--timeout",
+        "10s",
+        "--as",
+        "georg",
+        "--json",
+    ])
+    .command()
 }
 
 #[test]
 fn board_wait_cursor_file_rejects_paths_inside_bead_home() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-cursor-home-guard");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
 
     let direct_in_home = env.home.join("cursor.json");
     let boards_in_home = env.home.join(".boards").join("cursor.json");
@@ -48,7 +45,7 @@ fn board_wait_cursor_file_rejects_paths_inside_bead_home() {
         &f1_in_home,
         &symlink_escape,
     ] {
-        let run = sandbox
+        let run = env
             .cmd([
                 "board",
                 "wait",
@@ -63,8 +60,6 @@ fn board_wait_cursor_file_rejects_paths_inside_bead_home() {
                 "--as",
                 "georg",
             ])
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
             .run_json();
         assert_eq!(
             code(&run),
@@ -79,15 +74,9 @@ fn board_wait_cursor_file_rejects_paths_inside_bead_home() {
 fn batch_cursor_covers_each_thread_and_keeps_skipped_replies_for_restore() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("batch-coverage");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor = root.join("cursor.json");
-    let run = |args: &[&str]| {
-        sandbox
-            .cmd(args)
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
-            .expect_json()
-    };
+    let run = |args: &[&str]| env.cmd(args).expect_json();
     let wait = || {
         run(&[
             "board",
@@ -139,29 +128,15 @@ fn batch_cursor_covers_each_thread_and_keeps_skipped_replies_for_restore() {
 fn board_wait_cursor_file_persists_resumes_and_validates_bindings() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-cursor-file");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("private-cursor.json");
     let cp = path_text(&cursor_path);
-    let run = |args: &[&str]| sandbox.cmd(args).cwd(&env.work).env("BEAD_HOME", &env.home);
+    let run = |args: &[&str]| env.cmd(args);
 
     // Seed shared inbox cursor past msg-1, then post msg-2.
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "msg-1 @georg",
-        "alice",
-    );
+    env.post_msg("alpha", "eng", "msg-1 @georg", "alice");
     run(&["board", "inbox", "--board", "alpha", "--as", "georg"]).expect_json();
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "msg-2 @georg",
-        "alice",
-    );
+    env.post_msg("alpha", "eng", "msg-2 @georg", "alice");
 
     // First `--inbox --cursor-file` run seeds from shared cursor (skips msg-1, returns msg-2).
     let wait_as = |handle: &str, timeout: &str| {
@@ -208,14 +183,7 @@ fn board_wait_cursor_file_persists_resumes_and_validates_bindings() {
     assert_eq!(code(&wrong_filter), "VALIDATION", "{wrong_filter:?}");
 
     // Resume after posting msg-3: msg-2 is NOT re-emitted, only msg-3 is delivered.
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "msg-3 @georg",
-        "alice",
-    );
+    env.post_msg("alpha", "eng", "msg-3 @georg", "alice");
     let batch2 = wait_as("georg", "5s").expect_json();
     assert_eq!(batch2["count"].as_i64(), Some(1), "{batch2:?}");
     assert_eq!(batch2["events"][0]["body"].as_str(), Some("msg-3 @georg"));
@@ -239,50 +207,20 @@ fn board_wait_cursor_file_persists_resumes_and_validates_bindings() {
 fn board_wait_cursor_file_concurrent_writers_merge_without_corruption_or_lost_updates() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-cursor-concurrent");
-    let env = init_board(&root, "alpha", "alp");
-    let beta_remote = root.join("beta.git");
-    std::fs::create_dir_all(&beta_remote).unwrap();
-    git(["init", "--bare"], Some(&beta_remote));
-    sandbox
-        .cmd([
-            "board",
-            "init",
-            "--remote",
-            path_text(&beta_remote),
-            "--alias",
-            "beta",
-            "--prefix",
-            "bet",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .expect_json();
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.init_peer(&root, "beta", "bet");
 
     for i in 0..8 {
-        post_msg(
-            &env.work,
-            &env.home,
-            "alpha",
-            "eng",
-            &format!("alpha-{i} @georg"),
-            "alice",
-        );
-        post_msg(
-            &env.work,
-            &env.home,
-            "beta",
-            "ops",
-            &format!("beta-{i} @georg"),
-            "bob",
-        );
+        env.post_msg("alpha", "eng", &format!("alpha-{i} @georg"), "alice");
+        env.post_msg("beta", "ops", &format!("beta-{i} @georg"), "bob");
     }
 
     let cursor_path = root.join("shared-concurrent-cursor.json");
     let lock_path = root.join(".shared-concurrent-cursor.json.lock");
     assert!(!lock_path.exists());
     let start = std::sync::Barrier::new(2);
-    let mut cmd_a = wait_cursor_cmd(&env.work, &env.home, "alpha", &cursor_path);
-    let mut cmd_b = wait_cursor_cmd(&env.work, &env.home, "beta", &cursor_path);
+    let mut cmd_a = wait_cursor_cmd(&env, "alpha", &cursor_path);
+    let mut cmd_b = wait_cursor_cmd(&env, "beta", &cursor_path);
     let (out_a, out_b) = std::thread::scope(|scope| {
         let alpha = scope.spawn(|| {
             start.wait();
@@ -309,7 +247,7 @@ fn board_wait_cursor_file_concurrent_writers_merge_without_corruption_or_lost_up
     let doc: Json = parse_json(&std::fs::read_to_string(&cursor_path).unwrap()).unwrap();
     assert_eq!(doc["boards"].as_object().unwrap().len(), 2, "{doc:?}");
 
-    let none = sandbox
+    let none = env
         .cmd([
             "board",
             "wait",
@@ -325,8 +263,6 @@ fn board_wait_cursor_file_concurrent_writers_merge_without_corruption_or_lost_up
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .run_json();
     assert_eq!(
         code(&none),

@@ -10,7 +10,7 @@ use rustix::io::{Errno, ioctl_fionread, write};
 use rustix::process::{Signal, kill_process};
 
 use super::super::{BoardEnv, ReapOnDrop};
-use super::{board_dir, init_board, populate_large_backlog, post_msg};
+use super::{init_board, populate_large_backlog};
 use crate::commands::fixtures::make_pty_pair;
 
 fn board_args(command: &str) -> [&str; 7] {
@@ -19,12 +19,8 @@ fn board_args(command: &str) -> [&str; 7] {
     ]
 }
 
-fn board_command(sandbox: &Sandbox, env: &BoardEnv, command: &str) -> Command {
-    sandbox
-        .cmd(board_args(command))
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .command()
+fn board_command(env: &BoardEnv<'_>, command: &str) -> Command {
+    env.cmd(board_args(command)).command()
 }
 
 fn start_writing(cmd: &mut Command) -> ReapOnDrop {
@@ -60,10 +56,15 @@ fn assert_batch_timeout(mut child: ReapOnDrop) {
 #[test]
 fn batch_timeout_or_closed_pipe_preserves_undelivered_cursor() {
     let sandbox = crate::sandbox();
-    let env = init_board(&sandbox.root().join("batch-timeout"), "alpha", "alp");
-    populate_large_backlog(&env.work, &env.home, 8, 50_000);
+    let env = init_board(
+        &sandbox,
+        &sandbox.root().join("batch-timeout"),
+        "alpha",
+        "alp",
+    );
+    populate_large_backlog(&env, 8, 50_000);
     let cursor = sandbox.root().join("batch.json");
-    let mut cmd = board_command(&sandbox, &env, "wait");
+    let mut cmd = board_command(&env, "wait");
     cmd.args([
         "--json",
         "--inbox",
@@ -86,11 +87,16 @@ fn batch_timeout_or_closed_pipe_preserves_undelivered_cursor() {
 #[test]
 fn structured_wait_and_read_honor_signals_on_stalled_stdout() {
     let sandbox = crate::sandbox();
-    let env = init_board(&sandbox.root().join("batch-signals"), "alpha", "alp");
-    populate_large_backlog(&env.work, &env.home, 8, 50_000);
+    let env = init_board(
+        &sandbox,
+        &sandbox.root().join("batch-signals"),
+        "alpha",
+        "alp",
+    );
+    populate_large_backlog(&env, 8, 50_000);
     for command in ["wait", "read"] {
         for format in [None, Some("--json")] {
-            let mut cmd = board_command(&sandbox, &env, command);
+            let mut cmd = board_command(&env, command);
             cmd.args(format);
             if command == "wait" {
                 cmd.args(["--inbox", "--timeout", "inf"]);
@@ -109,7 +115,7 @@ fn structured_wait_and_read_honor_signals_on_stalled_stdout() {
     }
 }
 
-fn batch_on_terminal(sandbox: &Sandbox, env: &BoardEnv, timeout: &str) -> (ReapOnDrop, File) {
+fn batch_on_terminal(env: &BoardEnv<'_>, timeout: &str) -> (ReapOnDrop, File) {
     let (master, path) = make_pty_pair();
     let slave = File::options()
         .read(true)
@@ -117,7 +123,7 @@ fn batch_on_terminal(sandbox: &Sandbox, env: &BoardEnv, timeout: &str) -> (ReapO
         .custom_flags(libc::O_NOCTTY)
         .open(path)
         .unwrap();
-    let child = board_command(sandbox, env, "wait")
+    let child = board_command(env, "wait")
         .args(["--json", "--inbox", "--timeout", timeout])
         .stdin(Stdio::null())
         .stdout(slave)
@@ -130,9 +136,9 @@ fn batch_on_terminal(sandbox: &Sandbox, env: &BoardEnv, timeout: &str) -> (ReapO
 #[test]
 fn wait_delivers_a_large_batch_to_a_draining_terminal_and_interrupts_a_stalled_one() {
     let sandbox = crate::sandbox();
-    let env = init_board(&sandbox.root().join("batch-tty"), "alpha", "alp");
-    populate_large_backlog(&env.work, &env.home, 8, 50_000);
-    let (mut child, terminal) = batch_on_terminal(&sandbox, &env, "3s");
+    let env = init_board(&sandbox, &sandbox.root().join("batch-tty"), "alpha", "alp");
+    populate_large_backlog(&env, 8, 50_000);
+    let (mut child, terminal) = batch_on_terminal(&env, "3s");
     let reader = std::thread::spawn(move || {
         let mut line = String::new();
         BufReader::new(terminal).read_line(&mut line).unwrap();
@@ -144,7 +150,7 @@ fn wait_delivers_a_large_batch_to_a_draining_terminal_and_interrupts_a_stalled_o
     assert!(line.len() > 400_000);
     assert_eq!(parse_json(line.trim()).unwrap()["count"].as_i64(), Some(9));
 
-    let (mut child, mut terminal) = batch_on_terminal(&sandbox, &env, "inf");
+    let (mut child, mut terminal) = batch_on_terminal(&env, "inf");
     let flags = fcntl_getfl(&terminal).unwrap();
     fcntl_setfl(&terminal, flags | OFlags::NONBLOCK).unwrap();
     wait_until("terminal output", Duration::from_secs(6), || {
@@ -154,7 +160,7 @@ fn wait_delivers_a_large_batch_to_a_draining_terminal_and_interrupts_a_stalled_o
     let status = exited_within(child.as_mut(), Duration::from_secs(6)).unwrap();
     assert_eq!(status.code(), Some(130));
 
-    let (child, _stalled_terminal) = batch_on_terminal(&sandbox, &env, "1500ms");
+    let (child, _stalled_terminal) = batch_on_terminal(&env, "1500ms");
     assert_batch_timeout(child);
 }
 
@@ -164,15 +170,8 @@ fn paused_delivery(
     point: &str,
     extra_args: &[&str],
 ) -> (Command, ReapOnDrop, Gate) {
-    let env = init_board(&sandbox.root().join("delivery"), "alpha", "alp");
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "still unread",
-        "alice",
-    );
+    let env = init_board(sandbox, &sandbox.root().join("delivery"), "alpha", "alp");
+    env.post_msg("alpha", "eng", "still unread", "alice");
     let gate = Gate::new(sandbox, "persist");
     let mut cmd = crate::this_build(sandbox, "delivery")
         .cmd(board_args(command))
@@ -281,19 +280,17 @@ fn inbox_cancellation_after_cursor_rename_keeps_the_delivered_cursor() {
 #[test]
 fn inbox_cancellation_after_flush_interrupts_workspace_lock_wait() {
     let sandbox = crate::sandbox();
-    let env = init_board(&sandbox.root().join("inbox-delivery"), "alpha", "alp");
-    post_msg(
-        &env.work,
-        &env.home,
+    let env = init_board(
+        &sandbox,
+        &sandbox.root().join("inbox-delivery"),
         "alpha",
-        "eng",
-        "still unread",
-        "alice",
+        "alp",
     );
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    env.post_msg("alpha", "eng", "still unread", "alice");
+    let dir = env.board_dir("alpha");
     let lock = File::open(env.home.join(".boards").join(dir).join("lock")).unwrap();
     flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
-    let mut cmd = board_command(&sandbox, &env, "inbox");
+    let mut cmd = board_command(&env, "inbox");
     cmd.arg("--json");
     let mut child = start_writing(&mut cmd);
     kill_process(child.pid(), Signal::TERM).unwrap();
@@ -306,7 +303,12 @@ fn inbox_cancellation_after_flush_interrupts_workspace_lock_wait() {
 #[test]
 fn wait_timeout_exits_even_when_stderr_is_full() {
     let sandbox = crate::sandbox();
-    let env = init_board(&sandbox.root().join("full-stderr"), "alpha", "alp");
+    let env = init_board(
+        &sandbox,
+        &sandbox.root().join("full-stderr"),
+        "alpha",
+        "alp",
+    );
     let (_reader, writer) = rustix::pipe::pipe().unwrap();
     let flags = fcntl_getfl(&writer).unwrap();
     fcntl_setfl(&writer, flags | OFlags::NONBLOCK).unwrap();
@@ -321,7 +323,7 @@ fn wait_timeout_exits_even_when_stderr_is_full() {
         }
     }
     fcntl_setfl(&writer, flags).unwrap();
-    let mut cmd = board_command(&sandbox, &env, "wait");
+    let mut cmd = board_command(&env, "wait");
     cmd.args(["--stream", "--timeout", "250ms"])
         .stderr(Stdio::from(writer));
     let mut child = ReapOnDrop::new(cmd.spawn().unwrap());

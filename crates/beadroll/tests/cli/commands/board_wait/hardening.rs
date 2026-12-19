@@ -4,41 +4,24 @@ use beadroll_test_support::{Json, git, parse_json, path_text, shell_quoted, with
 use rustix::process::Signal;
 
 use super::{
-    StreamChild, board_dir, fake_git_exec_dir, init_board, join_board, pid_alive, post_msg,
-    wait_pid_log_nonempty,
+    StreamChild, fake_git_exec_dir, init_board, join_board, pid_alive, wait_pid_log_nonempty,
 };
 
 #[test]
 fn board_wait_all_boards_isolates_stalled_and_unreachable_boards() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-all-boards-isolation");
-    let alpha = init_board(&root, "stalled-alpha", "alp");
-    let beta_remote = root.join("healthy-beta.git");
-    std::fs::create_dir_all(&beta_remote).unwrap();
-    git(["init", "--bare"], Some(&beta_remote));
-    sandbox
-        .cmd([
-            "board",
-            "init",
-            "--remote",
-            path_text(&beta_remote),
-            "--alias",
-            "healthy-beta",
-            "--prefix",
-            "bet",
-        ])
-        .cwd(&alpha.work)
-        .env("BEAD_HOME", &alpha.home)
-        .expect_json();
+    let alpha = init_board(&sandbox, &root, "stalled-alpha", "alp");
+    let beta_remote = alpha.init_peer(&root, "healthy-beta", "bet");
 
     // Join healthy-beta from a second home so posts arrive via remote fetch.
     let work2 = root.join("work2");
     let home2 = root.join("home2");
-    join_board(&beta_remote, &work2, &home2, "healthy-beta");
+    let dev2 = join_board(&sandbox, &beta_remote, work2, home2, "healthy-beta");
 
     // Clear `meta.json` on both boards so `wait` pulls both immediately.
     for alias in ["stalled-alpha", "healthy-beta"] {
-        let dir = board_dir(&alpha.work, &alpha.home, alias);
+        let dir = alpha.board_dir(alias);
         let meta = alpha.home.join(".boards").join(&dir).join("meta.json");
         if meta.exists() {
             std::fs::remove_file(&meta).unwrap();
@@ -57,7 +40,7 @@ fn board_wait_all_boards_isolates_stalled_and_unreachable_boards() {
         ),
     );
 
-    let cmd = sandbox
+    let cmd = alpha
         .cmd([
             "board",
             "wait",
@@ -71,21 +54,12 @@ fn board_wait_all_boards_isolates_stalled_and_unreachable_boards() {
             "--as",
             "georg",
         ])
-        .cwd(&alpha.work)
-        .env("BEAD_HOME", &alpha.home)
         .env("GIT_EXEC_PATH", &fake_exec)
         .command();
     let child = StreamChild::spawn(cmd);
 
     // Post on healthy-beta from home2; even while stalled-alpha hangs, healthy-beta must stream promptly!
-    post_msg(
-        &work2,
-        &home2,
-        "healthy-beta",
-        "ops",
-        "beta still healthy @georg",
-        "bob",
-    );
+    dev2.post_msg("healthy-beta", "ops", "beta still healthy @georg", "bob");
     let ev = child.next_matching(Duration::from_secs(10), |e| {
         e["board"].as_str() == Some("healthy-beta")
             && e["body"].as_str() == Some("beta still healthy @georg")
@@ -109,17 +83,10 @@ fn board_wait_all_boards_isolates_stalled_and_unreachable_boards() {
 fn board_wait_aborts_with_not_joined_when_store_is_forgotten_during_poll() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-forgotten");
-    let env = init_board(&root, "alpha", "alp");
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "ready @georg",
-        "alice",
-    );
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.post_msg("alpha", "eng", "ready @georg", "alice");
 
-    let cmd = sandbox
+    let cmd = env
         .cmd([
             "board",
             "wait",
@@ -136,8 +103,6 @@ fn board_wait_aborts_with_not_joined_when_store_is_forgotten_during_poll() {
             "georg",
             "--json",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .command();
     let child = StreamChild::spawn(cmd);
 
@@ -146,10 +111,7 @@ fn board_wait_aborts_with_not_joined_when_store_is_forgotten_during_poll() {
     assert_eq!(first["body"].as_str(), Some("ready @georg"));
 
     // Forget the board store while `wait` is running!
-    sandbox
-        .cmd(["board", "leave", "alpha", "--forget"])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
+    env.cmd(["board", "leave", "alpha", "--forget"])
         .expect_json();
 
     let (status, stderr) = child.wait_exit(Duration::from_secs(5));
@@ -167,8 +129,8 @@ fn board_wait_aborts_with_not_joined_when_store_is_forgotten_during_poll() {
 fn board_wait_refreshes_the_new_remote_immediately_after_rebind() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-rebind");
-    let env = init_board(&root, "alpha", "alp");
-    post_msg(&env.work, &env.home, "alpha", "eng", "existing", "alice");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.post_msg("alpha", "eng", "existing", "alice");
     let mirror = root.join("mirror.git");
     git(
         [
@@ -180,14 +142,14 @@ fn board_wait_refreshes_the_new_remote_immediately_after_rebind() {
         Some(&root),
     );
     let author_home = root.join("author");
-    join_board(&mirror, &env.work, &author_home, "beta");
-    let new = post_msg(&env.work, &author_home, "beta", "eng", "new", "bob");
+    let author = join_board(&sandbox, &mirror, env.work.clone(), author_home, "beta");
+    let new = author.post_msg("beta", "eng", "new", "bob");
     assert_eq!(new["publication"].as_str(), Some("confirmed"));
 
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
     let attempt = env.home.join(".boards").join(dir).join("hook-pull-attempt");
     std::fs::write(&attempt, "1").unwrap();
-    let run = |args: &[&str]| sandbox.cmd(args).cwd(&env.work).env("BEAD_HOME", &env.home);
+    let run = |args: &[&str]| env.cmd(args);
     run(&["board", "rebind", "alpha", path_text(&mirror)]).expect_json();
     let waited = run(&[
         "board",
@@ -212,15 +174,8 @@ fn board_wait_refreshes_the_new_remote_immediately_after_rebind() {
 fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-throttle");
-    let env = init_board(&root, "alpha", "alp");
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "unread @georg",
-        "alice",
-    );
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.post_msg("alpha", "eng", "unread @georg", "alice");
 
     let fetch_log = root.join("fetch-log");
     std::fs::write(&fetch_log, "").unwrap();
@@ -231,7 +186,7 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
     );
 
     // Fresh `last_sync` within `--interval 10m` must throttle the remote pull -> 0 fetches.
-    let fresh = sandbox
+    let fresh = env
         .cmd([
             "board",
             "wait",
@@ -245,8 +200,6 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .env("GIT_EXEC_PATH", &fake_exec)
         .expect_json();
     assert_eq!(fresh["stale"], Json::Bool(false), "{fresh:?}");
@@ -259,7 +212,7 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
     );
 
     // Rewrite `meta.json` with a future `last_sync` (clock jumped backward): MUST NOT throttle!
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
     let meta_path = env.home.join(".boards").join(&dir).join("meta.json");
     let before_text = std::fs::read_to_string(&meta_path).unwrap();
     let meta: Json = parse_json(&before_text).unwrap();
@@ -267,7 +220,7 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
     let future_text = before_text.replace(old_ts, "2099-01-01T00:00:00Z");
     std::fs::write(&meta_path, future_text).unwrap();
 
-    let backward = sandbox
+    let backward = env
         .cmd([
             "board",
             "wait",
@@ -281,8 +234,6 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .env("GIT_EXEC_PATH", &fake_exec)
         .expect_json();
     assert_eq!(backward["stale"], Json::Bool(false), "{backward:?}");

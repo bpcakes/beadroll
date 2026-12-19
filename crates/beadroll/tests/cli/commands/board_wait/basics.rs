@@ -1,41 +1,25 @@
-use std::path::Path;
-
 use beadroll_test_support::{Gate, Json, code, parse_json, path_text};
 
 use super::super::board_fixture::pinned_board;
-use super::{board_dir, init_board, join_board, post_msg, reply_msg};
+use super::{BoardEnv, init_board, join_board};
 
-fn sync_board(work: &Path, home: &Path, alias: &str) {
-    crate::sandbox()
-        .cmd(["board", "sync", "--board", alias])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
+fn sync_board(env: &BoardEnv<'_>, alias: &str) {
+    env.cmd(["board", "sync", "--board", alias]).expect_json();
 }
 
-fn reply_offline(
-    work: &Path,
-    home: &Path,
-    alias: &str,
-    tid: &str,
-    body: &str,
-    handle: &str,
-) -> String {
-    crate::sandbox()
-        .cmd([
-            "board",
-            "reply",
-            tid,
-            body,
-            "--board",
-            alias,
-            "--as",
-            handle,
-            "--offline",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()["id"]
+fn reply_offline(env: &BoardEnv<'_>, alias: &str, tid: &str, body: &str, handle: &str) -> String {
+    env.cmd([
+        "board",
+        "reply",
+        tid,
+        body,
+        "--board",
+        alias,
+        "--as",
+        handle,
+        "--offline",
+    ])
+    .expect_json()["id"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -45,17 +29,11 @@ fn reply_offline(
 fn board_wait_validates_flags_and_rejects_invalid_combinations() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-flags");
-    let env = init_board(&root, "alpha", "alp");
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "hello", "alice");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    let opened = env.post_msg("alpha", "eng", "hello", "alice");
     let tid = opened["id"].as_str().unwrap();
 
-    let run = |args: &[&str]| {
-        sandbox
-            .cmd(args)
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
-            .run_json()
-    };
+    let run = |args: &[&str]| env.cmd(args).run_json();
 
     assert_eq!(
         code(&run(&["board", "wait", "--interval", "0"])),
@@ -135,8 +113,13 @@ fn board_wait_read_and_writes_report_the_same_ambiguous_id_candidates() {
     use beadroll_core::id::{EventId, ReplicaId};
 
     let sandbox = crate::sandbox();
-    let env = init_board(&sandbox.root().join("board-ambiguous-ids"), "alpha", "alp");
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let env = init_board(
+        &sandbox,
+        &sandbox.root().join("board-ambiguous-ids"),
+        "alpha",
+        "alp",
+    );
+    let dir = env.board_dir("alpha");
     let replica = ReplicaId::parse("a1b2c3d4").unwrap();
     let first = "01950000-0001-7000-8000-000000005f20";
     let second = "01950000-0001-7000-8000-000000089db0";
@@ -157,11 +140,7 @@ fn board_wait_read_and_writes_report_the_same_ambiguous_id_candidates() {
     append_raw_events(&env.home, &dir, replica, &[a, b]);
     let raw = "alp-hmh8btw";
     let check = |kind: &str, args: &[&str]| {
-        let run = sandbox
-            .cmd(args)
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
-            .run_json();
+        let run = env.cmd(args).run_json();
         run.assert_exit(1).assert_error_code("AMBIGUOUS_ID");
         let doc = parse_json(&run.stderr).unwrap();
         assert_eq!(
@@ -211,11 +190,11 @@ fn board_wait_read_and_writes_report_the_same_ambiguous_id_candidates() {
 fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-single");
-    let env = init_board(&root, "alpha", "alp");
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "initial", "alice");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    let opened = env.post_msg("alpha", "eng", "initial", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
 
-    let timed_out = sandbox
+    let timed_out = env
         .cmd([
             "board",
             "wait",
@@ -231,8 +210,6 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .run_json();
     assert_eq!(timed_out.returncode(), 1);
     assert_eq!(code(&timed_out), "TIMEOUT");
@@ -260,7 +237,7 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
         ],
     );
     let (run, reply) = gate.run_at("wait.after-initial-seed", cmd, || {
-        reply_msg(&env.work, &env.home, "alpha", &tid, "follow-up", "bob")
+        env.reply_msg("alpha", &tid, "follow-up", "bob")
     });
     let reply_id = reply["id"].as_str().unwrap();
     let doc = run.assert_json();
@@ -275,34 +252,27 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
 fn board_wait_after_skips_ancestors_and_matches_concurrent_and_later_replies() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-after");
-    let env_a = init_board(&root, "alpha", "alp");
+    let env_a = init_board(&sandbox, &root, "alpha", "alp");
     let work_b = root.join("work-b");
     let home_b = root.join("home-b");
-    join_board(&env_a.remote, &work_b, &home_b, "alpha");
+    let env_b = join_board(&sandbox, &env_a.remote, work_b, home_b, "alpha");
 
-    let opened = post_msg(&env_a.work, &env_a.home, "alpha", "eng", "root", "alice");
+    let opened = env_a.post_msg("alpha", "eng", "root", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
-    let ancestor = reply_msg(&env_a.work, &env_a.home, "alpha", &tid, "ancestor", "alice");
+    let ancestor = env_a.reply_msg("alpha", &tid, "ancestor", "alice");
     let ancestor_id = ancestor["id"].as_str().unwrap().to_owned();
 
     // Sync B so both replicas share root + ancestor, then reply offline concurrently.
-    sync_board(&work_b, &home_b, "alpha");
-    let anchor_id = reply_offline(
-        &env_a.work,
-        &env_a.home,
-        "alpha",
-        &tid,
-        "anchor-branch",
-        "alice",
-    );
-    let concurrent_id = reply_offline(&work_b, &home_b, "alpha", &tid, "concurrent-branch", "bob");
+    sync_board(&env_b, "alpha");
+    let anchor_id = reply_offline(&env_a, "alpha", &tid, "anchor-branch", "alice");
+    let concurrent_id = reply_offline(&env_b, "alpha", &tid, "concurrent-branch", "bob");
 
-    sync_board(&env_a.work, &env_a.home, "alpha");
-    sync_board(&work_b, &home_b, "alpha");
-    sync_board(&env_a.work, &env_a.home, "alpha");
+    sync_board(&env_a, "alpha");
+    sync_board(&env_b, "alpha");
+    sync_board(&env_a, "alpha");
 
     // `--after anchor_id` skips root, ancestor, and anchor itself while matching the concurrent reply.
-    let doc = sandbox
+    let doc = env_a
         .cmd([
             "board",
             "wait",
@@ -318,8 +288,6 @@ fn board_wait_after_skips_ancestors_and_matches_concurrent_and_later_replies() {
             "--as",
             "georg",
         ])
-        .cwd(&env_a.work)
-        .env("BEAD_HOME", &env_a.home)
         .expect_json();
     let ids: Vec<&str> = doc["events"]
         .as_array()
@@ -358,69 +326,61 @@ fn event_thread_ids(doc: &Json) -> Vec<&str> {
 fn board_wait_local_skips_network_and_pull_only_never_pushes_offline_posts() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-local-pull");
-    let env_a = init_board(&root, "alpha", "alp");
+    let env_a = init_board(&sandbox, &root, "alpha", "alp");
     let work_b = root.join("work-b");
     let home_b = root.join("home-b");
-    join_board(&env_a.remote, &work_b, &home_b, "alpha");
+    let env_b = join_board(&sandbox, &env_a.remote, work_b, home_b, "alpha");
 
-    let run_b = |args: &[&str]| sandbox.cmd(args).cwd(&work_b).env("BEAD_HOME", &home_b);
-    let offline_tid = run_b(&[
-        "board",
-        "post",
-        "eng",
-        "offline-local-only",
-        "--board",
-        "alpha",
-        "--as",
-        "bob",
-        "--offline",
-    ])
-    .expect_json()["id"]
+    let offline_tid = env_b
+        .cmd([
+            "board",
+            "post",
+            "eng",
+            "offline-local-only",
+            "--board",
+            "alpha",
+            "--as",
+            "bob",
+            "--offline",
+        ])
+        .expect_json()["id"]
         .as_str()
         .unwrap()
         .to_owned();
 
-    let remote_post = post_msg(
-        &env_a.work,
-        &env_a.home,
-        "alpha",
-        "eng",
-        "remote ping @bob",
-        "alice",
-    );
+    let remote_post = env_a.post_msg("alpha", "eng", "remote ping @bob", "alice");
     let remote_tid = remote_post["id"].as_str().unwrap();
 
-    let b_dir = board_dir(&work_b, &home_b, "alpha");
-    let meta_path = home_b.join(".boards").join(&b_dir).join("meta.json");
+    let b_dir = env_b.board_dir("alpha");
+    let meta_path = env_b.home.join(".boards").join(&b_dir).join("meta.json");
     if meta_path.exists() {
         std::fs::remove_file(&meta_path).unwrap();
     }
 
-    let got = run_b(&[
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--interval",
-        "50ms",
-        "--timeout",
-        "5s",
-        "--as",
-        "bob",
-    ])
-    .expect_json();
+    let got = env_b
+        .cmd([
+            "board",
+            "wait",
+            "--inbox",
+            "--board",
+            "alpha",
+            "--interval",
+            "50ms",
+            "--timeout",
+            "5s",
+            "--as",
+            "bob",
+        ])
+        .expect_json();
     assert!(
         event_thread_ids(&got).contains(&remote_tid),
         "wait must pull remote post: {got:?}"
     );
 
     // Sync Machine A and verify B's offline post was NEVER pushed by `wait` (PullOnly)!
-    sync_board(&env_a.work, &env_a.home, "alpha");
-    let a_read = sandbox
+    sync_board(&env_a, "alpha");
+    let a_read = env_a
         .cmd(["board", "read", &offline_tid, "--board", "alpha"])
-        .cwd(&env_a.work)
-        .env("BEAD_HOME", &env_a.home)
         .run_json();
     assert_eq!(
         code(&a_read),
@@ -430,19 +390,20 @@ fn board_wait_local_skips_network_and_pull_only_never_pushes_offline_posts() {
 
     // Remove remote and verify `--local` reads local-only posts with `stale: false`.
     std::fs::remove_dir_all(&env_a.remote).unwrap();
-    let local_got = run_b(&[
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--timeout",
-        "5s",
-        "--as",
-        "carol",
-    ])
-    .expect_json();
+    let local_got = env_b
+        .cmd([
+            "board",
+            "wait",
+            "--inbox",
+            "--board",
+            "alpha",
+            "--local",
+            "--timeout",
+            "5s",
+            "--as",
+            "carol",
+        ])
+        .expect_json();
     assert_eq!(local_got["stale"], Json::Bool(false), "{local_got:?}");
     assert!(
         event_thread_ids(&local_got).contains(&offline_tid.as_str()),

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 
 use beadroll_git::ObjectFormat;
-use beadroll_test_support::{Invocation, Machine, Sandbox, git};
+use beadroll_test_support::{Invocation, Machine, Sandbox, git, path_text};
 use rustix::process::Pid;
 
 pub(super) struct ReapOnDrop(Child);
@@ -82,4 +82,25 @@ pub(super) fn board_dir(sandbox: &Sandbox, work: &Path, home: &Path, alias: &str
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+pub(super) fn init_named_board(
+    sandbox: &Sandbox,
+    root: &Path,
+    work: &Path,
+    home: &Path,
+    name: &str,
+    alias: &str,
+    prefix: &str,
+) -> PathBuf {
+    let remote = make_bare_remote(root, &format!("{name}.git"));
+    let remote_str = path_text(&remote);
+    sandbox
+        .cmd([
+            "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", prefix,
+        ])
+        .cwd(work)
+        .env("BEAD_HOME", home)
+        .expect_json();
+    remote
 }

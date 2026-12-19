@@ -1,35 +1,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use beadroll_test_support::{Gate, code, exited_within, git, parse_json, path_text};
+use beadroll_test_support::{Gate, code, exited_within, parse_json, path_text};
 use rustix::process::{Signal, kill_process};
 
 use super::super::board_fixture::pinned_board;
-use super::{init_board, post_msg, read_one_line_unbuffered, reply_msg, spawn_raw_stream};
-
-fn init_second_board(root: &Path, work: &Path, home: &Path, alias: &str, prefix: &str) {
-    let remote = root.join(format!("{alias}.git"));
-    std::fs::create_dir_all(&remote).unwrap();
-    git(["init", "--bare"], Some(&remote));
-    crate::sandbox()
-        .cmd([
-            "board",
-            "init",
-            "--remote",
-            path_text(&remote),
-            "--alias",
-            alias,
-            "--prefix",
-            prefix,
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
-}
+use super::{BoardEnv, init_board, read_one_line_unbuffered, spawn_raw_stream};
 
 fn wait_channel_cmd(
-    work: &Path,
-    home: &Path,
+    env: &BoardEnv<'_>,
     cursor_path: &Path,
     extra: &[&str],
 ) -> std::process::Command {
@@ -46,24 +25,20 @@ fn wait_channel_cmd(
         "georg",
     ];
     args.extend_from_slice(extra);
-    crate::sandbox()
-        .cmd(args)
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .command()
+    env.cmd(args).command()
 }
 
 #[test]
 fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_board_epipe() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-cursor-baseline");
-    let env = init_board(&root, "alpha", "alp");
-    init_second_board(&root, &env.work, &env.home, "beta", "bet");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.init_peer(&root, "beta", "bet");
     let cursor_path = root.join("chan-cursor.json");
 
     // Run 1 times out with zero events on `--channel eng` — must still persist starting baseline.
-    post_msg(&env.work, &env.home, "alpha", "eng", "old-alpha", "alice");
-    let empty = sandbox
+    env.post_msg("alpha", "eng", "old-alpha", "alice");
+    let empty = env
         .cmd([
             "board",
             "wait",
@@ -80,19 +55,16 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .run_json();
     assert_eq!(code(&empty), "TIMEOUT");
     assert!(cursor_path.exists(), "initial baseline must be persisted");
 
     // Post on BOTH boards while watcher is down; stream, flush ONLY board 1, then drop stdout (EPIPE).
-    post_msg(&env.work, &env.home, "alpha", "eng", "new-alpha", "alice");
-    post_msg(&env.work, &env.home, "beta", "eng", "new-beta", "bob");
+    env.post_msg("alpha", "eng", "new-alpha", "alice");
+    env.post_msg("beta", "eng", "new-beta", "bob");
 
     let cmd = wait_channel_cmd(
-        &env.work,
-        &env.home,
+        &env,
         &cursor_path,
         &["--stream", "--interval", "50ms", "--timeout", "10s"],
     );
@@ -115,14 +87,9 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
     } else {
         "new-alpha"
     };
-    let resumed_out = wait_channel_cmd(
-        &env.work,
-        &env.home,
-        &cursor_path,
-        &["--timeout", "5s", "--json"],
-    )
-    .output()
-    .unwrap();
+    let resumed_out = wait_channel_cmd(&env, &cursor_path, &["--timeout", "5s", "--json"])
+        .output()
+        .unwrap();
     assert!(resumed_out.status.success());
     let resumed = parse_json(&String::from_utf8(resumed_out.stdout).unwrap()).unwrap();
     let bodies: Vec<&str> = resumed["events"]
@@ -141,10 +108,10 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
 fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progress() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-cursor-no-rollback");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("same-board-cursor.json");
 
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "h1 @georg", "alice");
+    let opened = env.post_msg("alpha", "eng", "h1 @georg", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
 
     // Writer A observes H1, delivers it to stdout, and pauses right before persisting its advance.
@@ -171,15 +138,8 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
     );
     let (out_a, ()) = gate.run_at("wait.cursor.before-persist", cmd, || {
         // Post descendant H2 and let Writer B deliver & persist BOTH H1 and H2 first.
-        reply_msg(
-            &env.work,
-            &env.home,
-            "alpha",
-            &tid,
-            "h2 descendant @georg",
-            "alice",
-        );
-        let batch_b = sandbox
+        env.reply_msg("alpha", &tid, "h2 descendant @georg", "alice");
+        let batch_b = env
             .cmd([
                 "board",
                 "wait",
@@ -194,13 +154,11 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
                 "--as",
                 "georg",
             ])
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
             .expect_json();
         assert_eq!(batch_b["count"].as_i64(), Some(2), "{batch_b:?}");
     });
     out_a.assert_ok();
-    let after = sandbox
+    let after = env
         .cmd([
             "board",
             "wait",
@@ -217,8 +175,6 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .run_json();
     assert_eq!(
         code(&after),
@@ -231,71 +187,55 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
 fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-owned-restart");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("owned-cursor.json");
 
-    let opened = post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "hello @georg",
-        "alice",
-    );
+    let opened = env.post_msg("alpha", "eng", "hello @georg", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
 
     // Run 1 delivers alice's post and tracks the thread.
-    sandbox
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "5s",
-            "--as",
-            "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .expect_json();
+    env.cmd([
+        "board",
+        "wait",
+        "--inbox",
+        "--board",
+        "alpha",
+        "--local",
+        "--cursor-file",
+        path_text(&cursor_path),
+        "--timeout",
+        "5s",
+        "--as",
+        "georg",
+    ])
+    .expect_json();
 
     // Caller posts own reply (silent in inbox) and alice posts a follow-up; run 2 observes both.
-    let own = reply_msg(&env.work, &env.home, "alpha", &tid, "my answer", "georg");
+    let own = env.reply_msg("alpha", &tid, "my answer", "georg");
     let own_id = own["id"].as_str().unwrap().to_owned();
-    reply_msg(&env.work, &env.home, "alpha", &tid, "thanks", "alice");
-    sandbox
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "5s",
-            "--as",
-            "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .expect_json();
+    env.reply_msg("alpha", &tid, "thanks", "alice");
+    env.cmd([
+        "board",
+        "wait",
+        "--inbox",
+        "--board",
+        "alpha",
+        "--local",
+        "--cursor-file",
+        path_text(&cursor_path),
+        "--timeout",
+        "5s",
+        "--as",
+        "georg",
+    ])
+    .expect_json();
 
     // After restart, retracting the caller's own reply must emit `retract` in `--stream`.
-    sandbox
-        .cmd([
-            "board", "retract", &own_id, "typo", "--board", "alpha", "--as", "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .expect_json();
-    let cmd = sandbox
+    env.cmd([
+        "board", "retract", &own_id, "typo", "--board", "alpha", "--as", "georg",
+    ])
+    .expect_json();
+    let cmd = env
         .cmd([
             "board",
             "wait",
@@ -313,8 +253,6 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .command();
     let (mut child, mut stdout, _stderr) = spawn_raw_stream(cmd);
     let ev = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
@@ -328,27 +266,21 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
 fn board_wait_cursor_file_supports_per_board_handles_and_descriptive_filter_errors() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-per-board-handles");
-    let env = init_board(&root, "alpha", "alp");
-    init_second_board(&root, &env.work, &env.home, "beta", "bet");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.init_peer(&root, "beta", "bet");
     let cursor_path = root.join("multi-handle-cursor.json");
 
     // Distinct per-board handles for the same human OS login.
-    sandbox
-        .cmd(["board", "config", "--board", "alpha", "--handle", "georg-a"])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
+    env.cmd(["board", "config", "--board", "alpha", "--handle", "georg-a"])
         .env("USER", "georg")
         .expect_json();
-    sandbox
-        .cmd(["board", "config", "--board", "beta", "--handle", "georg-b"])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
+    env.cmd(["board", "config", "--board", "beta", "--handle", "georg-b"])
         .env("USER", "georg")
         .expect_json();
-    post_msg(&env.work, &env.home, "alpha", "eng", "for alpha", "alice");
+    env.post_msg("alpha", "eng", "for alpha", "alice");
 
     // Run `--all-boards`, then narrow to `--board alpha` using the same cursor file!
-    let all = sandbox
+    let all = env
         .cmd([
             "board",
             "wait",
@@ -363,22 +295,13 @@ fn board_wait_cursor_file_supports_per_board_handles_and_descriptive_filter_erro
             "--timeout",
             "1500ms",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .env("USER", "georg")
         .run_json();
     assert_eq!(code(&all), "TIMEOUT", "{all:?}");
     assert!(cursor_path.exists(), "initial baseline must be persisted");
 
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "second alpha",
-        "alice",
-    );
-    let single = sandbox
+    env.post_msg("alpha", "eng", "second alpha", "alice");
+    let single = env
         .cmd([
             "board",
             "wait",
@@ -392,14 +315,12 @@ fn board_wait_cursor_file_supports_per_board_handles_and_descriptive_filter_erro
             "--timeout",
             "5s",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .env("USER", "georg")
         .expect_json();
     assert_eq!(single["count"].as_i64(), Some(1), "{single:?}");
 
     // Mismatched channel filter error must include concrete channel names, not just `"channel"`.
-    let mismatch = sandbox
+    let mismatch = env
         .cmd([
             "board",
             "wait",
@@ -413,8 +334,6 @@ fn board_wait_cursor_file_supports_per_board_handles_and_descriptive_filter_erro
             "--timeout",
             "1s",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .env("USER", "georg")
         .run_json();
     assert_eq!(code(&mismatch), "VALIDATION");

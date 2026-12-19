@@ -10,15 +10,8 @@ use beadroll_test_support::{Gate, Json, code, parse_json, path_text};
 use rustix::process::Signal;
 
 use super::super::board_fixture::pinned_board;
-use super::{StreamChild, board_dir, init_board, post_msg, reply_msg};
-
-fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
-    crate::sandbox()
-        .cmd(args)
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()
-}
+use super::regressions_recovery::wait_inbox_cursor;
+use super::{BoardEnv, StreamChild, init_board};
 
 pub(super) fn append_raw_events(home: &Path, dir: &str, replica: ReplicaId, events: &[BoardEvent]) {
     let seg_dir = home
@@ -65,61 +58,29 @@ pub(super) fn alice_actor() -> ActorMeta {
 }
 
 pub(super) fn wait_thread_cursor(
-    work: &Path,
-    home: &Path,
+    env: &BoardEnv<'_>,
     tid: &str,
     cursor_path: &Path,
     timeout: &str,
 ) -> beadroll_test_support::Run {
-    crate::sandbox()
-        .cmd([
-            "board",
-            "wait",
-            "--thread",
-            tid,
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            timeout,
-            "--as",
-            "georg",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .run_json()
-}
-
-fn wait_inbox_cursor(
-    work: &Path,
-    home: &Path,
-    cursor_path: &Path,
-    timeout: &str,
-) -> beadroll_test_support::Run {
-    crate::sandbox()
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            timeout,
-            "--as",
-            "georg",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .run_json()
+    env.cmd([
+        "board",
+        "wait",
+        "--thread",
+        tid,
+        "--board",
+        "alpha",
+        "--local",
+        "--cursor-file",
+        path_text(cursor_path),
+        "--interval",
+        "50ms",
+        "--timeout",
+        timeout,
+        "--as",
+        "georg",
+    ])
+    .run_json()
 }
 
 fn status_event(
@@ -146,13 +107,13 @@ fn status_event(
 fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-clock-skew-diamond");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("diamond-cursor.json");
 
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "root", "alice");
+    let opened = env.post_msg("alpha", "eng", "root", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
     let thread_uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let dir = env.board_dir("alpha");
 
     // Seed cursor file with W_old (ts 15: resolved).
     let rep_a = ReplicaId::parse("aaaaaaaa").unwrap();
@@ -170,7 +131,7 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
             ThreadStatus::Resolved,
         )],
     );
-    let seeded = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "1s");
+    let seeded = wait_thread_cursor(&env, &tid, &cursor_path, "1s");
     assert_eq!(code(&seeded), "TIMEOUT", "{seeded:?}");
     assert!(cursor_path.exists());
 
@@ -203,7 +164,7 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
         )],
     );
 
-    let batch = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "5s");
+    let batch = wait_thread_cursor(&env, &tid, &cursor_path, "5s");
     assert!(batch.returncode() == 0, "{batch:?}");
     let doc: Json = parse_json(&batch.stdout).unwrap();
     let events = doc["events"].as_array().unwrap();
@@ -211,7 +172,7 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
     assert_eq!(events[0]["type"].as_str(), Some("status"));
     assert_eq!(events[0]["status"].as_str(), Some("archived"));
 
-    let after = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "1s");
+    let after = wait_thread_cursor(&env, &tid, &cursor_path, "1s");
     assert_eq!(
         code(&after),
         "TIMEOUT",
@@ -221,7 +182,7 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
 
 pub(super) fn wait_before_persist(
     machine: &beadroll_test_support::Machine,
-    env: &super::BoardEnv,
+    env: &BoardEnv<'_>,
     tid: &str,
     cursor_path: &Path,
     step: impl FnOnce(),
@@ -256,48 +217,30 @@ pub(super) fn wait_before_persist(
 fn board_wait_cursor_file_preserves_subsequent_retraction_after_restore_before_persist() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-restore-retract-race");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("retract-race-cursor.json");
 
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "root", "alice");
+    let opened = env.post_msg("alpha", "eng", "root", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
-    let rep = reply_msg(&env.work, &env.home, "alpha", &tid, "reply", "bob");
+    let rep = env.reply_msg("alpha", &tid, "reply", "bob");
     let rep_id = rep["id"].as_str().unwrap().to_owned();
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &rep_id, "r1", "--board", "alpha", "--as", "bob",
-        ],
-    );
+    env.run_cmd(&[
+        "board", "retract", &rep_id, "r1", "--board", "alpha", "--as", "bob",
+    ]);
     assert_eq!(
-        code(&wait_thread_cursor(
-            &env.work,
-            &env.home,
-            &tid,
-            &cursor_path,
-            "1s"
-        )),
+        code(&wait_thread_cursor(&env, &tid, &cursor_path, "1s")),
         "TIMEOUT"
     );
 
     // Restore reply (U1), deliver restore in single-batch wait, pause right before persist.
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &rep_id, "--undo", "--board", "alpha", "--as", "bob",
-        ],
-    );
+    env.run_cmd(&[
+        "board", "retract", &rep_id, "--undo", "--board", "alpha", "--as", "bob",
+    ]);
     let first = wait_before_persist(&machine, &env, &tid, &cursor_path, || {
         // Re-retract (R2) BEFORE watcher finishes persisting U1.
-        run_cmd(
-            &env.work,
-            &env.home,
-            &[
-                "board", "retract", &rep_id, "r2", "--board", "alpha", "--as", "bob",
-            ],
-        );
+        env.run_cmd(&[
+            "board", "retract", &rep_id, "r2", "--board", "alpha", "--as", "bob",
+        ]);
     });
     assert_eq!(
         first["events"][0]["type"].as_str(),
@@ -306,7 +249,7 @@ fn board_wait_cursor_file_preserves_subsequent_retraction_after_restore_before_p
     );
 
     // Restarting must deliver the subsequent R2 retraction (never swallowed!).
-    let next = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "5s");
+    let next = wait_thread_cursor(&env, &tid, &cursor_path, "5s");
     assert_eq!(next.returncode(), 0, "{next:?}");
     let next_doc: Json = parse_json(&next.stdout).unwrap();
     assert_eq!(
@@ -325,15 +268,14 @@ fn board_wait_cursor_file_preserves_subsequent_retraction_after_restore_before_p
 fn inbox_and_private_wait_deliver_an_ask_hidden_by_a_later_retracted_reply() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("wait-hidden-ask");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor = root.join("cursor.json");
-    let run = |args: &[&str]| run_cmd(&env.work, &env.home, args);
-    let wait = || wait_inbox_cursor(&env.work, &env.home, &cursor, "2s").assert_json();
-    let inbox = || run(&["board", "inbox", "--as", "georg", "--local"]);
-    let opened = run(&["board", "post", "eng", "review", "--as", "bob", "--offline"]);
+    let wait = || wait_inbox_cursor(&env, &cursor, "2s").assert_json();
+    let inbox = || env.run_cmd(&["board", "inbox", "--as", "georg", "--local"]);
+    let opened = env.run_cmd(&["board", "post", "eng", "review", "--as", "bob", "--offline"]);
     let tid = opened["id"].as_str().unwrap();
-    run(&["board", "ask", tid, "georg", "--as", "bob", "--offline"]);
-    let reply = run(&[
+    env.run_cmd(&["board", "ask", tid, "georg", "--as", "bob", "--offline"]);
+    let reply = env.run_cmd(&[
         "board",
         "reply",
         tid,
@@ -347,7 +289,7 @@ fn inbox_and_private_wait_deliver_an_ask_hidden_by_a_later_retracted_reply() {
     assert_eq!(inbox()["delivered"].as_i64(), Some(2));
 
     let mid = reply["id"].as_str().unwrap();
-    run(&["board", "retract", mid, "--as", "bob", "--offline"]);
+    env.run_cmd(&["board", "retract", mid, "--as", "bob", "--offline"]);
     let resumed = wait();
     assert_eq!(resumed["count"].as_i64(), Some(1), "{resumed:?}");
     assert_eq!(resumed["events"][0]["type"].as_str(), Some("await"));
@@ -361,52 +303,36 @@ fn inbox_and_private_wait_deliver_an_ask_hidden_by_a_later_retracted_reply() {
 fn board_wait_single_batch_inbox_clears_retracted_owned_reply_on_restore_for_later_retract() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-owned-restore-retract");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("owned-restore-cursor.json");
 
-    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "open", "alice");
+    let opened = env.post_msg("alpha", "eng", "open", "alice");
     let tid = opened["id"].as_str().unwrap().to_owned();
-    let own = reply_msg(&env.work, &env.home, "alpha", &tid, "my reply", "georg");
+    let own = env.reply_msg("alpha", &tid, "my reply", "georg");
     let own_id = own["id"].as_str().unwrap().to_owned();
-    run_cmd(
-        &env.work,
-        &env.home,
-        &["board", "inbox", "--board", "alpha", "--as", "georg"],
-    );
+    env.run_cmd(&["board", "inbox", "--board", "alpha", "--as", "georg"]);
 
     // Retract own reply and seed cursor file, then undo and run single-batch `--inbox`.
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &own_id, "first", "--board", "alpha", "--as", "georg",
-        ],
-    );
+    env.run_cmd(&[
+        "board", "retract", &own_id, "first", "--board", "alpha", "--as", "georg",
+    ]);
     assert_eq!(
-        code(&wait_inbox_cursor(&env.work, &env.home, &cursor_path, "1s")),
+        code(&wait_inbox_cursor(&env, &cursor_path, "1s")),
         "TIMEOUT"
     );
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &own_id, "--undo", "--board", "alpha", "--as", "georg",
-        ],
-    );
+    env.run_cmd(&[
+        "board", "retract", &own_id, "--undo", "--board", "alpha", "--as", "georg",
+    ]);
     assert_eq!(
-        code(&wait_inbox_cursor(&env.work, &env.home, &cursor_path, "1s")),
+        code(&wait_inbox_cursor(&env, &cursor_path, "1s")),
         "TIMEOUT"
     );
 
     // Retract own reply a second time: `--stream` resume MUST observe `retract`!
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &own_id, "second", "--board", "alpha", "--as", "georg",
-        ],
-    );
-    let cmd = sandbox
+    env.run_cmd(&[
+        "board", "retract", &own_id, "second", "--board", "alpha", "--as", "georg",
+    ]);
+    let cmd = env
         .cmd([
             "board",
             "wait",
@@ -424,8 +350,6 @@ fn board_wait_single_batch_inbox_clears_retracted_owned_reply_on_restore_for_lat
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .command();
     let child = StreamChild::spawn(cmd);
     let ev = child.next_json(Duration::from_secs(10));

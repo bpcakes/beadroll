@@ -11,6 +11,7 @@ mod regressions_recovery;
 mod signals;
 mod stream;
 
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, ExitStatus, Stdio};
@@ -19,100 +20,98 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use beadroll_test_support::{
-    Json, exited_within, git, parse_json, path_text, shell_quoted, timed_script, within,
+    Json, Sandbox, SandboxInvocation, exited_within, git, parse_json, path_text, shell_quoted,
+    timed_script, within,
 };
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
-use super::board_fixture::ReapOnDrop;
+use super::board_fixture::{ReapOnDrop, board_dir, init_named_board};
 
-pub(super) struct BoardEnv {
+pub(super) struct BoardEnv<'s> {
+    sandbox: &'s Sandbox,
     pub(super) work: PathBuf,
     pub(super) home: PathBuf,
     pub(super) remote: PathBuf,
 }
 
-pub(super) fn init_board(root: &Path, alias: &str, prefix: &str) -> BoardEnv {
+pub(super) fn init_board<'s>(
+    sandbox: &'s Sandbox,
+    root: &Path,
+    alias: &str,
+    prefix: &str,
+) -> BoardEnv<'s> {
     let work = root.join("work");
     let home = root.join("home");
-    let remote = root.join(format!("{alias}.git"));
     std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(&remote).unwrap();
-    git(["init", "--bare"], Some(&remote));
-    crate::sandbox()
-        .cmd([
-            "board",
-            "init",
-            "--remote",
-            path_text(&remote),
-            "--alias",
-            alias,
-            "--prefix",
-            prefix,
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
-    BoardEnv { work, home, remote }
+    let remote = init_named_board(sandbox, root, &work, &home, alias, alias, prefix);
+    BoardEnv {
+        sandbox,
+        work,
+        home,
+        remote,
+    }
 }
 
-pub(super) fn join_board(remote: &Path, work: &Path, home: &Path, alias: &str) {
-    std::fs::create_dir_all(work).unwrap();
-    crate::sandbox()
-        .cmd(["board", "join", path_text(remote), "--alias", alias])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
-}
-
-pub(super) fn board_dir(work: &Path, home: &Path, alias: &str) -> String {
-    let list = crate::sandbox()
-        .cmd(["board", "list"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
-    list["boards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["alias"].as_str() == Some(alias))
-        .unwrap()["dir"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
-pub(super) fn post_msg(
-    work: &Path,
-    home: &Path,
+fn join_board<'s>(
+    sandbox: &'s Sandbox,
+    remote: &Path,
+    work: PathBuf,
+    home: PathBuf,
     alias: &str,
-    channel: &str,
-    body: &str,
-    handle: &str,
-) -> Json {
-    crate::sandbox()
-        .cmd([
+) -> BoardEnv<'s> {
+    std::fs::create_dir_all(&work).unwrap();
+    let env = BoardEnv {
+        sandbox,
+        work,
+        home,
+        remote: remote.to_path_buf(),
+    };
+    env.run_cmd(&["board", "join", path_text(remote), "--alias", alias]);
+    env
+}
+
+impl BoardEnv<'_> {
+    fn init_peer(&self, root: &Path, alias: &str, prefix: &str) -> PathBuf {
+        init_named_board(
+            self.sandbox,
+            root,
+            &self.work,
+            &self.home,
+            alias,
+            alias,
+            prefix,
+        )
+    }
+
+    pub(super) fn cmd(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> SandboxInvocation<'_> {
+        self.sandbox
+            .cmd(args)
+            .cwd(&self.work)
+            .env("BEAD_HOME", &self.home)
+    }
+
+    pub(super) fn run_cmd(&self, args: &[&str]) -> Json {
+        self.cmd(args).expect_json()
+    }
+
+    pub(super) fn board_dir(&self, alias: &str) -> String {
+        board_dir(self.sandbox, &self.work, &self.home, alias)
+    }
+
+    pub(super) fn post_msg(&self, alias: &str, channel: &str, body: &str, handle: &str) -> Json {
+        self.run_cmd(&[
             "board", "post", channel, body, "--board", alias, "--as", handle,
         ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()
-}
+    }
 
-pub(super) fn reply_msg(
-    work: &Path,
-    home: &Path,
-    alias: &str,
-    thread_id: &str,
-    body: &str,
-    handle: &str,
-) -> Json {
-    crate::sandbox()
-        .cmd([
+    pub(super) fn reply_msg(&self, alias: &str, thread_id: &str, body: &str, handle: &str) -> Json {
+        self.run_cmd(&[
             "board", "reply", thread_id, body, "--board", alias, "--as", handle,
         ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()
+    }
 }
 
 fn read_one_line_unbuffered(stdout: &mut ChildStdout) -> String {

@@ -13,21 +13,16 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use super::super::board_fixture::pinned_board;
 use super::{
-    board_dir, fake_git_exec_dir, init_board, pid_alive, post_msg, read_one_line_unbuffered,
-    spawn_raw_stream, wait_pid_log_nonempty,
+    BoardEnv, fake_git_exec_dir, init_board, pid_alive, read_one_line_unbuffered, spawn_raw_stream,
+    wait_pid_log_nonempty,
 };
 
-fn populate_large_backlog(
-    work: &std::path::Path,
-    home: &std::path::Path,
-    count: usize,
-    size: usize,
-) {
-    post_msg(work, home, "alpha", "eng", "msg-0-first", "alice");
+fn populate_large_backlog(env: &BoardEnv<'_>, count: usize, size: usize) {
+    env.post_msg("alpha", "eng", "msg-0-first", "alice");
     for idx in 1..=count {
         let mut body = format!("msg-{idx}-");
         body.push_str(&"x".repeat(size));
-        post_msg(work, home, "alpha", "eng", &body, "alice");
+        env.post_msg("alpha", "eng", &body, "alice");
     }
 }
 
@@ -35,11 +30,11 @@ fn populate_large_backlog(
 fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-stalled-signal");
-    let env = init_board(&root, "alpha", "alp");
-    populate_large_backlog(&env.work, &env.home, 16, 50_000);
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    populate_large_backlog(&env, 16, 50_000);
 
     for sig in [Signal::INT, Signal::TERM] {
-        let cmd = sandbox
+        let cmd = env
             .cmd([
                 "board",
                 "wait",
@@ -55,8 +50,6 @@ fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
                 "--as",
                 "georg",
             ])
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
             .command();
         let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
@@ -91,10 +84,10 @@ fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
 fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-stalled-timeout");
-    let env = init_board(&root, "alpha", "alp");
-    populate_large_backlog(&env.work, &env.home, 8, 50_000);
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    populate_large_backlog(&env, 8, 50_000);
 
-    let cmd = sandbox
+    let cmd = env
         .cmd([
             "board",
             "wait",
@@ -111,8 +104,6 @@ fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout(
             "georg",
             "--json",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .command();
     let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
@@ -139,11 +130,11 @@ fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout(
 fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_events() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-epipe");
-    let env = init_board(&root, "alpha", "alp");
-    populate_large_backlog(&env.work, &env.home, 6, 55_000);
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    populate_large_backlog(&env, 6, 55_000);
     let cursor_path = root.join("wait-cursor.json");
 
-    let cmd = sandbox
+    let cmd = env
         .cmd([
             "board",
             "wait",
@@ -161,8 +152,6 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .command();
     let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
@@ -187,7 +176,7 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
         cursor_path.exists(),
         "flushed first item must persist cursor"
     );
-    let rest = sandbox
+    let rest = env
         .cmd([
             "board",
             "wait",
@@ -202,8 +191,6 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
             "--as",
             "georg",
         ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
         .expect_json();
     let prefixes: Vec<String> = rest["events"]
         .as_array()
@@ -238,8 +225,8 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
 fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_130() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-git-reap");
-    let env = init_board(&root, "alpha", "alp");
-    let dir = board_dir(&env.work, &env.home, "alpha");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    let dir = env.board_dir("alpha");
     let meta_path = env.home.join(".boards").join(&dir).join("meta.json");
 
     for (idx, sig) in [Signal::INT, Signal::TERM].into_iter().enumerate() {
@@ -254,7 +241,7 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
             std::fs::remove_file(&meta_path).unwrap();
         }
 
-        let cmd = sandbox
+        let cmd = env
             .cmd([
                 "board",
                 "wait",
@@ -269,8 +256,6 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
                 "--as",
                 "georg",
             ])
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
             .env("GIT_EXEC_PATH", &fake_exec)
             .command();
         let (mut child, _stdout, err_rx) = spawn_raw_stream(cmd);
@@ -311,14 +296,14 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
 fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_guard() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-cursor-lock-cancel");
-    let env = init_board(&root, "alpha", "alp");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
     let cursor_path = root.join("locked-cursor.json");
     let lock_path = root.join(".locked-cursor.json.lock");
 
     // On case-insensitive filesystems (e.g. macOS APFS), case-varied BEAD_HOME must be rejected.
     let home_upper = Path::new(&env.home.to_string_lossy().to_uppercase()).join("case-cursor.json");
     if std::fs::metadata(home_upper.parent().unwrap()).is_ok() {
-        let rejected = sandbox
+        let rejected = env
             .cmd([
                 "board",
                 "wait",
@@ -333,8 +318,6 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
                 "--as",
                 "georg",
             ])
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
             .run_json();
         assert_eq!(
             code(&rejected),
@@ -344,14 +327,7 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
     }
 
     // Flush line 1 in stream mode, pause right before persist, hold sibling lock, then SIGINT.
-    post_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        "eng",
-        "lock-test @georg",
-        "alice",
-    );
+    env.post_msg("alpha", "eng", "lock-test @georg", "alice");
     let gate = Gate::new(&sandbox, "lock");
     let cmd = pinned_board(
         &machine,
