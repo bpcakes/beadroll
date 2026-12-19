@@ -1,8 +1,6 @@
-use std::collections::BTreeSet;
-
 use beadroll_core::board::{
-    ActorMeta, BOARD_MAX_REQUESTED_HANDLES, BoardCauses, BoardOp, BoardProjection, ClearAwaiting,
-    MessageAwaitDelta, ThreadAwaitDelta, ThreadStatus, encode_board_batch, is_valid_board_handle,
+    ActorMeta, BoardCauses, BoardOp, BoardProjection, ClearAwaiting, MessageAwaitDelta,
+    ThreadAwaitDelta, ThreadStatus, encode_board_batch, validate_requested_handles,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 
@@ -135,25 +133,6 @@ fn ensure_active_thread(
     Ok(thread)
 }
 
-fn validate_requested_handles(handles: &[String]) -> Result<Vec<String>, Error> {
-    let mut unique = BTreeSet::new();
-    for handle in handles {
-        if !is_valid_board_handle(handle) {
-            return Err(Error::Validation(format!(
-                "invalid board handle {handle:?}"
-            )));
-        }
-        unique.insert(handle.clone());
-    }
-    if unique.len() > BOARD_MAX_REQUESTED_HANDLES {
-        return Err(Error::Validation(format!(
-            "requested {} handles, maximum is {BOARD_MAX_REQUESTED_HANDLES}",
-            unique.len()
-        )));
-    }
-    Ok(unique.into_iter().collect())
-}
-
 pub fn plan_reply_await_delta(
     projection: &BoardProjection,
     thread_uid: EventId,
@@ -162,7 +141,8 @@ pub fn plan_reply_await_delta(
     extra_ask: &[String],
 ) -> Result<MessageAwaitDelta, Error> {
     let _ = ensure_active_thread(projection, thread_uid)?;
-    let await_add = validate_requested_handles(extra_ask)?;
+    let await_add =
+        validate_requested_handles(extra_ask).map_err(|err| Error::Validation(err.to_string()))?;
     match mode {
         ReplyAwaitMode::ClearAwaiting => Ok(MessageAwaitDelta {
             await_answer: None,
@@ -192,7 +172,8 @@ pub fn plan_ask_await_delta(
     requested: &[String],
 ) -> Result<ThreadAwaitDelta, Error> {
     let thread = ensure_active_thread(projection, thread_uid)?;
-    let handles = validate_requested_handles(requested)?;
+    let handles =
+        validate_requested_handles(requested).map_err(|err| Error::Validation(err.to_string()))?;
     if handles.is_empty() {
         return Err(Error::Validation(
             "ask requires at least one handle or --clear".to_owned(),

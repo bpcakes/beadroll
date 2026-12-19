@@ -3,7 +3,7 @@ mod encode;
 use crate::id::{EventId, ReplicaId};
 use crate::json::WriteError;
 
-pub use encode::encode_board_event;
+pub use encode::{encode_board_event, validate_requested_handles};
 
 pub const DEFAULT_THREAD_KIND: &str = "fyi";
 

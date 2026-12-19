@@ -85,6 +85,10 @@ fn encode_actor(actor: &ActorMeta) -> Result<Object, EncodeError> {
     Ok(obj)
 }
 
+pub fn validate_requested_handles(handles: &[String]) -> Result<Vec<String>, EncodeError> {
+    validate_handles(handles, Some(BOARD_MAX_REQUESTED_HANDLES))
+}
+
 fn validate_handles(handles: &[String], max: Option<usize>) -> Result<Vec<String>, EncodeError> {
     let mut set = BTreeSet::new();
     for handle in handles {
@@ -199,7 +203,7 @@ fn encode_thread_open(
     if kind.is_empty() {
         return Err(EncodeError::EmptyKind);
     }
-    let awaiting = validate_handles(awaiting, Some(BOARD_MAX_REQUESTED_HANDLES))?;
+    let awaiting = validate_requested_handles(awaiting)?;
     let mut data = Object::new();
     data.insert("channel".to_owned(), Value::from(channel));
     data.insert("body".to_owned(), Value::from(body));
@@ -224,7 +228,7 @@ fn encode_message_add(
         return Err(EncodeError::ConflictingAwaitMutation);
     }
     validate_body(body)?;
-    let await_add = validate_handles(&await_delta.await_add, Some(BOARD_MAX_REQUESTED_HANDLES))?;
+    let await_add = validate_requested_handles(&await_delta.await_add)?;
     let mut data = Object::new();
     data.insert("body".to_owned(), Value::from(body));
     if let Some(reply) = reply_to {
@@ -265,7 +269,7 @@ fn encode_thread_await(
         data.insert("await_replace".to_owned(), Value::from(keep));
     }
     if !delta.await_add.is_empty() {
-        let add = validate_handles(&delta.await_add, Some(BOARD_MAX_REQUESTED_HANDLES))?;
+        let add = validate_requested_handles(&delta.await_add)?;
         data.insert("await_add".to_owned(), Value::from(add));
     }
     if delta.await_clear.is_clear() {

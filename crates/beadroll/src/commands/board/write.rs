@@ -1,11 +1,9 @@
 mod awaiting;
 
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 
 use beadroll_core::board::{
-    BOARD_MAX_REQUESTED_HANDLES, BoardOp, BoardProjection, is_valid_board_channel,
-    is_valid_board_handle,
+    BoardOp, BoardProjection, EncodeError, is_valid_board_channel, validate_requested_handles,
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
@@ -45,36 +43,18 @@ pub(super) fn validate_ask_handles(
     raw: &[String],
     flag_label: &str,
 ) -> Result<Vec<String>, Failure> {
-    let mut unique = BTreeSet::new();
-    for handle in raw {
-        if handle == "all" {
-            return Err(Failure::new(
-                Code::Validation,
-                format!(
-                    "{flag_label} cannot use reserved handle \"all\" (use @all in the message body for broadcast mentions)"
-                ),
-            ));
-        }
-        if !is_valid_board_handle(handle) {
-            return Err(Failure::new(
-                Code::Validation,
-                format!(
-                    "invalid board handle {handle:?} for {flag_label}; use lowercase [a-z0-9._-] (max 64 bytes, not \"all\")"
-                ),
-            ));
-        }
-        unique.insert(handle.clone());
-    }
-    if unique.len() > BOARD_MAX_REQUESTED_HANDLES {
-        return Err(Failure::new(
-            Code::Validation,
-            format!(
-                "requested {} handles, maximum is {BOARD_MAX_REQUESTED_HANDLES}",
-                unique.len()
+    validate_requested_handles(raw).map_err(|error| {
+        let message = match error {
+            EncodeError::InvalidHandle(handle) if handle == "all" => format!(
+                "{flag_label} cannot use reserved handle \"all\" (use @all in the message body for broadcast mentions)"
             ),
-        ));
-    }
-    Ok(unique.into_iter().collect())
+            EncodeError::InvalidHandle(handle) => format!(
+                "invalid board handle {handle:?} for {flag_label}; use lowercase [a-z0-9._-] (max 64 bytes, not \"all\")"
+            ),
+            other => other.to_string(),
+        };
+        Failure::new(Code::Validation, message)
+    })
 }
 
 pub(super) fn ensure_unretracted_root(

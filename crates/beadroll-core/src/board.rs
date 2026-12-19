@@ -54,7 +54,7 @@ pub use digest::Digest128;
 pub use event::{
     ActorMeta, AwaitAnswerKind, BoardDiagnostic, BoardEvent, BoardOp, ClearAwaiting,
     DEFAULT_THREAD_KIND, EncodeError, MessageAwaitDelta, RetractState, ThreadAwaitDelta,
-    ThreadStatus, TroubleKind, encode_board_event,
+    ThreadStatus, TroubleKind, encode_board_event, validate_requested_handles,
 };
 pub use grammar::{
     BOARD_MAX_BODY_BYTES, BOARD_MAX_CHANNEL_BYTES, BOARD_MAX_DEPS, BOARD_MAX_EVENT_BYTES,

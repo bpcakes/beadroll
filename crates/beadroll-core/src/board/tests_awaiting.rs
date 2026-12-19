@@ -446,3 +446,37 @@ fn await_replace_survives_retraction_of_prior_answer_and_root_retract_undo_resto
     assert_eq!(restored.pending_for("georg").len(), 1);
     assert!(restored.visible_channels().contains("secret"));
 }
+
+#[test]
+fn requested_handle_limit_counts_distinct_additions_and_allows_larger_replacements() {
+    let mut handles: Vec<_> = (0..BOARD_MAX_REQUESTED_HANDLES)
+        .map(|n| format!("user{n:02}"))
+        .collect();
+    let mut requests = handles.clone();
+    requests.reverse();
+    requests.push(handles[0].clone());
+    assert_eq!(validate_requested_handles(&requests).unwrap(), handles);
+    handles.push("extra".to_owned());
+    assert!(matches!(
+        validate_requested_handles(&handles),
+        Err(EncodeError::TooManyHandles { count: 33, max: 32 })
+    ));
+    handles.push("all".to_owned());
+    assert_eq!(
+        validate_requested_handles(&handles),
+        Err(EncodeError::InvalidHandle("all".to_owned()))
+    );
+    handles.pop();
+    let names: Vec<_> = handles.iter().map(String::as_str).collect();
+    let root = ev_id(100, 1);
+    let replacement = ask_ev(
+        ev_id(101, 2),
+        rep("11111111"),
+        vec![root],
+        "alice",
+        root,
+        Some(&names),
+        &[],
+    );
+    assert!(encode_board_event(&replacement).is_ok());
+}
