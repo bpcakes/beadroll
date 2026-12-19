@@ -13,7 +13,7 @@ mod stream;
 
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,6 +22,8 @@ use beadroll_test_support::{
     Json, exited_within, git, parse_json, path_text, shell_quoted, timed_script, within,
 };
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+
+use super::board_fixture::ReapOnDrop;
 
 pub(super) struct BoardEnv {
     pub(super) work: PathBuf,
@@ -127,33 +129,8 @@ fn read_one_line_unbuffered(stdout: &mut ChildStdout) -> String {
     String::from_utf8(bytes).expect("UTF-8 NDJSON line")
 }
 
-struct ReapOnDrop(Option<Child>);
-
-impl ReapOnDrop {
-    fn new(child: Child) -> Self {
-        Self(Some(child))
-    }
-
-    fn as_mut(&mut self) -> &mut Child {
-        self.0.as_mut().expect("child still owned")
-    }
-
-    fn pid(&self) -> Pid {
-        Pid::from_child(self.0.as_ref().expect("child still owned"))
-    }
-}
-
-impl Drop for ReapOnDrop {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 pub(super) struct StreamChild {
-    child: Child,
+    child: ReapOnDrop,
     lines: Receiver<String>,
     stderr: Receiver<String>,
     _out_thread: JoinHandle<()>,
@@ -162,14 +139,15 @@ pub(super) struct StreamChild {
 
 impl StreamChild {
     pub(super) fn spawn(mut cmd: Command) -> Self {
-        let mut child = cmd
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn board wait");
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
+        let mut child = ReapOnDrop::new(child);
+        let stdout = child.as_mut().stdout.take().expect("piped stdout");
+        let stderr = child.as_mut().stderr.take().expect("piped stderr");
         let (out_tx, lines) = mpsc::channel();
         let out_thread = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -219,12 +197,11 @@ impl StreamChild {
     }
 
     pub(super) fn send_signal(&self, sig: Signal) {
-        let pid = Pid::from_child(&self.child);
-        kill_process(pid, sig).expect("deliver signal to board wait");
+        kill_process(self.child.pid(), sig).expect("deliver signal to board wait");
     }
 
     pub(super) fn wait_exit(mut self, timeout: Duration) -> (ExitStatus, String) {
-        let status = exited_within(&mut self.child, timeout)
+        let status = exited_within(self.child.as_mut(), timeout)
             .unwrap_or_else(|| panic!("board wait did not exit within {timeout:?}"));
         let stderr = self
             .stderr
@@ -277,4 +254,20 @@ pub(super) fn wait_pid_log_nonempty(log: &Path, timeout: Duration) -> Vec<i32> {
         .split_whitespace()
         .map(|s| s.parse().unwrap())
         .collect()
+}
+
+#[test]
+fn dropping_a_stream_without_waiting_reaps_its_child() {
+    use rustix::io::Errno;
+    use rustix::process::{WaitOptions, waitpid};
+
+    let mut cmd = Command::new("/bin/sh");
+    cmd.env_clear().args(["-c", "exit 0"]);
+    let stream = StreamChild::spawn(cmd);
+    let pid = stream.child.pid();
+    drop(stream);
+    assert!(matches!(
+        waitpid(Some(pid), WaitOptions::NOHANG),
+        Err(Errno::CHILD)
+    ));
 }
