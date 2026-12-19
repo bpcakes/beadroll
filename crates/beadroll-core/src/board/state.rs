@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ancestry::{BoardAncestry, BoardChainId};
-use super::awaiting::{ActionableSummary, AwaitOpRecord, ThreadAwaiting, recompute_awaiting};
+use super::awaiting::{
+    ActionableSummary, AwaitOpKind, AwaitOpRecord, ThreadAwaiting, recompute_awaiting,
+};
 use super::digest::Digest128;
 use super::event::{ActorMeta, BoardDiagnostic, DEFAULT_THREAD_KIND, RetractState, ThreadStatus};
 use super::grammar::{
@@ -151,6 +153,7 @@ impl BoardMessage {
 pub struct BoardThread {
     pub uid: EventId,
     pub channel: String,
+    pub opening_kind: String,
     pub message_order: Vec<EventId>,
     pub had_branch: bool,
     pub status_heads: IdMap<StatusHead>,
@@ -167,6 +170,20 @@ impl BoardThread {
     pub fn status(&self) -> ThreadStatus {
         self.status_winner()
             .map_or(ThreadStatus::Open, |(_, head)| head.status)
+    }
+
+    pub fn kind_change(&self, id: EventId) -> Option<&str> {
+        if id == self.uid {
+            return Some(&self.opening_kind);
+        }
+        let index = self
+            .await_ops
+            .binary_search_by_key(&id, |op| op.event_id)
+            .ok()?;
+        match &self.await_ops[index].kind {
+            AwaitOpKind::ThreadAwait { kind, .. } => kind.as_deref(),
+            _ => None,
+        }
     }
 
     pub fn kind_winner(&self) -> Option<(EventId, &KindHead)> {

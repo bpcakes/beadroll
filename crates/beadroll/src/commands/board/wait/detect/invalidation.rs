@@ -1,4 +1,4 @@
-use beadroll_core::board::{AwaitKindTag, BoardMessage, DEFAULT_THREAD_KIND, InboxPriority};
+use beadroll_core::board::{AwaitKindTag, BoardMessage, InboxPriority};
 use beadroll_core::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
@@ -293,9 +293,6 @@ pub(super) fn emit_standalone_await(
     let Some(digest) = scan.ancestry.ancestry_digest(op.event_id) else {
         return;
     };
-    let previous_kind = scan
-        .prev
-        .map_or_else(|| DEFAULT_THREAD_KIND.to_owned(), |p| p.kind.clone());
     let (previous_awaiting, previous_caller_actionable) = match scan.prev {
         Some(p) => (
             p.awaiting.actionable_handles.clone(),
@@ -307,14 +304,14 @@ pub(super) fn emit_standalone_await(
     let op_id = op.event_id;
     let by = op.actor.name.clone();
     let at_ms = op.at_ms;
-    let already_escalated = scan
-        .prev
-        .is_some_and(|p| p.delivered_escalation(op_id, digest));
-    let send_escalation = tag != AwaitKindTag::AwaitAdded && !already_escalated;
-    if send_escalation || tag == AwaitKindTag::AwaitAndEscalate {
+    let previous_kind = match tag {
+        AwaitKindTag::AwaitAdded => None,
+        _ => scan.step_escalation(op_id),
+    };
+    if previous_kind.is_some() || tag == AwaitKindTag::AwaitAndEscalate {
         emitted.escalate = Emitted::Yes;
     }
-    if send_escalation {
+    if let Some(previous_kind) = previous_kind {
         // An ask cleared by a reply can become visible after this escalation is delivered.
         let asks_caller = op.is_standalone_ask_for(scan.input.caller.handle());
         let compound_escalate_op = asks_caller.then_some((op_id, digest));

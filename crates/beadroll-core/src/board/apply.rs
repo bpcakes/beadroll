@@ -97,6 +97,7 @@ fn apply_thread_open(
     let thread = BoardThread {
         uid: id,
         channel: channel.to_owned(),
+        opening_kind: kind.to_owned(),
         message_order: vec![id],
         had_branch: false,
         status_heads: IdMap::default(),

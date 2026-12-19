@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{
     AwaitKindTag, BoardAncestry, BoardMessage, BoardThread, InboxPriority, ThreadContext,
@@ -67,6 +67,9 @@ impl ThreadScan<'_> {
         self.seed = SeedState::Seeded;
         let is_inbox = *self.input.filter == WaitFilter::Inbox;
         let mut init = self.curr.clone();
+        if init.kind_frontier.is_empty() {
+            init.kind_frontier.extend(init.kind_winner_id);
+        }
         init.retain_visible_messages(
             self.input.projection,
             self.thread.uid,
@@ -76,6 +79,20 @@ impl ThreadScan<'_> {
             delivered_msg,
         );
         Some(init)
+    }
+
+    pub(super) fn step_escalation(&mut self, id: EventId) -> Option<String> {
+        let index = self.curr.kind_frontier.binary_search(&id).err()?;
+        self.curr.kind_frontier.insert(index, id);
+        // Keep the final register winner even if concurrent heads were delivered out of ID order.
+        let winner = if self.curr.kind_frontier.len() == self.thread.kind_heads.len() {
+            self.thread.kind_winner()?.0
+        } else {
+            id
+        };
+        let kind = self.thread.kind_change(winner)?;
+        self.curr.kind_winner_id = Some(winner);
+        Some(std::mem::replace(&mut self.curr.kind, kind.to_owned()))
     }
 
     pub(super) fn push_event(
@@ -91,13 +108,20 @@ impl ThreadScan<'_> {
             .projection
             .thread_short_id(self.input.prefix, self.thread.uid)
             .unwrap_or_else(|| self.thread.uid.to_string());
+        let kind = match &payload {
+            WatchEventPayload::Escalate {
+                op_uid: Some(id), ..
+            } => self.thread.kind_change(*id),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.thread.kind());
         out.events.push(WatchEvent {
             board_alias: self.input.alias.to_owned(),
             board_key: self.state.key.clone(),
             thread_uid: self.thread.uid,
             thread_id,
             channel: self.thread.channel.clone(),
-            kind: self.curr.kind.clone(),
+            kind: kind.to_owned(),
             status: self.curr.status,
             root_retracted: self.curr.root_retracted,
             awaiting: self.curr.awaiting.actionable_handles.clone(),
@@ -240,9 +264,10 @@ fn collect_causal_candidates(
 }
 
 fn collect_standalone_await_candidates(
-    scan: &ThreadScan<'_>,
+    scan: &mut ThreadScan<'_>,
     candidates: &mut BTreeMap<EventId, ThreadCandidate>,
 ) {
+    let mut pending = BTreeSet::new();
     for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
         if !is_unseen_event(
             &scan.state.cursor,
@@ -256,6 +281,14 @@ fn collect_standalone_await_candidates(
         if let Some((tag, priority)) =
             classify_standalone_await_tag(scan.thread, op, scan.input.caller, scan.ctx)
         {
+            if tag != AwaitKindTag::AwaitAdded
+                && let Some(digest) = scan.ancestry.ancestry_digest(op.event_id)
+                && !scan
+                    .prev
+                    .is_some_and(|prev| prev.delivered_escalation(op.event_id, digest))
+            {
+                pending.insert(op.event_id);
+            }
             candidates.insert(
                 op.event_id,
                 ThreadCandidate::StandaloneAwait {
@@ -264,6 +297,16 @@ fn collect_standalone_await_candidates(
                     priority,
                 },
             );
+        }
+    }
+    if !pending.is_empty() {
+        scan.curr.kind_frontier.retain(|id| !pending.contains(id));
+        if let Some(prev) = scan.prev {
+            scan.curr.kind.clone_from(&prev.kind);
+            scan.curr.kind_winner_id = prev.kind_winner_id;
+        } else {
+            scan.curr.kind.clone_from(&scan.thread.opening_kind);
+            scan.curr.kind_winner_id = Some(scan.thread.uid);
         }
     }
 }

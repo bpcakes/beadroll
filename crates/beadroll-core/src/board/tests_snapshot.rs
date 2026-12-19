@@ -176,6 +176,10 @@ fn snapshot_rejects_tampered_valid_checksum_ancestry_clocks_frontier_and_digest(
 fn snapshot_rejects_tampered_valid_checksum_state_awaiting_registers_and_causality() {
     let (proj, t1, m1, m2, cp, _) = build_complex_snapshot_projection();
 
+    let mut bad_kind = proj.clone();
+    bad_kind.threads.get_mut(&t1).unwrap().opening_kind = "fyi".to_owned();
+    assert!(BoardProjection::decode(&bad_kind.encode()).is_err());
+
     // 1. Awaiting map disagrees with await_ops (forged "eve" request).
     let mut bad_await = proj.clone();
     let forged = AwaitTag {

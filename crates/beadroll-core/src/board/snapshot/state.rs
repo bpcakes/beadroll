@@ -19,6 +19,7 @@ pub(super) enum TargetRelation {
 pub(super) fn write_thread(w: &mut Writer, thread: &BoardThread) {
     w.id(thread.uid);
     w.text(&thread.channel);
+    w.text(&thread.opening_kind);
     w.ids(thread.message_order.iter());
     w.byte(u8::from(thread.had_branch));
 
@@ -97,6 +98,10 @@ pub(super) fn read_thread(
     if !is_valid_board_channel(&channel) {
         return Err(Unreadable("board thread channel"));
     }
+    let opening_kind = r.text()?;
+    if opening_kind.is_empty() {
+        return Err(Unreadable("empty board opening kind"));
+    }
     let message_order = r.ids()?;
     if message_order.first() != Some(&uid) {
         return Err(Unreadable("board thread root order"));
@@ -153,6 +158,7 @@ pub(super) fn read_thread(
     Ok(BoardThread {
         uid,
         channel,
+        opening_kind,
         message_order,
         had_branch,
         status_heads,

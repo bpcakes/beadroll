@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{
-    AwaitKindTag, BoardCaller, BoardCursor, BoardProjection, BoardThread, DEFAULT_THREAD_KIND,
-    HeadRef, ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage,
-    classify_standalone_await_tag, is_unseen_event, maximal_ids, recompute_awaiting,
+    AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardProjection, BoardThread, HeadRef,
+    ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage, classify_standalone_await_tag,
+    is_unseen_event, maximal_ids, recompute_awaiting,
 };
 use beadroll_core::id::EventId;
 use beadroll_core::state::IdMap;
@@ -277,27 +277,20 @@ fn seed_inbox_thread_state(
         }
     }
 
-    if has_unseen_escalate
-        && state
-            .kind_winner_id
-            .is_some_and(|id| is_unseen_event(cursor, coverage, ancestry, thread.uid, id))
-    {
-        let seen_kinds: Vec<(EventId, &str)> = thread
-            .kind_heads
-            .iter()
-            .filter(|&(&id, _)| !is_unseen_event(cursor, coverage, ancestry, thread.uid, id))
-            .map(|(&id, head)| (id, head.kind.as_str()))
-            .collect();
-        state.kind_frontier = seen_kinds.iter().map(|&(id, _)| id).collect();
-        match seen_kinds.last() {
-            Some(&(id, kind)) => {
-                state.kind = kind.to_owned();
-                state.kind_winner_id = Some(id);
-            }
-            None => {
-                state.kind = DEFAULT_THREAD_KIND.to_owned();
-                state.kind_winner_id = None;
-            }
+    if has_unseen_escalate {
+        // Current heads omit superseded kinds, including the opening kind.
+        let seen_kinds = thread.await_ops.iter().filter(|op| {
+            matches!(op.kind, AwaitOpKind::ThreadAwait { kind: Some(_), .. })
+                && (caller.owns(&op.actor)
+                    || !is_unseen_event(cursor, coverage, ancestry, thread.uid, op.event_id))
+        });
+        state.kind_frontier = maximal_ids(
+            ancestry,
+            std::iter::once(thread.uid).chain(seen_kinds.map(|op| op.event_id)),
+        );
+        state.kind_winner_id = state.kind_frontier.last().copied();
+        if let Some(kind) = state.kind_winner_id.and_then(|id| thread.kind_change(id)) {
+            state.kind = kind.to_owned();
         }
     }
 

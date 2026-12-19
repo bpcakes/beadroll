@@ -1,3 +1,4 @@
+mod kinds;
 mod stale;
 
 use std::path::{Path, PathBuf};

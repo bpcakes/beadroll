@@ -255,7 +255,11 @@ fn validate_kind_heads(
         let Some((&head_id, root_head)) = thread.kind_heads.iter().next() else {
             return Err(Unreadable("board root kind missing"));
         };
-        if thread.kind_heads.len() != 1 || head_id != uid || root_head.by != root_msg.actor.name {
+        if thread.kind_heads.len() != 1
+            || head_id != uid
+            || root_head.by != root_msg.actor.name
+            || root_head.kind != thread.opening_kind
+        {
             return Err(Unreadable("board root kind mismatch"));
         }
     } else if finalize_register(kind_candidates, ancestry) != thread.kind_heads {
