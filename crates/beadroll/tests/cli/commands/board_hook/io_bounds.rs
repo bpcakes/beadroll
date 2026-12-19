@@ -11,6 +11,7 @@ use beadroll_test_support::{Sandbox, exited_within};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{Errno, dup, write};
 
+use super::super::board_fixture::ReapOnDrop;
 use super::{init_board, init_git_checkout, make_bare_remote, store_dir_for};
 use crate::commands::fixtures::make_pty_pair;
 
@@ -83,19 +84,16 @@ pub(super) fn run_hook_with_stdio(
         .command();
     cmd.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
     let started = Instant::now();
-    let mut child = cmd.spawn().expect("spawn bead board hook");
-    let status = exited_within(&mut child, limit).unwrap_or_else(|| {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("bead board hook {args:?} hung past {limit:?}");
-    });
+    let mut child = ReapOnDrop::new(cmd.spawn().expect("spawn bead board hook"));
+    let status = exited_within(child.as_mut(), limit)
+        .unwrap_or_else(|| panic!("bead board hook {args:?} hung past {limit:?}"));
     let elapsed = started.elapsed();
     let mut out_bytes = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
+    if let Some(mut out) = child.as_mut().stdout.take() {
         let _ = out.read_to_end(&mut out_bytes);
     }
     let mut err_bytes = Vec::new();
-    if let Some(mut err) = child.stderr.take() {
+    if let Some(mut err) = child.as_mut().stderr.take() {
         let _ = err.read_to_end(&mut err_bytes);
     }
     (status.code().unwrap_or(-1), out_bytes, err_bytes, elapsed)

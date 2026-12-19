@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_test_support::{
-    Json, executable, exited_within, git, git_on_path, json_find, parse_json, shell_quoted,
-    wait_until,
+    Json, executable, git, git_on_path, json_find, parse_json, shell_quoted,
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
+use super::super::board_fixture::interrupt_board_during_git;
 use super::io_bounds::{run_hook_with_stdio, setup_hook_board};
 use super::{backdate_last_sync, init_board, init_git_checkout, make_bare_remote, store_dir_for};
 use crate::commands::fixtures::make_pty_pair;
@@ -275,54 +275,22 @@ fn board_hook_exits_zero_silently_on_sigint_during_stalled_fetch() {
     init_board(&sandbox, &work, &home, &remote, "team");
     backdate_last_sync(&store_dir_for(&home, "team"));
 
-    let marker = root.join("fetch-started");
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let real_git = shell_quoted(git_on_path());
-    let marker_q = shell_quoted(&marker);
-    executable(
-        bin.join("git"),
-        format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then printf x > {marker_q}; exec sleep 30; fi\ndone\nexec {real_git} \"$@\"\n"
-        ),
-    );
-
-    let mut cmd = sandbox
+    let cmd = sandbox
         .cmd(["board", "hook", "claude", "--timeout", "6s"])
         .cwd(&work)
         .env("BEAD_HOME", &home)
-        .env("BEAD_PROJECT", "repo")
-        .env("PATH", prepend_path(&bin))
-        .command();
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("BEAD_PROJECT", "repo");
     let started = Instant::now();
-    let mut child = cmd.spawn().unwrap();
-    wait_until("fetch stall marker", Duration::from_secs(3), || {
-        marker.exists()
-    });
-    let pid = i32::try_from(child.id()).unwrap();
-    let _ = rustix::process::kill_process(
-        rustix::process::Pid::from_raw(pid).unwrap(),
+    let run = interrupt_board_during_git(
+        &sandbox,
+        cmd,
+        "fetch",
         rustix::process::Signal::INT,
+        Duration::from_secs(3),
     );
-    let status = exited_within(&mut child, Duration::from_secs(3)).unwrap_or_else(|| {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("hook did not exit promptly after SIGINT");
-    });
-    assert_eq!(status.code(), Some(0), "hook must exit 0 on SIGINT");
+    run.assert_ok();
     assert!(started.elapsed() < Duration::from_secs(4));
-    let mut sig_out = Vec::new();
-    let mut sig_err = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_end(&mut sig_out);
-    }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_end(&mut sig_err);
-    }
-    assert!(sig_out.is_empty() && sig_err.is_empty());
+    assert!(run.stdout.is_empty() && run.stderr.is_empty(), "{run:?}");
 }
 
 #[test]

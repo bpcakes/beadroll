@@ -1,13 +1,10 @@
-use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
-use std::process::Stdio;
 use std::time::Duration;
 
 use beadroll_store::layout;
-use beadroll_test_support::{Machine, Sandbox, git_on_path, parse_json, wait_until};
-use rustix::process::{Pid, Signal, kill_process};
+use beadroll_test_support::{Machine, Sandbox, parse_json};
+use rustix::process::Signal;
 
-use super::super::board_fixture::pinned_board;
+use super::super::board_fixture::{interrupt_board_during_git, pinned_board};
 use super::init_board_env;
 
 fn assert_publication_warning(
@@ -220,34 +217,7 @@ fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication(
     let root = sandbox.root().join("board-cancel-after-push");
     let (work, home, _remote) = init_board_env(&sandbox, &root, "cancel-board", "ops");
 
-    let shim_dir = root.join("git-shim");
-    std::fs::create_dir_all(&shim_dir).unwrap();
-    let push_started = root.join("push-started");
-    let real_git = git_on_path();
-    let shim = shim_dir.join("git");
-    std::fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\n\
-             for arg in \"$@\"; do\n\
-               if [ \"$arg\" = \"push\" ]; then\n\
-                 echo $$ > \"{}\"\n\
-                 sleep 30\n\
-               fi\n\
-             done\n\
-             exec \"{}\" \"$@\"\n",
-            push_started.display(),
-            real_git.display(),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let mut path_val = OsString::from(shim_dir.as_os_str());
-    path_val.push(":");
-    path_val.push(std::env::var_os("PATH").unwrap_or_default());
-
-    let child = sandbox
+    let cmd = sandbox
         .cmd([
             "board",
             "post",
@@ -258,30 +228,10 @@ fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication(
             "--json",
         ])
         .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("PATH", &path_val)
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let raw_pid = i32::try_from(child.id()).unwrap();
-    wait_until("push starts", Duration::from_secs(10), || {
-        push_started.exists()
-    });
-    kill_process(Pid::from_raw(raw_pid).unwrap(), Signal::TERM).unwrap();
-
-    let output = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "cancelled mid-push durable write must exit 0; status={:?} stdout={stdout} stderr={stderr}",
-        output.status
-    );
-    let doc = parse_json(&stdout).unwrap();
+        .env("BEAD_HOME", &home);
+    let output =
+        interrupt_board_during_git(&sandbox, cmd, "push", Signal::TERM, Duration::from_secs(10));
+    let doc = output.assert_json();
     assert_eq!(doc["publication"].as_str(), Some("unknown"), "{doc:?}");
     assert_eq!(
         doc["id"].as_str(),
@@ -289,7 +239,7 @@ fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication(
         "failed exchange must fall back to unambiguous full UUID: {doc:?}"
     );
     let tid = doc["id"].as_str().unwrap();
-    let warn = parse_json(&stderr).unwrap();
+    let warn = parse_json(&output.stderr).unwrap();
     assert!(
         warn["warning"]["message"]
             .as_str()

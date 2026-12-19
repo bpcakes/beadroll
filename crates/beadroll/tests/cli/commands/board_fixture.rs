@@ -1,10 +1,14 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::time::Duration;
 
 use beadroll_git::ObjectFormat;
-use beadroll_test_support::{Invocation, Machine, Sandbox, git, path_text};
-use rustix::process::Pid;
+use beadroll_test_support::{
+    Invocation, Machine, ProcessGroup, Run, Sandbox, SandboxInvocation, Spawned, git, git_on_path,
+    path_text, shell_quoted,
+};
+use rustix::process::{Pid, Signal};
 
 pub(super) struct ReapOnDrop(Child);
 
@@ -27,6 +31,36 @@ impl Drop for ReapOnDrop {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+pub(super) fn interrupt_board_during_git(
+    sandbox: &Sandbox,
+    command: SandboxInvocation<'_>,
+    operation: &str,
+    signal: Signal,
+    timeout: Duration,
+) -> Run {
+    let marker = sandbox.root().join("git-started");
+    let path = sandbox.git_shim(
+        "git-shim",
+        format!(
+            "#!/bin/sh\n\
+             for arg in \"$@\"; do\n\
+               if [ \"$arg\" = {} ]; then\n\
+                 printf x > {}\n\
+                 exec sleep 30\n\
+               fi\n\
+             done\n\
+             exec {} \"$@\"\n",
+            shell_quoted(operation),
+            shell_quoted(&marker),
+            shell_quoted(git_on_path()),
+        ),
+    );
+    let mut child = Spawned::start(command.env("PATH", path).command(), ProcessGroup::Inherited);
+    child.wait_for(&marker, timeout);
+    child.signal(signal).unwrap();
+    child.communicate(timeout)
 }
 
 // Retain the sandbox's human board identity when a failpoint needs this build.

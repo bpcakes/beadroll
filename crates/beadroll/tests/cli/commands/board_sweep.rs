@@ -2,13 +2,13 @@ mod fault_sweep;
 mod rekey_foreign_fork;
 mod rekey_recovery;
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::ObjectFormat;
-use beadroll_test_support::{Json, Machine, git, git_command, json_find, path_text};
+use beadroll_test_support::{
+    InputMode, Json, Machine, git, git_command, json_find, output_with_input, path_text,
+};
 
 use super::board_fixture::make_bare_remote_with_format as make_bare_remote;
 
@@ -41,14 +41,7 @@ pub(super) fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>)
         .env("GIT_COMMITTER_NAME", "bead")
         .env("GIT_COMMITTER_EMAIL", "bead@localhost")
         .args(args);
-    let out = if let Some(bytes) = input {
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(bytes).unwrap();
-        child.wait_with_output().unwrap()
-    } else {
-        cmd.output().unwrap()
-    };
+    let out = output_with_input(&mut cmd, input, InputMode::Required).unwrap();
     assert!(
         out.status.success(),
         "git {args:?} failed: {}",
