@@ -457,3 +457,24 @@ fn flaw_placement_unknown_kind_and_degraded_message_await_preserve_forward_compa
     assert!(proj.thread(t).unwrap().awaiting.is_empty());
     assert_eq!(proj.message(after).unwrap().body, "downstream alive");
 }
+
+#[test]
+fn diagnostics_keep_physical_line_numbers_and_lexical_ties_across_replays() {
+    let r = rep("deadbeef");
+    let id = ev_id(1_750_000_000_000, 1);
+    let unknown = format!(
+        r#"{{"v":2,"id":"{id}","replica":"{r}","deps":[],"actor":{{"name":"a"}},"op":"future","target":null,"data":{{}}}}"#
+    );
+    let segment = format!("invalid\n{unknown}{}{unknown}\n", "\n".repeat(8));
+    let mut journal = BoardJournal::new();
+    journal.add_segment(segment.as_bytes(), r, "events/one");
+    journal.add_segment(unknown.as_bytes(), r, "events/two");
+    let (full, anchor) = journal.replay_with_anchor(id);
+    for projection in [full, anchor, journal.replay()] {
+        let diagnostics = projection.diagnostics();
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].origin.as_deref(), Some("events/one:1"));
+        assert_eq!(diagnostics[1].kind, TroubleKind::Flaw);
+        assert_eq!(diagnostics[1].origin.as_deref(), Some("events/one:10"));
+    }
+}

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::ancestry::{BoardAncestry, ClockScratch, PlacedKind};
 use super::apply::{ApplyContext, apply_op, op_target};
@@ -12,9 +13,23 @@ use super::state::{
 };
 use crate::id::{EventId, ReplicaId};
 
+#[derive(Clone, Debug)]
+pub(crate) struct LineOrigin {
+    segment: Arc<str>,
+    number: usize,
+}
+
+impl LineOrigin {
+    fn render(&self) -> String {
+        format!("{}:{}", self.segment, self.number)
+    }
+}
+
+type HomeEntry = (ParsedHomeRecord, LineOrigin);
+
 #[derive(Clone, Debug, Default)]
 pub struct BoardJournal {
-    home_records: BTreeMap<EventId, Vec<(ParsedHomeRecord, String)>>,
+    home_records: BTreeMap<EventId, Vec<HomeEntry>>,
     replica_order: BTreeMap<ReplicaId, Vec<EventId>>,
     replica_seen_raw: BTreeMap<ReplicaId, BTreeSet<(EventId, [u8; 32])>>,
     invalid_diagnostics: Vec<BoardDiagnostic>,
@@ -23,7 +38,7 @@ pub struct BoardJournal {
 pub(crate) enum SettledRecord<'a> {
     Unique {
         record: &'a ParsedHomeRecord,
-        origin: &'a str,
+        origin: &'a LineOrigin,
     },
     StandIn {
         replica: Option<ReplicaId>,
@@ -72,8 +87,12 @@ impl BoardJournal {
     /// Callers must pass each replica's segments in ascending segment-number order
     /// so `replica_last` and `chain_breaks` reflect physical append order.
     pub fn add_segment(&mut self, data: &[u8], segment_replica: ReplicaId, origin: &str) {
+        let segment: Arc<str> = origin.into();
         for (line_idx, raw_line) in data.split(|b| *b == b'\n').enumerate() {
-            let line_origin = format!("{origin}:{}", line_idx + 1);
+            let line_origin = || LineOrigin {
+                segment: Arc::clone(&segment),
+                number: line_idx + 1,
+            };
             match parse_board_line(raw_line, segment_replica) {
                 ParsedLine::Blank => {}
                 ParsedLine::Invalid { event, problem } => {
@@ -81,7 +100,7 @@ impl BoardJournal {
                         kind: TroubleKind::Invalid,
                         event,
                         target: None,
-                        origin: Some(line_origin),
+                        origin: Some(line_origin().render()),
                         problem,
                     });
                 }
@@ -98,7 +117,7 @@ impl BoardJournal {
                     self.home_records
                         .entry(record.id)
                         .or_default()
-                        .push((record, line_origin));
+                        .push((record, line_origin()));
                 }
             }
         }
@@ -274,7 +293,7 @@ fn place_and_apply_record(id: EventId, item: &SettledRecord<'_>, state: &mut Rep
                         kind: TroubleKind::Flaw,
                         event: Some(id),
                         target: *target,
-                        origin: Some((*origin).to_owned()),
+                        origin: Some(origin.render()),
                         problem: reason.clone(),
                     });
                 }
@@ -288,7 +307,7 @@ fn place_and_apply_record(id: EventId, item: &SettledRecord<'_>, state: &mut Rep
                             kind: TroubleKind::Flaw,
                             event: Some(id),
                             target: op_target(id, op),
-                            origin: Some((*origin).to_owned()),
+                            origin: Some(origin.render()),
                             problem: reason.clone(),
                         });
                     }
@@ -308,7 +327,7 @@ fn place_and_apply_record(id: EventId, item: &SettledRecord<'_>, state: &mut Rep
                             kind: TroubleKind::Flaw,
                             event: Some(id),
                             target,
-                            origin: Some((*origin).to_owned()),
+                            origin: Some(origin.render()),
                             problem,
                         });
                     }
@@ -358,32 +377,34 @@ fn detect_chain_breaks(
 }
 
 fn settle_home_records<'a>(
-    home_records: &'a BTreeMap<EventId, Vec<(ParsedHomeRecord, String)>>,
+    home_records: &'a BTreeMap<EventId, Vec<HomeEntry>>,
     diagnostics: &mut Vec<BoardDiagnostic>,
 ) -> BTreeMap<EventId, SettledRecord<'a>> {
     let mut settled = BTreeMap::new();
     for (&id, entries) in home_records {
-        let mut sorted: Vec<&'a (ParsedHomeRecord, String)> = entries.iter().collect();
-        sorted.sort_unstable_by(|a, b| a.0.raw.cmp(&b.0.raw).then_with(|| a.1.cmp(&b.1)));
-        let mut distinct: Vec<&'a (ParsedHomeRecord, String)> = Vec::new();
-        for entry in sorted {
-            if distinct.last().is_none_or(|prev| prev.0.raw != entry.0.raw) {
-                distinct.push(entry);
-            }
+        if let [(record, origin)] = entries.as_slice() {
+            settled.insert(id, SettledRecord::Unique { record, origin });
+            continue;
         }
+        let mut sorted: Vec<_> = entries.iter().collect();
+        sorted.sort_unstable_by(|a, b| a.0.raw.cmp(&b.0.raw));
+        // Identical records use the lexically first rendered path and line as their origin.
+        let distinct: Vec<_> = sorted
+            .chunk_by(|a, b| a.0.raw == b.0.raw)
+            .filter_map(|group| {
+                group
+                    .iter()
+                    .copied()
+                    .min_by_key(|(_, origin)| origin.render())
+            })
+            .collect();
         match distinct.as_slice() {
             [] => {}
             [(record, origin)] => {
-                settled.insert(
-                    id,
-                    SettledRecord::Unique {
-                        record,
-                        origin: origin.as_str(),
-                    },
-                );
+                settled.insert(id, SettledRecord::Unique { record, origin });
             }
             variants => {
-                let origin = variants.first().map(|(_, o)| o.clone());
+                let origin = variants.first().map(|(_, origin)| origin.render());
                 diagnostics.push(BoardDiagnostic {
                     kind: TroubleKind::Quarantined,
                     event: Some(id),
@@ -419,7 +440,7 @@ fn settle_home_records<'a>(
     settled
 }
 
-fn intersect_deps(variants: &[&(ParsedHomeRecord, String)]) -> Box<[EventId]> {
+fn intersect_deps(variants: &[&HomeEntry]) -> Box<[EventId]> {
     let Some((first, _)) = variants.first() else {
         return Box::new([]);
     };
