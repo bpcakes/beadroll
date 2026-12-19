@@ -41,7 +41,7 @@ pub use env::{
 };
 pub use error::{Error, IoError, strerror};
 pub use format::{ObjectFormat, StoredFormat, stored_format};
-pub use hash::{Oid, local_remote_digest, remote_digest};
+pub use hash::{ObjectHasher, Oid, local_remote_digest, object_id, remote_digest};
 pub use objects::{
     MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
     MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Objects, REGULAR_BLOB, ReadError,

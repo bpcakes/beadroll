@@ -83,7 +83,9 @@ impl AsRef<OsStr> for Oid {
     }
 }
 
-pub(crate) enum ObjectHasher {
+pub struct ObjectHasher(HashState);
+
+enum HashState {
     Sha1 {
         state: [u32; 5],
         block: [u8; 64],
@@ -94,10 +96,10 @@ pub(crate) enum ObjectHasher {
 }
 
 impl ObjectHasher {
-    pub(crate) fn new(kind: ObjectKind, size: u64, format: ObjectFormat) -> Self {
+    pub fn new(kind: ObjectKind, size: u64, format: ObjectFormat) -> Self {
         let header = format!("{kind} {size}\0");
-        let mut hasher = match format {
-            ObjectFormat::Sha1 => Self::Sha1 {
+        let mut hasher = Self(match format {
+            ObjectFormat::Sha1 => HashState::Sha1 {
                 state: [
                     0x6745_2301,
                     0xEFCD_AB89,
@@ -109,15 +111,15 @@ impl ObjectHasher {
                 buffered: 0,
                 total_bytes: 0,
             },
-            ObjectFormat::Sha256 => Self::Sha256(Sha256::new()),
-        };
+            ObjectFormat::Sha256 => HashState::Sha256(Sha256::new()),
+        });
         hasher.update(header.as_bytes());
         hasher
     }
 
-    pub(crate) fn update(&mut self, mut bytes: &[u8]) {
-        match self {
-            Self::Sha1 {
+    pub fn update(&mut self, mut bytes: &[u8]) {
+        match &mut self.0 {
+            HashState::Sha1 {
                 state,
                 block,
                 buffered,
@@ -143,13 +145,13 @@ impl ObjectHasher {
                     *buffered = rem.len();
                 }
             }
-            Self::Sha256(hasher) => hasher.update(bytes),
+            HashState::Sha256(hasher) => hasher.update(bytes),
         }
     }
 
-    pub(crate) fn finish(self) -> Oid {
-        let name = match self {
-            Self::Sha1 {
+    pub fn finish(self) -> Oid {
+        let name = match self.0 {
+            HashState::Sha1 {
                 mut state,
                 mut block,
                 mut buffered,
@@ -172,13 +174,13 @@ impl ObjectHasher {
                 }
                 hex(&digest)
             }
-            Self::Sha256(hasher) => hex(&hasher.finalize()),
+            HashState::Sha256(hasher) => hex(&hasher.finalize()),
         };
         Oid(name.into())
     }
 }
 
-pub(crate) fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> Oid {
+pub fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> Oid {
     let mut hasher = ObjectHasher::new(kind, data.len() as u64, format);
     hasher.update(data);
     hasher.finish()
