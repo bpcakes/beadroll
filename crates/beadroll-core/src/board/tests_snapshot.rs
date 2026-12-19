@@ -1,6 +1,9 @@
-use super::tests::{encode_all, ev_id, msg_ev, open_ev, rep};
+use super::fixtures::{
+    checkpoint_by, checkpoint_ev, encode_all, ev_id, msg_ev, open_ev, plain_fyi, plain_reply, rep,
+    retract_ev, status_ev,
+};
 use super::*;
-use crate::id::{EventId, ReplicaId};
+use crate::id::EventId;
 use crate::state::IdMap;
 
 fn build_complex_snapshot_projection()
@@ -21,24 +24,6 @@ fn build_complex_snapshot_projection()
         await_answer: Some(AwaitAnswerKind::Explicit),
         await_add: vec![],
         await_clear: ClearAwaiting::Keep,
-    };
-    let status_ev = |id, who: (ReplicaId, &str), deps, status, reason: Option<&str>| BoardEvent {
-        id,
-        replica: who.0,
-        deps,
-        actor: ActorMeta::named(who.1),
-        op: BoardOp::ThreadStatus {
-            thread_uid: t1,
-            status,
-            reason: reason.map(str::to_owned),
-        },
-    };
-    let cp_ev = |id, who: (ReplicaId, &str), deps| BoardEvent {
-        id,
-        replica: who.0,
-        deps,
-        actor: ActorMeta::named(who.1),
-        op: BoardOp::Checkpoint,
     };
     let mut open = open_ev(
         t1,
@@ -67,21 +52,19 @@ fn build_complex_snapshot_projection()
             st1,
             (r1, "anna"),
             vec![m1],
+            t1,
             ThreadStatus::Open,
             Some("open"),
         ),
-        cp_ev(cp, (r1, "orch-alpha"), vec![st1]),
-        BoardEvent {
-            id: ret,
-            replica: r1,
-            deps: vec![cp],
-            actor: ActorMeta::named("anna"),
-            op: BoardOp::MessageRetract {
-                message_uid: m1,
-                state: RetractState::Retracted,
-                reason: Some("typo".to_owned()),
-            },
-        },
+        checkpoint_by(cp, r1, vec![st1], "orch-alpha"),
+        retract_ev(
+            ret,
+            (r1, "anna"),
+            vec![cp],
+            m1,
+            RetractState::Retracted,
+            Some("typo"),
+        ),
     ]);
     seg1.extend_from_slice(b"not-valid-json\n");
     let seg2 = encode_all(&[
@@ -94,8 +77,15 @@ fn build_complex_snapshot_projection()
             None,
             ans,
         ),
-        status_ev(st2, (r2, "georg"), vec![m2], ThreadStatus::Resolved, None),
-        cp_ev(pending_ev, (r2, "georg"), vec![missing_parent]),
+        status_ev(
+            st2,
+            (r2, "georg"),
+            vec![m2],
+            t1,
+            ThreadStatus::Resolved,
+            None,
+        ),
+        checkpoint_by(pending_ev, r2, vec![missing_parent], "georg"),
     ]);
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg1, r1, "r1/000001.jsonl");
@@ -300,15 +290,7 @@ fn snapshot_rejects_op_role_aliasing_and_unsorted_duplicate_handles() {
             "approval",
             &["anna"],
         ),
-        msg_ev(
-            m1,
-            (r, "anna"),
-            vec![t1],
-            t1,
-            "ordinary reply",
-            None,
-            MessageAwaitDelta::default(),
-        ),
+        plain_reply(m1, (r, "anna"), vec![t1], t1, "ordinary reply", None),
         BoardEvent {
             id: ask1,
             replica: r,
@@ -382,18 +364,15 @@ fn snapshot_rejects_contradictory_register_values_and_stale_unbroken_replica_las
         ev_id(1_700_000_000_300, 4),
     );
     let seg = encode_all(&[
-        open_ev(t1, (r, "georg"), vec![], "general", "root", "fyi", &[]),
-        BoardEvent {
-            id: st_close,
-            replica: r,
-            deps: vec![t1],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: t1,
-                status: ThreadStatus::Resolved,
-                reason: Some("done".to_owned()),
-            },
-        },
+        plain_fyi(t1, (r, "georg"), vec![], "general", "root"),
+        status_ev(
+            st_close,
+            (r, "georg"),
+            vec![t1],
+            t1,
+            ThreadStatus::Resolved,
+            Some("done"),
+        ),
         BoardEvent {
             id: k_change,
             replica: r,
@@ -409,7 +388,7 @@ fn snapshot_rejects_contradictory_register_values_and_stale_unbroken_replica_las
                 },
             },
         },
-        super::tests_scale::checkpoint_ev(ck_after, r, vec![k_change]),
+        checkpoint_ev(ck_after, r, vec![k_change]),
     ]);
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "seg");
@@ -452,18 +431,8 @@ fn snapshot_rejects_contradictory_register_values_and_stale_unbroken_replica_las
 
     // 4. Root status head mutated from Open to Resolved with no ThreadClose op.
     let mut open_only = BoardJournal::new();
-    open_only.add_segment(
-        &encode_board_event(&open_ev(
-            t1,
-            (r, "georg"),
-            vec![],
-            "general",
-            "root",
-            "fyi",
-            &[],
-        ))
-        .unwrap(),
-        r,
+    open_only.add_event(
+        &plain_fyi(t1, (r, "georg"), vec![], "general", "root"),
         "seg",
     );
     let mut bad_root_status = open_only.replay();

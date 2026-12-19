@@ -1,5 +1,4 @@
-use super::tests::{ev_id, msg_ev, open_ev, rep};
-use super::tests_awaiting::{ans_delta, ask_ev};
+use super::fixtures::{ans_delta, ask_ev, ev_id, msg_ev, open_ev, plain_fyi, rep};
 use super::*;
 use crate::id::EventId;
 
@@ -7,7 +6,7 @@ use crate::id::EventId;
 fn replay_combining_await_clear_and_await_answer_generates_auto_return_and_clears_others() {
     let r = rep("11111111");
     let (t, reply) = (ev_id(1_700_000_000_000, 1), ev_id(1_700_000_000_100, 2));
-    let mut seg = encode_board_event(&open_ev(
+    let mut seg = open_ev(
         t,
         (r, "q"),
         vec![],
@@ -15,8 +14,8 @@ fn replay_combining_await_clear_and_await_answer_generates_auto_return_and_clear
         "Need review",
         "approval",
         &["georg", "anna"],
-    ))
-    .unwrap();
+    )
+    .encoded();
     // Raw event combining await_clear: true with await_answer: ["explicit"] is valid on replay.
     seg.extend_from_slice(
         format!(
@@ -53,7 +52,7 @@ fn thread_await_retains_full_actor_meta_and_kind_only_escalations() {
     bot_b.agent = Some("claude".to_owned());
     bot_b.thread = Some("sess-b".to_owned());
 
-    let mut seg = encode_board_event(&BoardEvent {
+    let mut seg = BoardEvent {
         id: t,
         replica: r,
         deps: vec![],
@@ -64,10 +63,10 @@ fn thread_await_retains_full_actor_meta_and_kind_only_escalations() {
             kind: "fyi".to_owned(),
             awaiting: vec![],
         },
-    })
-    .unwrap();
-    seg.extend_from_slice(
-        &encode_board_event(&BoardEvent {
+    }
+    .encoded();
+    seg.extend(
+        BoardEvent {
             id: esc1,
             replica: r,
             deps: vec![t],
@@ -81,11 +80,11 @@ fn thread_await_retains_full_actor_meta_and_kind_only_escalations() {
                     kind: Some("blocker".to_owned()),
                 },
             },
-        })
-        .unwrap(),
+        }
+        .encoded(),
     );
-    seg.extend_from_slice(
-        &encode_board_event(&BoardEvent {
+    seg.extend(
+        BoardEvent {
             id: esc2,
             replica: r,
             deps: vec![esc1],
@@ -99,8 +98,8 @@ fn thread_await_retains_full_actor_meta_and_kind_only_escalations() {
                     kind: Some("approval".to_owned()),
                 },
             },
-        })
-        .unwrap(),
+        }
+        .encoded(),
     );
 
     let mut journal = BoardJournal::new();
@@ -130,16 +129,7 @@ fn reverse_timestamp_ask_answer_and_replace_cycles_avoid_cubic_blowup() {
     let r = rep("33333333");
     let base_ms = 1_700_000_500_000u64;
     let t = ev_id(base_ms, 1);
-    let mut seg = encode_board_event(&open_ev(
-        t,
-        (r, "q"),
-        vec![],
-        "scale",
-        "root",
-        "question",
-        &[],
-    ))
-    .unwrap();
+    let mut seg = open_ev(t, (r, "q"), vec![], "scale", "root", "question", &[]).encoded();
 
     // 2,000 ask/answer cycles with strictly DECREASING EventIds along a single linear chain.
     let mut prev = t;
@@ -148,11 +138,9 @@ fn reverse_timestamp_ask_answer_and_replace_cycles_avoid_cubic_blowup() {
     for i in 0..cycles {
         let ask_id = ev_id(base_ms - (i * 2 + 1), u128::from(i * 2 + 2));
         let ans_id = ev_id(base_ms - (i * 2 + 2), u128::from(i * 2 + 3));
-        seg.extend_from_slice(
-            &encode_board_event(&ask_ev(ask_id, r, vec![prev], "q", t, None, &["georg"])).unwrap(),
-        );
-        seg.extend_from_slice(
-            &encode_board_event(&msg_ev(
+        seg.extend(ask_ev(ask_id, r, vec![prev], "q", t, None, &["georg"]).encoded());
+        seg.extend(
+            msg_ev(
                 ans_id,
                 (r, "georg"),
                 vec![ask_id],
@@ -160,8 +148,8 @@ fn reverse_timestamp_ask_answer_and_replace_cycles_avoid_cubic_blowup() {
                 "ans",
                 None,
                 ans_delta(AwaitAnswerKind::Explicit, &[]),
-            ))
-            .unwrap(),
+            )
+            .encoded(),
         );
         prev = ans_id;
         last_ans = ans_id;
@@ -169,30 +157,15 @@ fn reverse_timestamp_ask_answer_and_replace_cycles_avoid_cubic_blowup() {
 
     // Add 300 await_replace ops that keep "carol" followed by one that drops "carol".
     let carol_ask = ev_id(base_ms - 10_000, 10_001);
-    seg.extend_from_slice(
-        &encode_board_event(&ask_ev(carol_ask, r, vec![prev], "q", t, None, &["carol"])).unwrap(),
-    );
+    seg.extend(ask_ev(carol_ask, r, vec![prev], "q", t, None, &["carol"]).encoded());
     prev = carol_ask;
     for i in 0..300u64 {
         let rep_id = ev_id(base_ms - 11_000 - i, u128::from(20_000 + i));
-        seg.extend_from_slice(
-            &encode_board_event(&ask_ev(
-                rep_id,
-                r,
-                vec![prev],
-                "q",
-                t,
-                Some(&["carol"]),
-                &[],
-            ))
-            .unwrap(),
-        );
+        seg.extend(ask_ev(rep_id, r, vec![prev], "q", t, Some(&["carol"]), &[]).encoded());
         prev = rep_id;
     }
     let drop_carol = ev_id(base_ms - 12_000, 30_000);
-    seg.extend_from_slice(
-        &encode_board_event(&ask_ev(drop_carol, r, vec![prev], "q", t, Some(&[]), &[])).unwrap(),
-    );
+    seg.extend(ask_ev(drop_carol, r, vec![prev], "q", t, Some(&[]), &[]).encoded());
 
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "cycles");
@@ -208,7 +181,7 @@ fn reverse_timestamp_ask_answer_and_replace_cycles_avoid_cubic_blowup() {
 fn five_thousand_distinct_requesters_answer_fits_well_under_262_kib() {
     let r = rep("bbbbbbbb");
     let t = ev_id(1_700_000_000_000, 1);
-    let mut seg = encode_board_event(&open_ev(
+    let mut seg = open_ev(
         t,
         (r, "q-0000"),
         vec![],
@@ -216,22 +189,19 @@ fn five_thousand_distinct_requesters_answer_fits_well_under_262_kib() {
         "scale test",
         "question",
         &["georg"],
-    ))
-    .unwrap();
+    )
+    .encoded();
 
     let mut prev = t;
     for i in 1u64..5_000 {
         let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
         let requester = format!("q-{i:04}");
-        seg.extend_from_slice(
-            &encode_board_event(&ask_ev(id, r, vec![prev], &requester, t, None, &["georg"]))
-                .unwrap(),
-        );
+        seg.extend(ask_ev(id, r, vec![prev], &requester, t, None, &["georg"]).encoded());
         prev = id;
     }
 
     let answer_id = ev_id(1_700_000_010_000, 6_000);
-    let answer_bytes = encode_board_event(&msg_ev(
+    let answer_bytes = msg_ev(
         answer_id,
         (r, "georg"),
         vec![prev],
@@ -239,8 +209,8 @@ fn five_thousand_distinct_requesters_answer_fits_well_under_262_kib() {
         "Done for everyone",
         None,
         ans_delta(AwaitAnswerKind::Explicit, &[]),
-    ))
-    .unwrap();
+    )
+    .encoded();
     assert!(
         answer_bytes.len() < 512 && answer_bytes.len() <= BOARD_MAX_EVENT_BYTES,
         "answer line should be tiny, got {} bytes",
@@ -273,8 +243,8 @@ fn pending_ranks_by_kind_then_earliest_actionable_ms_then_uid() {
     let mut seg = Vec::new();
     let mut prev: Option<EventId> = None;
     for (id, kind) in items {
-        seg.extend_from_slice(
-            &encode_board_event(&open_ev(
+        seg.extend(
+            open_ev(
                 id,
                 (r, "orch"),
                 prev.into_iter().collect(),
@@ -282,8 +252,8 @@ fn pending_ranks_by_kind_then_earliest_actionable_ms_then_uid() {
                 kind,
                 kind,
                 &["georg"],
-            ))
-            .unwrap(),
+            )
+            .encoded(),
         );
         prev = Some(id);
     }
@@ -308,7 +278,7 @@ fn pending_ranks_by_kind_then_earliest_actionable_ms_then_uid() {
 fn recompute_awaiting_deduplicates_duplicate_keep_handles_and_actionable_handles_stays_exact() {
     let r = rep("dddddddd");
     let (e0, e1, e2) = (ev_id(1_000, 1), ev_id(2_000, 2), ev_id(3_000, 3));
-    let mut seg = encode_board_event(&open_ev(
+    let mut seg = open_ev(
         e0,
         (r, "q"),
         vec![],
@@ -316,14 +286,10 @@ fn recompute_awaiting_deduplicates_duplicate_keep_handles_and_actionable_handles
         "root",
         "approval",
         &["anna"],
-    ))
-    .unwrap();
-    seg.extend_from_slice(
-        &encode_board_event(&ask_ev(e1, r, vec![e0], "q", e0, Some(&["anna"]), &[])).unwrap(),
-    );
-    seg.extend_from_slice(
-        &encode_board_event(&ask_ev(e2, r, vec![e1], "q", e0, Some(&["anna"]), &[])).unwrap(),
-    );
+    )
+    .encoded();
+    seg.extend(ask_ev(e1, r, vec![e0], "q", e0, Some(&["anna"]), &[]).encoded());
+    seg.extend(ask_ev(e2, r, vec![e1], "q", e0, Some(&["anna"]), &[]).encoded());
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "seg");
     let proj = journal.replay();
@@ -370,7 +336,7 @@ fn recompute_awaiting_deduplicates_duplicate_keep_handles_and_actionable_handles
 fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
     let r_base = rep("11111111");
     let t = ev_id(1_700_000_000_000, 1);
-    let mut seg = encode_board_event(&open_ev(
+    let mut seg = open_ev(
         t,
         (r_base, "q-000"),
         vec![],
@@ -378,16 +344,13 @@ fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
         "root",
         "approval",
         &["georg"],
-    ))
-    .unwrap();
+    )
+    .encoded();
     let mut prev = t;
     for i in 1u64..400 {
         let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
         let req = format!("q-{i:03}");
-        seg.extend_from_slice(
-            &encode_board_event(&ask_ev(id, r_base, vec![prev], &req, t, None, &["georg"]))
-                .unwrap(),
-        );
+        seg.extend(ask_ev(id, r_base, vec![prev], &req, t, None, &["georg"]).encoded());
         prev = id;
     }
 
@@ -399,7 +362,7 @@ fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
         let rep_i = rep(&format!("{:08x}", 0x2000_0000u64 + i));
         let ans_id = ev_id(1_700_000_010_000 + i, u128::from(10_000 + i));
         let clr_id = ev_id(1_700_000_020_000 + i, u128::from(20_000 + i));
-        let mut s = encode_board_event(&msg_ev(
+        let mut s = msg_ev(
             ans_id,
             (rep_i, "georg"),
             vec![prev],
@@ -407,10 +370,10 @@ fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
             "ans",
             None,
             ans_delta(AwaitAnswerKind::Explicit, &[]),
-        ))
-        .unwrap();
-        s.extend_from_slice(
-            &encode_board_event(&BoardEvent {
+        )
+        .encoded();
+        s.extend(
+            BoardEvent {
                 id: clr_id,
                 replica: rep_i,
                 deps: vec![ans_id],
@@ -424,8 +387,8 @@ fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
                         kind: None,
                     },
                 },
-            })
-            .unwrap(),
+            }
+            .encoded(),
         );
         journal.add_segment(&s, rep_i, "ans");
     }
@@ -439,15 +402,12 @@ fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
 fn kept_replaces_and_empty_awaiting_maps_stay_exact() {
     let r_rep = rep("40000000");
     let t_keep = ev_id(1_700_000_200_000, 200_000);
-    let mut keep_seg =
-        encode_board_event(&open_ev(t_keep, (r_rep, "q"), vec![], "s", "r", "fyi", &[])).unwrap();
+    let mut keep_seg = plain_fyi(t_keep, (r_rep, "q"), vec![], "s", "r").encoded();
     let mut kprev = t_keep;
     let kept_handles: Vec<String> = (0..128).map(|i| format!("k{i}")).collect();
     for (i, h) in kept_handles.iter().enumerate() {
         let id = ev_id(1_700_000_201_000 + i as u64, 201_000 + i as u128);
-        keep_seg.extend_from_slice(
-            &encode_board_event(&ask_ev(id, r_rep, vec![kprev], "q", t_keep, None, &[h])).unwrap(),
-        );
+        keep_seg.extend(ask_ev(id, r_rep, vec![kprev], "q", t_keep, None, &[h]).encoded());
         kprev = id;
     }
     let mut journal = BoardJournal::new();
@@ -456,7 +416,7 @@ fn kept_replaces_and_empty_awaiting_maps_stay_exact() {
         let r = rep(&format!("{:08x}", 0x4100_0000u64 + i));
         let id = ev_id(1_700_000_210_000 + i, u128::from(210_000 + i));
         journal.add_segment(
-            &encode_board_event(&BoardEvent {
+            &BoardEvent {
                 id,
                 replica: r,
                 deps: vec![kprev],
@@ -470,8 +430,8 @@ fn kept_replaces_and_empty_awaiting_maps_stay_exact() {
                         kind: None,
                     },
                 },
-            })
-            .unwrap(),
+            }
+            .encoded(),
             r,
             "rep",
         );

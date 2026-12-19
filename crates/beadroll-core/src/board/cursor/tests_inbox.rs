@@ -1,4 +1,4 @@
-use super::tests::{DAY_MS, HOUR_MS, actor, id_at, rep, replay_events as replay};
+use super::tests::{DAY_MS, HOUR_MS, actor, id_at, plan_default, rep, replay_events as replay};
 use super::*;
 use crate::board::event::{
     BoardEvent, BoardOp, ClearAwaiting, MessageAwaitDelta, RetractState, ThreadAwaitDelta,
@@ -89,14 +89,7 @@ fn retracted_root_hides_concurrent_replies_until_restored() {
     ]);
 
     let cursor = BoardCursor::empty(&georg, now_ms);
-    let plan = plan_board_inbox(
-        "main",
-        &hidden,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&hidden, &cursor, &georg);
     assert!(plan.items.is_empty());
 
     let restored = replay(&[
@@ -133,14 +126,7 @@ fn retracted_root_hides_concurrent_replies_until_restored() {
             },
         },
     ]);
-    let plan = plan_board_inbox(
-        "main",
-        &restored,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&restored, &cursor, &georg);
     assert_eq!(
         plan.items.iter().map(|i| i.event_id).collect::<Vec<_>>(),
         vec![root, reply]
@@ -329,14 +315,7 @@ fn causal_prefix_limit_cross_thread_path_and_active_thread_append_revalidation()
     cursor.apply_delivery_delta(&proj2, &georg, &first.deltas["main"], now_ms);
 
     // m1 committed cleanly (digest still matched), while m2 and m3 remain unseen in poset order!
-    let next = plan_board_inbox(
-        "main",
-        &proj2,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let next = plan_default(&proj2, &cursor, &georg);
     assert_eq!(
         next.items.iter().map(|i| i.event_id).collect::<Vec<_>>(),
         vec![m2, m3, x_t2]
@@ -360,14 +339,7 @@ fn causal_prefix_limit_cross_thread_path_and_active_thread_append_revalidation()
         reply_ev(m3, r, vec![m2], "bob", t1, None, "concurrent m3"),
     ]);
     forked_cursor.apply_delivery_delta(&forked_proj, &georg, &next.deltas["main"], now_ms);
-    let retry = plan_board_inbox(
-        "main",
-        &forked_proj,
-        &forked_cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let retry = plan_default(&forked_proj, &forked_cursor, &georg);
     assert!(retry.items.iter().any(|i| i.event_id == m2));
     assert!(retry.items.iter().any(|i| i.event_id == m3));
 }
@@ -385,30 +357,16 @@ fn trimmed_delivered_leaf_preserves_verified_delivered_ancestors() {
         reply_ev(m1, r, vec![t1], "bob", t1, None, "leaf m1"),
     ]);
     let mut cursor = BoardCursor::empty(&georg, now_ms);
-    let plan = plan_board_inbox(
-        "main",
-        &full_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&full_proj, &cursor, &georg);
     assert_eq!(plan.items.len(), 2);
 
     // Before commit, a foreign fork trims leaf m1 while preserving root t1 unchanged.
     let trimmed_proj = replay(&[open_ev(t1, r, vec![], "alice", "dev", "t1 root", vec![])]);
     cursor.apply_delivery_delta(&trimmed_proj, &georg, &plan.deltas["main"], now_ms);
     assert!(
-        plan_board_inbox(
-            "main",
-            &trimmed_proj,
-            &cursor,
-            &georg,
-            None,
-            InboxOptions::default()
-        )
-        .items
-        .is_empty()
+        plan_default(&trimmed_proj, &cursor, &georg)
+            .items
+            .is_empty()
     );
 }
 
@@ -456,14 +414,7 @@ fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() 
     assert!(preview[1..].chars().all(|c| c == '🚀'));
     cursor.apply_delivery_delta(&proj, &georg, &p1.deltas["main"], now_ms);
 
-    let p2 = plan_board_inbox(
-        "main",
-        &proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p2 = plan_default(&proj, &cursor, &georg);
     assert_eq!(
         p2.items.iter().map(|i| i.event_id).collect::<Vec<_>>(),
         vec![m1, m2]
@@ -481,14 +432,7 @@ fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() 
         reply_ev(m3, r, vec![m2], "bob", t1, None, &"b".repeat(20_000)),
         reply_ev(m4, r, vec![m3], "bob", t1, None, &"c".repeat(20_000)),
     ]);
-    let p3 = plan_board_inbox(
-        "main",
-        &proj_two_medium,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p3 = plan_default(&proj_two_medium, &cursor, &georg);
     assert_eq!(
         p3.items.iter().map(|i| i.event_id).collect::<Vec<_>>(),
         vec![m3]

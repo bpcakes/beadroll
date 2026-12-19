@@ -1,69 +1,7 @@
+use super::fixtures::{encode_all, ev_id, msg_ev, open_ev, plain_fyi, plain_reply, rep, status_ev};
 use super::*;
-use crate::id::{EventId, ReplicaId};
+use crate::id::EventId;
 use crate::time::MAX_MILLIS;
-
-pub(super) fn ev_id(ms: u64, seq: u128) -> EventId {
-    let raw = (u128::from(ms) << 80) | (0x7000u128 << 64) | (0x8000u128 << 48) | seq;
-    EventId::from_u128(raw)
-}
-
-pub(super) fn rep(hex: &str) -> ReplicaId {
-    ReplicaId::parse(hex).unwrap()
-}
-
-pub(super) fn open_ev(
-    id: EventId,
-    who: (ReplicaId, &str),
-    deps: Vec<EventId>,
-    channel: &str,
-    body: &str,
-    kind: &str,
-    awaiting: &[&str],
-) -> BoardEvent {
-    BoardEvent {
-        id,
-        replica: who.0,
-        deps,
-        actor: ActorMeta::named(who.1),
-        op: BoardOp::ThreadOpen {
-            channel: channel.to_owned(),
-            body: body.to_owned(),
-            kind: kind.to_owned(),
-            awaiting: awaiting.iter().map(|s| (*s).to_owned()).collect(),
-        },
-    }
-}
-
-pub(super) fn msg_ev(
-    id: EventId,
-    who: (ReplicaId, &str),
-    deps: Vec<EventId>,
-    thread_uid: EventId,
-    body: &str,
-    reply_to: Option<EventId>,
-    await_delta: MessageAwaitDelta,
-) -> BoardEvent {
-    BoardEvent {
-        id,
-        replica: who.0,
-        deps,
-        actor: ActorMeta::named(who.1),
-        op: BoardOp::MessageAdd {
-            thread_uid,
-            body: body.to_owned(),
-            reply_to,
-            await_delta,
-        },
-    }
-}
-
-pub(super) fn encode_all(events: &[BoardEvent]) -> Vec<u8> {
-    let mut buf = Vec::new();
-    for ev in events {
-        buf.extend_from_slice(&encode_board_event(ev).unwrap());
-    }
-    buf
-}
 
 #[test]
 fn frozen_b36_short_id_vector_matches_contract() {
@@ -84,14 +22,13 @@ fn frozen_b36_short_id_vector_matches_contract() {
             "approval",
             &["georg"],
         ),
-        msg_ev(
+        plain_reply(
             reply_uid,
             (r, "georg"),
             vec![frozen],
             frozen,
             "Yes",
             Some(frozen),
-            MessageAwaitDelta::default(),
         ),
     ]);
     let mut journal = BoardJournal::new();
@@ -184,35 +121,16 @@ fn target_resolution_disambiguates_threads_and_closed_channels() {
     let st = ev_id(0x0195_0000_0002, 2);
     let ch1 = ev_id(0x0195_0000_0003, 3);
     let seg = encode_all(&[
-        open_ev(
+        plain_fyi(t1, (r, "georg"), vec![], "msg-backend", "Backend"),
+        status_ev(
+            st,
+            (r, "georg"),
+            vec![t1],
             t1,
-            (r, "georg"),
-            vec![],
-            "msg-backend",
-            "Backend",
-            "fyi",
-            &[],
+            ThreadStatus::Resolved,
+            Some("done"),
         ),
-        BoardEvent {
-            id: st,
-            replica: r,
-            deps: vec![t1],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: t1,
-                status: ThreadStatus::Resolved,
-                reason: Some("done".to_owned()),
-            },
-        },
-        open_ev(
-            ch1,
-            (r, "georg"),
-            vec![st],
-            "msg-kqyl96f",
-            "Overlap",
-            "fyi",
-            &[],
-        ),
+        plain_fyi(ch1, (r, "georg"), vec![st], "msg-kqyl96f", "Overlap"),
     ]);
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "seg");
@@ -254,32 +172,14 @@ fn target_resolution_reports_ambiguous_target_when_colliding_threads_overlap_cha
     let c2 = EventId::parse("01950000-0001-7000-8000-000000089db0").unwrap();
     let ch = ev_id(0x0195_0000_0004, 4);
     let seg = encode_all(&[
-        open_ev(
-            c1,
-            (r, "georg"),
-            vec![],
-            "general",
-            "Collision A",
-            "fyi",
-            &[],
-        ),
-        open_ev(
-            c2,
-            (r, "georg"),
-            vec![c1],
-            "general",
-            "Collision B",
-            "fyi",
-            &[],
-        ),
-        open_ev(
+        plain_fyi(c1, (r, "georg"), vec![], "general", "Collision A"),
+        plain_fyi(c2, (r, "georg"), vec![c1], "general", "Collision B"),
+        plain_fyi(
             ch,
             (r, "georg"),
             vec![c2],
             "msg-hmh8btw",
             "Colliding channel",
-            "fyi",
-            &[],
         ),
     ]);
     let mut journal = BoardJournal::new();
@@ -394,29 +294,19 @@ fn encode_enforces_uuid_v7_dep_dedup_conflicting_await_and_envelope_limits() {
 fn encode_rejects_oversized_body_reason_handles_self_target_and_empty_await() {
     let r = rep("c3d4e5f6");
     let id = ev_id(1_000, 1);
-    let big_body = open_ev(
+    let big_body = plain_fyi(
         id,
         (r, "georg"),
         vec![],
         "general",
         &"x".repeat(BOARD_MAX_BODY_BYTES + 1),
-        "fyi",
-        &[],
     );
     assert!(matches!(
         encode_board_event(&big_body),
         Err(EncodeError::BodyTooLarge { .. })
     ));
     assert_eq!(
-        encode_board_event(&open_ev(
-            id,
-            (r, "georg"),
-            vec![],
-            "general",
-            "",
-            "fyi",
-            &[]
-        )),
+        encode_board_event(&plain_fyi(id, (r, "georg"), vec![], "general", "")),
         Err(EncodeError::EmptyBody)
     );
 
@@ -466,15 +356,7 @@ fn encode_rejects_oversized_body_reason_handles_self_target_and_empty_await() {
         Err(EncodeError::ReasonTooLarge { .. })
     ));
     assert_eq!(
-        encode_board_event(&msg_ev(
-            id,
-            (r, "georg"),
-            vec![],
-            id,
-            "self",
-            None,
-            MessageAwaitDelta::default(),
-        )),
+        encode_board_event(&plain_reply(id, (r, "georg"), vec![], id, "self", None)),
         Err(EncodeError::SelfTarget)
     );
     assert_eq!(

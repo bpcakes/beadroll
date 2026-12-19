@@ -1,15 +1,11 @@
 use super::tests::{
-    DAY_MS, HOUR_MS, actor, encode, id_at, open_ev, rep, replay_events, reply_ev, retract_ev,
-    status_ev,
+    DAY_MS, HOUR_MS, actor, encode, id_at, ids_of, open_ev, plan_default, rep, replay_events,
+    reply_ev, retract_ev, status_ev,
 };
 use super::*;
 use crate::board::event::{BoardEvent, BoardOp, RetractState, ThreadStatus};
 use crate::board::journal::BoardJournal;
 use crate::id::EventId;
-
-fn ids_of(plan: &InboxPlan) -> Vec<EventId> {
-    plan.items.iter().map(|item| item.event_id).collect()
-}
 
 #[test]
 fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_deps_first() {
@@ -64,14 +60,7 @@ fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_d
             RetractState::Active,
         ),
     ]);
-    let plan = plan_board_inbox(
-        "main",
-        &restored_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&restored_proj, &cursor, &georg);
     assert_eq!(ids_of(&plan), vec![m1]);
 
     // encode_bounded tries Format::COMPACT with intact deps BEFORE shedding HeadRef::deps.
@@ -210,14 +199,7 @@ fn reclassified_unknown_moved_across_threads_by_fork_delivers_once() {
     let pre_proj = pre.replay();
 
     let mut cursor = BoardCursor::empty(&georg, now_ms);
-    let p1 = plan_board_inbox(
-        "main",
-        &pre_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p1 = plan_default(&pre_proj, &cursor, &georg);
     cursor.apply_delivery_delta(&pre_proj, &georg, &p1.deltas["main"], now_ms);
     assert!(cursor.threads[&t_a].deferred_unknown.contains(&moved_id));
 
@@ -234,14 +216,7 @@ fn reclassified_unknown_moved_across_threads_by_fork_delivers_once() {
             "after flaw in A",
         ),
     ]);
-    let p2 = plan_board_inbox(
-        "main",
-        &forked_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p2 = plan_default(&forked_proj, &cursor, &georg);
     assert!(ids_of(&p2).contains(&moved_id));
     cursor.apply_delivery_delta(&forked_proj, &georg, &p2.deltas["main"], now_ms);
     assert!(!cursor.threads[&t_a].deferred_unknown.contains(&moved_id));
@@ -251,18 +226,7 @@ fn reclassified_unknown_moved_across_threads_by_fork_delivers_once() {
             .get(&t_b)
             .is_some_and(|tc| tc.deferred_unknown.contains(&moved_id))
     );
-    assert!(
-        plan_board_inbox(
-            "main",
-            &forked_proj,
-            &cursor,
-            &georg,
-            None,
-            InboxOptions::default()
-        )
-        .items
-        .is_empty()
-    );
+    assert!(plan_default(&forked_proj, &cursor, &georg).items.is_empty());
 }
 
 fn build_unassigned_overflow_projections(
@@ -350,14 +314,7 @@ fn deferred_cap_overflow_terminates_and_redelivers_on_undo_or_upgrade() {
     loop {
         rounds += 1;
         assert!(rounds <= 4, "overflow inbox loop did not terminate");
-        let plan = plan_board_inbox(
-            "main",
-            &pre_proj,
-            &cursor,
-            &georg,
-            None,
-            InboxOptions::default(),
-        );
+        let plan = plan_default(&pre_proj, &cursor, &georg);
         if plan.items.is_empty() {
             assert!(!plan.has_more);
             break;
@@ -373,14 +330,7 @@ fn deferred_cap_overflow_terminates_and_redelivers_on_undo_or_upgrade() {
     assert!(cursor.unassigned_unknown.is_empty());
     assert!(cursor.unassigned_unknown_overflow_digest.is_some());
 
-    let after_upgrade = plan_board_inbox(
-        "main",
-        &upgraded_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let after_upgrade = plan_default(&upgraded_proj, &cursor, &georg);
     let delivered = ids_of(&after_upgrade);
     assert!(delivered.contains(&unassigned_flaws[0]));
     assert!(delivered.contains(&unassigned_flaws[2]));
@@ -393,16 +343,9 @@ fn deferred_cap_overflow_terminates_and_redelivers_on_undo_or_upgrade() {
     );
     assert!(cursor.unassigned_unknown_overflow_digest.is_none());
     assert!(
-        plan_board_inbox(
-            "main",
-            &upgraded_proj,
-            &cursor,
-            &georg,
-            None,
-            InboxOptions::default()
-        )
-        .items
-        .is_empty()
+        plan_default(&upgraded_proj, &cursor, &georg)
+            .items
+            .is_empty()
     );
 }
 
@@ -453,14 +396,7 @@ fn retracted_cap_overflow_terminates_and_redelivers_on_undo() {
     ];
     let ret_proj = replay_events(&evs);
     let mut ret_cursor = BoardCursor::empty(&georg, now_ms);
-    let pr1 = plan_board_inbox(
-        "main",
-        &ret_proj,
-        &ret_cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let pr1 = plan_default(&ret_proj, &ret_cursor, &georg);
     ret_cursor.apply_delivery_delta_with_caps(
         &ret_proj,
         &georg,
@@ -470,16 +406,9 @@ fn retracted_cap_overflow_terminates_and_redelivers_on_undo() {
     );
     assert!(ret_cursor.threads[&t1].retracted_overflow_digest.is_some());
     assert!(
-        plan_board_inbox(
-            "main",
-            &ret_proj,
-            &ret_cursor,
-            &georg,
-            None,
-            InboxOptions::default()
-        )
-        .items
-        .is_empty()
+        plan_default(&ret_proj, &ret_cursor, &georg)
+            .items
+            .is_empty()
     );
 
     evs.push(retract_ev(
@@ -491,13 +420,6 @@ fn retracted_cap_overflow_terminates_and_redelivers_on_undo() {
         RetractState::Active,
     ));
     let undone_proj = replay_events(&evs);
-    let pr2 = plan_board_inbox(
-        "main",
-        &undone_proj,
-        &ret_cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let pr2 = plan_default(&undone_proj, &ret_cursor, &georg);
     assert!(ids_of(&pr2).contains(&m_r1));
 }

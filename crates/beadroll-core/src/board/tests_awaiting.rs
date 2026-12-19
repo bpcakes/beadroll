@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use super::tests::{ev_id, msg_ev, open_ev, rep};
+use super::fixtures::{ans_delta, ask_ev, ev_id, msg_ev, open_ev, rep, retract_ev, status_ev};
 use super::tests_replay::all_topo_orders;
 use super::*;
-use crate::id::{EventId, ReplicaId};
+use crate::id::EventId;
 
 pub(super) fn assert_all_orders_converge(events: &[BoardEvent]) -> BoardProjection {
     let mut journal = BoardJournal::new();
@@ -12,7 +12,7 @@ pub(super) fn assert_all_orders_converge(events: &[BoardEvent]) -> BoardProjecti
     for ev in events {
         nodes.push(ev.id);
         deps_map.insert(ev.id, ev.deps.clone());
-        journal.add_segment(&encode_board_event(ev).unwrap(), ev.replica, "seg");
+        journal.add_event(ev, "seg");
     }
     let baseline = journal.replay();
     let orders = all_topo_orders(&nodes, &deps_map);
@@ -24,40 +24,6 @@ pub(super) fn assert_all_orders_converge(events: &[BoardEvent]) -> BoardProjecti
         assert_eq!(proj.history_digest(), baseline.history_digest());
     }
     baseline
-}
-
-pub(super) fn ans_delta(answer: AwaitAnswerKind, add: &[&str]) -> MessageAwaitDelta {
-    MessageAwaitDelta {
-        await_answer: Some(answer),
-        await_add: add.iter().map(|s| (*s).to_owned()).collect(),
-        await_clear: ClearAwaiting::Keep,
-    }
-}
-
-pub(super) fn ask_ev(
-    id: EventId,
-    replica: ReplicaId,
-    deps: Vec<EventId>,
-    actor: &str,
-    thread_uid: EventId,
-    replace: Option<&[&str]>,
-    add: &[&str],
-) -> BoardEvent {
-    BoardEvent {
-        id,
-        replica,
-        deps,
-        actor: ActorMeta::named(actor),
-        op: BoardOp::ThreadAwait {
-            thread_uid,
-            delta: ThreadAwaitDelta {
-                await_replace: replace.map(|ks| ks.iter().map(|s| (*s).to_owned()).collect()),
-                await_add: add.iter().map(|s| (*s).to_owned()).collect(),
-                await_clear: ClearAwaiting::Keep,
-                kind: None,
-            },
-        },
-    }
 }
 
 #[test]
@@ -255,17 +221,7 @@ fn concurrent_answers_and_resolve_converge_across_all_orders() {
             None,
             ans_delta(AwaitAnswerKind::Explicit, &[]),
         ),
-        BoardEvent {
-            id: res,
-            replica: r1,
-            deps: vec![t],
-            actor: ActorMeta::named("q"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: t,
-                status: ThreadStatus::Resolved,
-                reason: None,
-            },
-        },
+        status_ev(res, (r1, "q"), vec![t], t, ThreadStatus::Resolved, None),
     ]);
     assert!(proj.thread(t).unwrap().awaiting.explicit.is_empty());
     assert_eq!(proj.thread(t).unwrap().awaiting.auto["q"].len(), 2);
@@ -316,33 +272,27 @@ fn retracting_earlier_answer_preserves_q_return_via_later_answer_and_supports_un
     assert!(before.thread(t).unwrap().awaiting.auto["q"].contains_key(&x));
     assert!(before.thread(t).unwrap().awaiting.auto["r"].contains_key(&y));
 
-    events.push(BoardEvent {
-        id: retract_x,
-        replica: r,
-        deps: vec![y],
-        actor: ActorMeta::named("georg"),
-        op: BoardOp::MessageRetract {
-            message_uid: x,
-            state: RetractState::Retracted,
-            reason: Some("wrong answer".to_owned()),
-        },
-    });
+    events.push(retract_ev(
+        retract_x,
+        (r, "georg"),
+        vec![y],
+        x,
+        RetractState::Retracted,
+        Some("wrong answer"),
+    ));
     let after_ret = assert_all_orders_converge(&events);
     assert!(after_ret.thread(t).unwrap().awaiting.explicit.is_empty());
     assert!(after_ret.thread(t).unwrap().awaiting.auto["q"].contains_key(&y));
     assert!(after_ret.thread(t).unwrap().awaiting.auto["r"].contains_key(&y));
 
-    events.push(BoardEvent {
-        id: undo_x,
-        replica: r,
-        deps: vec![retract_x],
-        actor: ActorMeta::named("georg"),
-        op: BoardOp::MessageRetract {
-            message_uid: x,
-            state: RetractState::Active,
-            reason: None,
-        },
-    });
+    events.push(retract_ev(
+        undo_x,
+        (r, "georg"),
+        vec![retract_x],
+        x,
+        RetractState::Active,
+        None,
+    ));
     let after_undo = assert_all_orders_converge(&events);
     assert!(after_undo.thread(t).unwrap().awaiting.auto["q"].contains_key(&x));
     assert!(!after_undo.thread(t).unwrap().awaiting.auto["q"].contains_key(&y));
@@ -378,17 +328,14 @@ fn await_replace_survives_retraction_of_prior_answer_and_root_retract_undo_resto
             ans_delta(AwaitAnswerKind::Explicit, &[]),
         ),
         ask_ev(rrep, r, vec![rx], "q", rt, Some(&[]), &["carol"]),
-        BoardEvent {
-            id: rret,
-            replica: r,
-            deps: vec![rrep],
-            actor: ActorMeta::named("anna"),
-            op: BoardOp::MessageRetract {
-                message_uid: rx,
-                state: RetractState::Retracted,
-                reason: None,
-            },
-        },
+        retract_ev(
+            rret,
+            (r, "anna"),
+            vec![rrep],
+            rx,
+            RetractState::Retracted,
+            None,
+        ),
     ]);
     assert!(rep_proj.pending_for("anna").is_empty());
     assert!(rep_proj.pending_for("georg").is_empty());
@@ -396,7 +343,7 @@ fn await_replace_survives_retraction_of_prior_answer_and_root_retract_undo_resto
     assert_eq!(rep_proj.pending_for("carol").len(), 1);
 
     let (root_ret, root_undo) = (ev_id(5_400, 5), ev_id(5_500, 6));
-    let mut seg = encode_board_event(&open_ev(
+    let mut seg = open_ev(
         rt,
         (r, "q"),
         vec![],
@@ -404,21 +351,18 @@ fn await_replace_survives_retraction_of_prior_answer_and_root_retract_undo_resto
         "root",
         "blocker",
         &["georg"],
-    ))
-    .unwrap();
-    seg.extend_from_slice(
-        &encode_board_event(&BoardEvent {
-            id: root_ret,
-            replica: r,
-            deps: vec![rt],
-            actor: ActorMeta::named("q"),
-            op: BoardOp::MessageRetract {
-                message_uid: rt,
-                state: RetractState::Retracted,
-                reason: None,
-            },
-        })
-        .unwrap(),
+    )
+    .encoded();
+    seg.extend(
+        retract_ev(
+            root_ret,
+            (r, "q"),
+            vec![rt],
+            rt,
+            RetractState::Retracted,
+            None,
+        )
+        .encoded(),
     );
     let mut j = BoardJournal::new();
     j.add_segment(&seg, r, "seg");
@@ -428,18 +372,15 @@ fn await_replace_survives_retraction_of_prior_answer_and_root_retract_undo_resto
     assert!(!hidden.visible_channels().contains("secret"));
     assert!(hidden.known_channels().contains("secret"));
 
-    let undo_line = encode_board_event(&BoardEvent {
-        id: root_undo,
-        replica: r,
-        deps: vec![root_ret],
-        actor: ActorMeta::named("q"),
-        op: BoardOp::MessageRetract {
-            message_uid: rt,
-            state: RetractState::Active,
-            reason: None,
-        },
-    })
-    .unwrap();
+    let undo_line = retract_ev(
+        root_undo,
+        (r, "q"),
+        vec![root_ret],
+        rt,
+        RetractState::Active,
+        None,
+    )
+    .encoded();
     j.add_segment(&undo_line, r, "seg2");
     let restored = j.replay();
     assert!(!restored.root_retracted(rt));

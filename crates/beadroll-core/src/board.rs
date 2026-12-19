@@ -19,6 +19,8 @@ pub mod state;
 pub mod watch;
 
 #[cfg(test)]
+mod fixtures;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_admission;

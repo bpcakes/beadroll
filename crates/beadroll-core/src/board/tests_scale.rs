@@ -1,29 +1,11 @@
-use super::tests::{ev_id, msg_ev, open_ev, rep};
-use super::tests_awaiting::{ans_delta, ask_ev};
+use super::fixtures::{
+    ans_delta, ask_ev, checkpoint_ev, ev_id, msg_ev, plain_fyi, plain_reply, rep, retract_ev,
+};
 use super::{
     ActorMeta, AwaitAnswerKind, BoardEvent, BoardJournal, BoardOp, BoardProjection, ClearAwaiting,
-    MessageAwaitDelta, PlacedKind, RetractState, ThreadAwaitDelta, TroubleKind, encode_board_event,
+    PlacedKind, RetractState, ThreadAwaitDelta, TroubleKind,
 };
 use crate::id::{EventId, ReplicaId};
-
-pub(super) fn checkpoint_ev(id: EventId, replica: ReplicaId, deps: Vec<EventId>) -> BoardEvent {
-    checkpoint_by(id, replica, deps, "sync")
-}
-
-pub(super) fn checkpoint_by(
-    id: EventId,
-    replica: ReplicaId,
-    deps: Vec<EventId>,
-    actor: &str,
-) -> BoardEvent {
-    BoardEvent {
-        id,
-        replica,
-        deps,
-        actor: ActorMeta::named(actor),
-        op: BoardOp::Checkpoint,
-    }
-}
 
 pub(super) fn merge_in_chunks(
     journal: &mut BoardJournal,
@@ -42,7 +24,7 @@ pub(super) fn merge_in_chunks(
             deps.push(p);
         }
         deps.extend_from_slice(chunk);
-        seg.extend_from_slice(&encode_board_event(&checkpoint_ev(id, rep_id, deps)).unwrap());
+        seg.extend(checkpoint_ev(id, rep_id, deps).encoded());
         prev = Some(id);
     }
     if !seg.is_empty() {
@@ -76,7 +58,7 @@ fn wide_finite_integer_versions_admit_as_placed_flaws_and_quarantine_conflicts()
             )
             .as_bytes(),
         );
-        seg.extend_from_slice(&encode_board_event(&checkpoint_ev(ck, r, vec![id])).unwrap());
+        seg.extend(checkpoint_ev(ck, r, vec![id]).encoded());
         prev = Some(ck);
     }
 
@@ -88,17 +70,15 @@ fn wide_finite_integer_versions_admit_as_placed_flaws_and_quarantine_conflicts()
         )
         .as_bytes(),
     );
-    seg.extend_from_slice(
-        &encode_board_event(&open_ev(
+    seg.extend(
+        plain_fyi(
             conflict_id,
             (r, "georg"),
             vec![],
             "general",
             "must quarantine",
-            "fyi",
-            &[],
-        ))
-        .unwrap(),
+        )
+        .encoded(),
     );
 
     // Non-integer JSON numbers remain Invalid (unplaced).
@@ -143,11 +123,7 @@ fn shared_join_bases_and_two_replica_ping_pong_stay_compact_and_round_trip() {
     for i in 0u64..256 {
         let r = rep(&format!("{:08x}", 0x1000_0000u64 + i));
         let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
-        journal.add_segment(
-            &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
-            r,
-            "a",
-        );
+        journal.add_event(&checkpoint_ev(id, r, vec![]), "a");
         roots_a.push(id);
     }
     let merge_a = merge_in_chunks(
@@ -162,11 +138,7 @@ fn shared_join_bases_and_two_replica_ping_pong_stay_compact_and_round_trip() {
     for i in 0u64..18 {
         let r = rep(&format!("{:08x}", 0x3000_0000u64 + i));
         let id = ev_id(1_700_000_020_000 + i, u128::from(20_000 + i));
-        journal.add_segment(
-            &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
-            r,
-            "b",
-        );
+        journal.add_event(&checkpoint_ev(id, r, vec![]), "b");
         roots_b.push(id);
     }
     let merge_b = merge_in_chunks(
@@ -181,11 +153,7 @@ fn shared_join_bases_and_two_replica_ping_pong_stay_compact_and_round_trip() {
     for i in 0u64..512 {
         let r = rep(&format!("{:08x}", 0x4000_0000u64 + i));
         let id = ev_id(1_700_000_040_000 + i, u128::from(40_000 + i));
-        journal.add_segment(
-            &encode_board_event(&checkpoint_ev(id, r, vec![merge_a, merge_b])).unwrap(),
-            r,
-            "sib",
-        );
+        journal.add_event(&checkpoint_ev(id, r, vec![merge_a, merge_b]), "sib");
     }
 
     // Two-replica ping-pong after rebase onto the wide base stays layered with zero copies.
@@ -196,16 +164,10 @@ fn shared_join_bases_and_two_replica_ping_pong_stay_compact_and_round_trip() {
     for i in 0u64..200 {
         let id = ev_id(1_700_000_050_000 + i, u128::from(50_000 + i));
         if i % 2 == 0 {
-            seg_ping.extend_from_slice(
-                &encode_board_event(&checkpoint_ev(id, r_ping, vec![last_ping, last_pong]))
-                    .unwrap(),
-            );
+            seg_ping.extend(checkpoint_ev(id, r_ping, vec![last_ping, last_pong]).encoded());
             last_ping = id;
         } else {
-            seg_pong.extend_from_slice(
-                &encode_board_event(&checkpoint_ev(id, r_pong, vec![last_ping, last_pong]))
-                    .unwrap(),
-            );
+            seg_pong.extend(checkpoint_ev(id, r_pong, vec![last_ping, last_pong]).encoded());
             last_pong = id;
         }
     }
@@ -233,9 +195,8 @@ fn add_concurrent_asks(
     for i in 0..n {
         let r = rep(&format!("{:08x}", rep_base + i));
         let id = ev_id(ts_base + i, u128::from(ts_base % 100_000 + i));
-        journal.add_segment(
-            &encode_board_event(&ask_ev(id, r, vec![thread], "q", thread, None, &["a"])).unwrap(),
-            r,
+        journal.add_event(
+            &ask_ev(id, r, vec![thread], "q", thread, None, &["a"]),
             "ask",
         );
         ids.push(id);
@@ -254,8 +215,8 @@ fn add_concurrent_answers(
     for i in 0..n {
         let r = rep(&format!("{:08x}", rep_base + i));
         let id = ev_id(ts_base + i, u128::from(ts_base % 100_000 + i));
-        journal.add_segment(
-            &encode_board_event(&msg_ev(
+        journal.add_event(
+            &msg_ev(
                 id,
                 (r, "a"),
                 vec![dep],
@@ -263,9 +224,7 @@ fn add_concurrent_answers(
                 "ans",
                 None,
                 ans_delta(AwaitAnswerKind::Explicit, &[]),
-            ))
-            .unwrap(),
-            r,
+            ),
             "ans",
         );
     }
@@ -276,16 +235,8 @@ fn concurrent_answers_and_cleared_answers_avoid_cubic_blowup() {
     let mut journal = BoardJournal::new();
     let r_root = rep("11111111");
     let (t1, t2) = (ev_id(1_700_000_000_000, 1), ev_id(1_700_000_000_001, 2));
-    journal.add_segment(
-        &encode_board_event(&open_ev(t1, (r_root, "q"), vec![], "s", "r1", "fyi", &[])).unwrap(),
-        r_root,
-        "r1",
-    );
-    journal.add_segment(
-        &encode_board_event(&open_ev(t2, (r_root, "q"), vec![t1], "s", "r2", "fyi", &[])).unwrap(),
-        r_root,
-        "r2",
-    );
+    journal.add_event(&plain_fyi(t1, (r_root, "q"), vec![], "s", "r1"), "r1");
+    journal.add_event(&plain_fyi(t2, (r_root, "q"), vec![t1], "s", "r2"), "r2");
 
     let n = 256u64;
     let asks1 = add_concurrent_asks(&mut journal, t1, 0x1000_0000, 1_700_000_001_000, n);
@@ -306,7 +257,7 @@ fn concurrent_answers_and_cleared_answers_avoid_cubic_blowup() {
     );
     let clr2 = ev_id(1_700_000_012_000, 12_000);
     journal.add_segment(
-        &encode_board_event(&BoardEvent {
+        &BoardEvent {
             id: clr2,
             replica: rep("30000002"),
             deps: vec![m2],
@@ -320,8 +271,8 @@ fn concurrent_answers_and_cleared_answers_avoid_cubic_blowup() {
                     kind: None,
                 },
             },
-        })
-        .unwrap(),
+        }
+        .encoded(),
         rep("30000002"),
         "clr2",
     );
@@ -347,19 +298,16 @@ fn append_two_retract_branches(journal: &mut BoardJournal, replies: &[EventId], 
                 1_700_000_100_000 + branch_idx as u64 * 10_000 + i as u64,
                 100_000 + branch_idx as u128 * 10_000 + i as u128,
             );
-            bseg.extend_from_slice(
-                &encode_board_event(&BoardEvent {
-                    id: rid,
-                    replica: rb,
-                    deps: vec![bprev],
-                    actor: ActorMeta::named("mod"),
-                    op: BoardOp::MessageRetract {
-                        message_uid: msg_uid,
-                        state: RetractState::Retracted,
-                        reason: None,
-                    },
-                })
-                .unwrap(),
+            bseg.extend(
+                retract_ev(
+                    rid,
+                    (rb, "mod"),
+                    vec![bprev],
+                    msg_uid,
+                    RetractState::Retracted,
+                    None,
+                )
+                .encoded(),
             );
             bprev = rid;
         }
@@ -374,11 +322,7 @@ fn distinct_handles_reverse_auto_and_two_head_retracts_stay_fast() {
     for i in 0u64..512 {
         let r = rep(&format!("{:08x}", 0x1000_0000u64 + i));
         let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
-        journal.add_segment(
-            &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
-            r,
-            "r",
-        );
+        journal.add_event(&checkpoint_ev(id, r, vec![]), "r");
         roots.push(id);
     }
     let wide = merge_in_chunks(
@@ -391,35 +335,15 @@ fn distinct_handles_reverse_auto_and_two_head_retracts_stay_fast() {
 
     let r_lin = rep("20000002");
     let t_auto = ev_id(1_700_000_020_000, 20_000);
-    let mut seg = encode_board_event(&open_ev(
-        t_auto,
-        (r_lin, "q"),
-        vec![wide],
-        "s",
-        "r",
-        "fyi",
-        &[],
-    ))
-    .unwrap();
+    let mut seg = plain_fyi(t_auto, (r_lin, "q"), vec![wide], "s", "r").encoded();
     let mut prev = t_auto;
     for i in 0u64..512 {
         let ask = ev_id(1_700_000_030_000 + i, u128::from(30_000 + i));
         let ans = ev_id(1_700_000_090_000 - i, u128::from(90_000 - i));
         let handle = format!("h{i}");
-        seg.extend_from_slice(
-            &encode_board_event(&ask_ev(
-                ask,
-                r_lin,
-                vec![prev],
-                "q",
-                t_auto,
-                None,
-                &[&handle],
-            ))
-            .unwrap(),
-        );
-        seg.extend_from_slice(
-            &encode_board_event(&msg_ev(
+        seg.extend(ask_ev(ask, r_lin, vec![prev], "q", t_auto, None, &[&handle]).encoded());
+        seg.extend(
+            msg_ev(
                 ans,
                 (r_lin, &handle),
                 vec![ask],
@@ -427,40 +351,18 @@ fn distinct_handles_reverse_auto_and_two_head_retracts_stay_fast() {
                 "ok",
                 None,
                 ans_delta(AwaitAnswerKind::Explicit, &[]),
-            ))
-            .unwrap(),
+            )
+            .encoded(),
         );
         prev = ans;
     }
 
     let t_ret = ev_id(1_700_000_095_000, 95_000);
-    seg.extend_from_slice(
-        &encode_board_event(&open_ev(
-            t_ret,
-            (r_lin, "q"),
-            vec![prev],
-            "s",
-            "r",
-            "fyi",
-            &[],
-        ))
-        .unwrap(),
-    );
+    seg.extend(plain_fyi(t_ret, (r_lin, "q"), vec![prev], "s", "r").encoded());
     let (mut rprev, mut replies) = (t_ret, Vec::new());
     for i in 0u64..256 {
         let mid = ev_id(1_700_000_096_000 + i, u128::from(96_000 + i));
-        seg.extend_from_slice(
-            &encode_board_event(&msg_ev(
-                mid,
-                (r_lin, "a"),
-                vec![rprev],
-                t_ret,
-                "m",
-                None,
-                MessageAwaitDelta::default(),
-            ))
-            .unwrap(),
-        );
+        seg.extend(plain_reply(mid, (r_lin, "a"), vec![rprev], t_ret, "m", None).encoded());
         replies.push(mid);
         rprev = mid;
     }

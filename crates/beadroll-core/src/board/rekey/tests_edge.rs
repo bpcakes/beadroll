@@ -1,7 +1,6 @@
-use super::super::event::{
-    ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, MessageAwaitDelta, encode_board_event,
-};
+use super::super::event::{BoardOp, MessageAwaitDelta};
 use super::super::journal::BoardJournal;
+use super::tests::{enc, reply, segment, thread_open};
 use super::*;
 
 fn minted_id(ms: u64, seq: u64) -> EventId {
@@ -14,43 +13,11 @@ fn minted_id(ms: u64, seq: u64) -> EventId {
     EventId::from_u128(u128::from_be_bytes(bytes))
 }
 
-fn enc(id: EventId, replica: ReplicaId, deps: Vec<EventId>, op: BoardOp) -> Vec<u8> {
-    encode_board_event(&BoardEvent {
-        id,
-        replica,
-        deps,
-        actor: ActorMeta::named("alice"),
-        op,
-    })
-    .unwrap()
-}
-
-fn thread_open(channel: &str, body: &str) -> BoardOp {
-    BoardOp::ThreadOpen {
-        channel: channel.to_owned(),
-        body: body.to_owned(),
-        kind: DEFAULT_THREAD_KIND.to_owned(),
-        awaiting: Vec::new(),
-    }
-}
-
-fn reply(thread_uid: EventId, body: &str) -> BoardOp {
-    BoardOp::MessageAdd {
-        thread_uid,
-        body: body.to_owned(),
-        reply_to: None,
-        await_delta: MessageAwaitDelta::default(),
-    }
-}
-
 #[test]
 fn a_partial_last_line_is_never_a_shared_segment_prefix() {
-    let segment = |bytes: &[u8]| SegmentData {
-        file: "000001.jsonl".to_owned(),
-        bytes: bytes.to_vec(),
-    };
-    let complete = segment(b"{}\n{\"id\":42}\n");
-    let partial = segment(b"{}\n{\"id\":");
+    let first = |bytes: &[u8]| segment("000001.jsonl", bytes.to_vec());
+    let complete = first(b"{}\n{\"id\":42}\n");
+    let partial = first(b"{}\n{\"id\":");
     for (local, remote) in [(&complete, &partial), (&partial, &complete)] {
         let diff = diff_replica_segments(std::slice::from_ref(local), std::slice::from_ref(remote));
         assert_eq!(diff.relation, ReplicaSegmentRelation::Diverged);
@@ -61,7 +28,7 @@ fn a_partial_last_line_is_never_a_shared_segment_prefix() {
         assert_eq!(diff.lines[1].raw, local.bytes[3..].trim_ascii_end());
     }
 
-    let diff = diff_replica_segments(&[segment(b"{\"id\":42}\n")], &[segment(b"{\"id\":")]);
+    let diff = diff_replica_segments(&[first(b"{\"id\":42}\n")], &[first(b"{\"id\":")]);
     assert!(diff.truncate_old.is_empty());
     assert_eq!(diff.remove_old, ["000001.jsonl"]);
     assert_eq!(diff.lines[0].raw, b"{\"id\":42}");
@@ -82,41 +49,23 @@ fn rotated_segments_preserve_local_order_and_skip_false_quarantine() {
     let c = minted_id(1_700_002_000_003, 4);
     let d = minted_id(1_700_002_000_004, 5);
     let la = enc(a, old_r, vec![], thread_open("rot", "a"));
-    let lb = enc(b, old_r, vec![a, missing_f], reply(a, "b"));
-    let lc = enc(c, old_r, vec![b], reply(a, "c"));
-    let ld = enc(d, old_r, vec![c], reply(a, "d"));
+    let lb = enc(b, old_r, vec![a, missing_f], reply(a, "b", None));
+    let lc = enc(c, old_r, vec![b], reply(a, "c", None));
+    let ld = enc(d, old_r, vec![c], reply(a, "d", None));
 
     let mut lab = la.clone();
     lab.extend_from_slice(&lb);
     let mut lbc = lb.clone();
     lbc.extend_from_slice(&lc);
     let rot_local = vec![
-        SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: lab,
-        },
-        SegmentData {
-            file: "000002.jsonl".to_owned(),
-            bytes: lc,
-        },
-        SegmentData {
-            file: "000003.jsonl".to_owned(),
-            bytes: ld.clone(),
-        },
+        segment("000001.jsonl", lab),
+        segment("000002.jsonl", lc),
+        segment("000003.jsonl", ld.clone()),
     ];
     let rot_remote = vec![
-        SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: la,
-        },
-        SegmentData {
-            file: "000002.jsonl".to_owned(),
-            bytes: lbc,
-        },
-        SegmentData {
-            file: "000003.jsonl".to_owned(),
-            bytes: ld,
-        },
+        segment("000001.jsonl", la),
+        segment("000002.jsonl", lbc),
+        segment("000003.jsonl", ld),
     ];
     let mut rot_j = BoardJournal::new();
     for seg in &rot_remote {
@@ -135,30 +84,21 @@ fn rotated_segments_preserve_local_order_and_skip_false_quarantine() {
 
     // Also verify byte-identical rotated events already placed in surviving are NOT quarantined.
     let e = minted_id(1_700_002_000_010, 10);
-    let le = enc(e, old_r, vec![a], reply(a, "placed rotated"));
+    let le = enc(e, old_r, vec![a], reply(a, "placed rotated", None));
     let mut local_ae = enc(a, old_r, vec![], thread_open("rot", "a"));
     local_ae.extend_from_slice(&le);
     let remote_split = vec![
-        SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: enc(a, old_r, vec![], thread_open("rot", "a")),
-        },
-        SegmentData {
-            file: "000002.jsonl".to_owned(),
-            bytes: le,
-        },
+        segment(
+            "000001.jsonl",
+            enc(a, old_r, vec![], thread_open("rot", "a")),
+        ),
+        segment("000002.jsonl", le),
     ];
     let mut split_j = BoardJournal::new();
     for seg in &remote_split {
         split_j.add_segment(&seg.bytes, old_r, &seg.file);
     }
-    let split_diff = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: local_ae,
-        }],
-        &remote_split,
-    );
+    let split_diff = diff_replica_segments(&[segment("000001.jsonl", local_ae)], &remote_split);
     let split_plan = plan_board_rekey(&split_j.replay(), old_r, new_r, &split_diff, |ms| {
         seq += 1;
         minted_id(ms, seq)
@@ -185,18 +125,12 @@ fn long_consecutive_quarantine_run_stays_linear_and_recovers_trailing_event() {
     let mut prev = root;
     for i in 0..2_000u64 {
         let id = minted_id(1_700_003_000_010 + i, i + 10);
-        long_bytes.extend_from_slice(&enc(id, old_r, vec![prev], reply(vanished_t, "q")));
+        long_bytes.extend_from_slice(&enc(id, old_r, vec![prev], reply(vanished_t, "q", None)));
         prev = id;
     }
     let tail_ok = minted_id(1_700_003_010_000, 9999);
-    long_bytes.extend_from_slice(&enc(tail_ok, old_r, vec![prev], reply(root, "ok")));
-    let long_diff = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: long_bytes,
-        }],
-        &[],
-    );
+    long_bytes.extend_from_slice(&enc(tail_ok, old_r, vec![prev], reply(root, "ok", None)));
+    let long_diff = diff_replica_segments(&[segment("000001.jsonl", long_bytes)], &[]);
     let mut seq = 10_000u64;
     let long_plan = plan_board_rekey(&surv, old_r, new_r, &long_diff, |ms| {
         seq += 1;
@@ -226,15 +160,15 @@ fn recovered_dependencies_keep_only_concurrent_surviving_tips() {
             "survivor",
         );
     }
-    let segment = SegmentData {
-        file: "000001.jsonl".to_owned(),
-        bytes: enc(
+    let segment = segment(
+        "000001.jsonl",
+        enc(
             local,
             old,
             vec![base, left, right],
             thread_open("dev", "recovered"),
         ),
-    };
+    );
     let diff = diff_replica_segments(&[segment], &[]);
     let plan = plan_board_rekey(&journal.replay(), old, new, &diff, |ms| minted_id(ms, 5));
     let expected = enc(
@@ -252,14 +186,8 @@ fn rekey_divergent_lines(local: Vec<u8>, remote: Vec<u8>) -> BoardRekeyPlan {
     let mut journal = BoardJournal::new();
     journal.add_segment(&remote, old, "000002.jsonl");
     let diff = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: local,
-        }],
-        &[SegmentData {
-            file: "000002.jsonl".to_owned(),
-            bytes: remote,
-        }],
+        &[segment("000001.jsonl", local)],
+        &[segment("000002.jsonl", remote)],
     );
     let mut seq = 100;
     plan_board_rekey(&journal.replay(), old, new, &diff, |ms| {
@@ -274,7 +202,7 @@ fn conflicting_thread_open_cannot_receive_local_replies() {
     let [root, child] = [1, 2].map(|n| minted_id(100, n));
     let remote = enc(root, old, vec![], thread_open("dev", "remote"));
     let local = enc(root, old, vec![], thread_open("dev", "local"));
-    let response = enc(child, old, vec![root], reply(root, "local reply"));
+    let response = enc(child, old, vec![root], reply(root, "local reply", None));
     for prefix in [Vec::new(), remote.clone()] {
         let plan = rekey_divergent_lines(
             [prefix, local.clone(), response.clone()].concat(),
@@ -298,15 +226,20 @@ fn conflicting_message_and_its_descendants_cannot_bridge_recovered_events() {
     let checkpoint = enc(bridge, old, vec![msg], BoardOp::Checkpoint);
     let remote = [
         shared.clone(),
-        enc(msg, old, vec![root], reply(root, "remote")),
+        enc(msg, old, vec![root], reply(root, "remote", None)),
         checkpoint.clone(),
     ]
     .concat();
     let local = [
         shared,
-        enc(msg, old, vec![root], reply(root, "local")),
+        enc(msg, old, vec![root], reply(root, "local", None)),
         checkpoint,
-        enc(child, old, vec![msg], reply(root, "only via conflict")),
+        enc(
+            child,
+            old,
+            vec![msg],
+            reply(root, "only via conflict", None),
+        ),
         enc(
             retract,
             old,
@@ -328,7 +261,7 @@ fn conflicting_message_and_its_descendants_cannot_bridge_recovered_events() {
                 await_delta: MessageAwaitDelta::default(),
             },
         ),
-        enc(clean, old, vec![root, bridge], reply(root, "safe")),
+        enc(clean, old, vec![root, bridge], reply(root, "safe", None)),
     ]
     .concat();
     let plan = rekey_divergent_lines(local, remote);
@@ -347,7 +280,7 @@ fn conflicting_message_and_its_descendants_cannot_bridge_recovered_events() {
             plan.reemitted[0].new_id,
             plan.new_replica,
             vec![root],
-            reply(root, "safe")
+            reply(root, "safe", None)
         )]
     );
 }
@@ -358,15 +291,19 @@ fn conflicting_remote_message_is_not_a_bridge_even_when_one_variant_matches() {
     let [root, msg, child] = [1, 2, 3].map(|n| minted_id(100, n));
     let shared = [
         enc(root, old, vec![], thread_open("dev", "same")),
-        enc(msg, old, vec![root], reply(root, "first")),
+        enc(msg, old, vec![root], reply(root, "first", None)),
     ]
     .concat();
     let local = [
         shared.clone(),
-        enc(child, old, vec![msg], reply(root, "local")),
+        enc(child, old, vec![msg], reply(root, "local", None)),
     ]
     .concat();
-    let remote = [shared, enc(msg, old, vec![root], reply(root, "second"))].concat();
+    let remote = [
+        shared,
+        enc(msg, old, vec![root], reply(root, "second", None)),
+    ]
+    .concat();
     let plan = rekey_divergent_lines(local, remote);
     assert!(plan.reemitted_lines.is_empty());
     assert_eq!(plan.quarantined.len(), 1);
@@ -386,7 +323,7 @@ fn malformed_local_records_cannot_supply_or_obscure_a_surviving_identity() {
     let [root, child] = [1, 2].map(|n| minted_id(100, n));
     let remote = enc(root, old, vec![], thread_open("dev", "remote"));
     let local = String::from_utf8(enc(root, old, vec![], thread_open("dev", "local"))).unwrap();
-    let response = enc(child, old, vec![root], reply(root, "reply"));
+    let response = enc(child, old, vec![root], reply(root, "reply", None));
     for (malformed, diagnostic_id) in [
         (malformed_event(local.clone().into_bytes()), Some(root)),
         (local.replace(r#""v":2"#, r#""v":null"#).into_bytes(), None),
@@ -428,18 +365,18 @@ fn malformed_local_id_cannot_bridge_via_a_conflict_across_remote_replicas() {
     let new = ReplicaId::from_u32(2);
     let other = ReplicaId::from_u32(3);
     let [root, msg, child] = [1, 2, 3].map(|n| minted_id(100, n));
-    let remote = SegmentData {
-        file: "000001.jsonl".to_owned(),
-        bytes: [
+    let remote = segment(
+        "000001.jsonl",
+        [
             enc(root, old, vec![], thread_open("dev", "shared")),
-            enc(msg, old, vec![root], reply(root, "first")),
+            enc(msg, old, vec![root], reply(root, "first", None)),
         ]
         .concat(),
-    };
+    );
     let mut journal = BoardJournal::new();
     journal.add_segment(&remote.bytes, old, &remote.file);
     journal.add_segment(
-        &enc(msg, other, vec![root], reply(root, "second")),
+        &enc(msg, other, vec![root], reply(root, "second", None)),
         other,
         "foreign",
     );
@@ -449,7 +386,7 @@ fn malformed_local_id_cannot_bridge_via_a_conflict_across_remote_replicas() {
         file: remote.file.clone(),
         bytes: [
             malformed_event(enc(msg, old, vec![], thread_open("dev", "local"))),
-            enc(child, old, vec![msg], reply(root, "local reply")),
+            enc(child, old, vec![msg], reply(root, "local reply", None)),
         ]
         .concat(),
     };

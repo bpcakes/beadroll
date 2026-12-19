@@ -137,6 +137,18 @@ pub(super) fn replay_events(events: &[BoardEvent]) -> BoardProjection {
     journal.replay()
 }
 
+pub(super) fn ids_of(plan: &InboxPlan) -> Vec<EventId> {
+    plan.items.iter().map(|item| item.event_id).collect()
+}
+
+pub(super) fn plan_default(
+    proj: &BoardProjection,
+    cursor: &BoardCursor,
+    caller: &BoardCaller,
+) -> InboxPlan {
+    plan_board_inbox("main", proj, cursor, caller, None, InboxOptions::default())
+}
+
 #[test]
 fn cursor_codec_round_trips_and_rejects_malformed_inputs() {
     let caller = BoardCaller::by_session("claude", "sess:with:colons", "claude-beadroll").unwrap();
@@ -230,14 +242,7 @@ fn fresh_open_thread_message_not_swallowed_by_concurrent_unrelated_resolve_at_cu
     assert!(cursor.threads.contains_key(&t_closed));
     assert!(!cursor.threads.contains_key(&t_open));
 
-    let plan = plan_board_inbox(
-        "main",
-        &proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&proj, &cursor, &georg);
     let ids: Vec<EventId> = plan.items.iter().map(|it| it.event_id).collect();
     assert_eq!(ids, vec![t_open]);
 }
@@ -323,14 +328,7 @@ fn monday_offline_post_delivers_against_tuesday_baseline_and_future_stamp_defens
     ));
     let wednesday_proj = replay_events(&wednesday_events);
 
-    let plan = plan_board_inbox(
-        "main",
-        &wednesday_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&wednesday_proj, &cursor, &georg);
     let unseen: BTreeSet<EventId> = plan.items.iter().map(|it| it.event_id).collect();
     assert!(unseen.contains(&monday_offline));
     assert!(unseen.contains(&fresh_future_no_old_desc));
@@ -378,14 +376,7 @@ fn honest_in_window_reply_stops_slow_clock_grandchild_from_swallowing_future_anc
     let georg = BoardCaller::by_handle("georg").unwrap();
     let cursor = BoardCursor::seed_initial(&proj, &georg, now_ms);
     assert!(cursor.baseline_heads.is_empty());
-    let plan = plan_board_inbox(
-        "main",
-        &proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&proj, &cursor, &georg);
     let unseen: BTreeSet<EventId> = plan.items.iter().map(|it| it.event_id).collect();
     assert!(unseen.contains(&fast_clock_recent));
     assert!(unseen.contains(&honest_in_window));
@@ -406,43 +397,17 @@ fn foreign_fork_replacement_and_trimmed_head_mutated_ancestor_detected_via_diges
 
     let georg = BoardCaller::by_handle("georg").unwrap();
     let mut cursor = BoardCursor::empty(&georg, now_ms);
-    let plan = plan_board_inbox(
-        "main",
-        &original_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan = plan_default(&original_proj, &cursor, &georg);
     assert_eq!(plan.items.len(), 2);
     cursor.apply_delivery_delta(&original_proj, &georg, &plan.deltas["main"], now_ms);
-    assert_eq!(
-        plan_board_inbox(
-            "main",
-            &original_proj,
-            &cursor,
-            &georg,
-            None,
-            InboxOptions::default()
-        )
-        .items
-        .len(),
-        0
-    );
+    assert_eq!(plan_default(&original_proj, &cursor, &georg).items.len(), 0);
 
     // 1. Covered-ancestor replacement: D -> D', H remains with same ID but new transitive digest.
     let replaced_ancestor_proj = replay_events(&[
         open_ev(d, r, vec![], actor("alice"), "general", "MUTATED D"),
         reply_ev(h, r, vec![d], actor("bob"), d, "reply H"),
     ]);
-    let plan_after_replace = plan_board_inbox(
-        "main",
-        &replaced_ancestor_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan_after_replace = plan_default(&replaced_ancestor_proj, &cursor, &georg);
     let ids: Vec<EventId> = plan_after_replace
         .items
         .iter()
@@ -459,14 +424,7 @@ fn foreign_fork_replacement_and_trimmed_head_mutated_ancestor_detected_via_diges
         "general",
         "original D",
     )]);
-    let plan_trimmed_ok = plan_board_inbox(
-        "main",
-        &trimmed_unchanged_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan_trimmed_ok = plan_default(&trimmed_unchanged_proj, &cursor, &georg);
     assert!(plan_trimmed_ok.items.is_empty());
 
     // 3. Trimmed head with MUTATED ancestor D': dep digest mismatches so degradation is rejected.
@@ -478,14 +436,7 @@ fn foreign_fork_replacement_and_trimmed_head_mutated_ancestor_detected_via_diges
         "general",
         "MUTATED D",
     )]);
-    let plan_trimmed_mut = plan_board_inbox(
-        "main",
-        &trimmed_mutated_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let plan_trimmed_mut = plan_default(&trimmed_mutated_proj, &cursor, &georg);
     let ids: Vec<EventId> = plan_trimmed_mut.items.iter().map(|i| i.event_id).collect();
     assert_eq!(ids, vec![d]);
 }

@@ -21,7 +21,7 @@ fn rep(val: u32) -> ReplicaId {
     ReplicaId::from_u32(val)
 }
 
-fn enc(id: EventId, replica: ReplicaId, deps: Vec<EventId>, op: BoardOp) -> Vec<u8> {
+pub(super) fn enc(id: EventId, replica: ReplicaId, deps: Vec<EventId>, op: BoardOp) -> Vec<u8> {
     encode_board_event(&BoardEvent {
         id,
         replica,
@@ -32,7 +32,7 @@ fn enc(id: EventId, replica: ReplicaId, deps: Vec<EventId>, op: BoardOp) -> Vec<
     .unwrap()
 }
 
-fn thread_open(channel: &str, body: &str) -> BoardOp {
+pub(super) fn thread_open(channel: &str, body: &str) -> BoardOp {
     BoardOp::ThreadOpen {
         channel: channel.to_owned(),
         body: body.to_owned(),
@@ -41,7 +41,7 @@ fn thread_open(channel: &str, body: &str) -> BoardOp {
     }
 }
 
-fn reply(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp {
+pub(super) fn reply(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp {
     BoardOp::MessageAdd {
         thread_uid,
         body: body.to_owned(),
@@ -50,14 +50,15 @@ fn reply(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp 
     }
 }
 
+pub(super) fn segment(file: &str, bytes: Vec<u8>) -> SegmentData {
+    SegmentData {
+        file: file.to_owned(),
+        bytes,
+    }
+}
+
 fn local_only_diff(bytes: Vec<u8>) -> ReplicaSegmentDiff {
-    diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes,
-        }],
-        &[],
-    )
+    diff_replica_segments(&[segment("000001.jsonl", bytes)], &[])
 }
 
 fn replay_rekeyed(
@@ -84,14 +85,8 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
     };
 
     let behind = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: a.clone(),
-        }],
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: ab.clone(),
-        }],
+        &[segment("000001.jsonl", a.clone())],
+        &[segment("000001.jsonl", ab.clone())],
     );
     assert_eq!(
         behind.relation,
@@ -102,19 +97,10 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
 
     let extends = diff_replica_segments(
         &[
-            SegmentData {
-                file: "000001.jsonl".to_owned(),
-                bytes: ab.clone(),
-            },
-            SegmentData {
-                file: "000002.jsonl".to_owned(),
-                bytes: c.clone(),
-            },
+            segment("000001.jsonl", ab.clone()),
+            segment("000002.jsonl", c.clone()),
         ],
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: a.clone(),
-        }],
+        &[segment("000001.jsonl", a.clone())],
     );
     assert_eq!(extends.relation, ReplicaSegmentRelation::LocalExtendsRemote);
     assert_eq!(count_origin(&extends, CandidateOrigin::PublishedPrefix), 1);
@@ -133,14 +119,8 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
     assert_eq!(extends.remove_old, vec!["000002.jsonl".to_owned()]);
 
     let diverged = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: ab,
-        }],
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: ac,
-        }],
+        &[segment("000001.jsonl", ab)],
+        &[segment("000001.jsonl", ac)],
     );
     assert_eq!(diverged.relation, ReplicaSegmentRelation::Diverged);
     assert_eq!(count_origin(&diverged, CandidateOrigin::PublishedPrefix), 1);

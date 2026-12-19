@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::board::tests::{encode_all, ev_id, open_ev, rep};
+use crate::board::fixtures::{encode_all, ev_id, open_ev, rep};
 use crate::board::{ActorMeta, BoardCursor, BoardEvent, BoardJournal, BoardOp, ThreadAwaitDelta};
 
 #[test]

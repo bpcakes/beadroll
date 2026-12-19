@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::tests::{encode_all, ev_id, msg_ev, open_ev, rep};
+use super::fixtures::{checkpoint_by, encode_all, ev_id, plain_fyi, plain_reply, rep, status_ev};
 use super::*;
 use crate::id::EventId;
 
@@ -48,51 +48,39 @@ fn clock_skew_diamond_registers_are_invariant_across_all_topological_orders() {
         ev_id(1_700_000_005_000, 5),
     );
     let events = vec![
-        open_ev(root, (r1, "georg"), vec![], "general", "root", "fyi", &[]),
-        BoardEvent {
-            id: c,
-            replica: r1,
-            deps: vec![root],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: root,
-                status: ThreadStatus::Resolved,
-                reason: Some("c".to_owned()),
-            },
-        },
-        BoardEvent {
-            id: a,
-            replica: r1,
-            deps: vec![c],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: root,
-                status: ThreadStatus::Open,
-                reason: Some("a-wins".to_owned()),
-            },
-        },
-        BoardEvent {
-            id: b,
-            replica: r2,
-            deps: vec![root],
-            actor: ActorMeta::named("anna"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: root,
-                status: ThreadStatus::Archived,
-                reason: Some("b".to_owned()),
-            },
-        },
-        BoardEvent {
-            id: d,
-            replica: r2,
-            deps: vec![b],
-            actor: ActorMeta::named("anna"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: root,
-                status: ThreadStatus::Resolved,
-                reason: Some("d-smaller-id".to_owned()),
-            },
-        },
+        plain_fyi(root, (r1, "georg"), vec![], "general", "root"),
+        status_ev(
+            c,
+            (r1, "georg"),
+            vec![root],
+            root,
+            ThreadStatus::Resolved,
+            Some("c"),
+        ),
+        status_ev(
+            a,
+            (r1, "georg"),
+            vec![c],
+            root,
+            ThreadStatus::Open,
+            Some("a-wins"),
+        ),
+        status_ev(
+            b,
+            (r2, "anna"),
+            vec![root],
+            root,
+            ThreadStatus::Archived,
+            Some("b"),
+        ),
+        status_ev(
+            d,
+            (r2, "anna"),
+            vec![b],
+            root,
+            ThreadStatus::Resolved,
+            Some("d-smaller-id"),
+        ),
     ];
 
     let mut journal = BoardJournal::new();
@@ -101,7 +89,7 @@ fn clock_skew_diamond_registers_are_invariant_across_all_topological_orders() {
     for ev in &events {
         nodes.push(ev.id);
         deps_map.insert(ev.id, ev.deps.clone());
-        journal.add_segment(&encode_board_event(ev).unwrap(), ev.replica, "seg");
+        journal.add_event(ev, "seg");
     }
 
     let orders = all_topo_orders(&nodes, &deps_map);
@@ -131,42 +119,19 @@ fn poset_thread_local_kahn_preserves_transitivity_through_checkpoints_and_other_
         ev_id(1_700_000_020_000, 20),
     );
     let events = vec![
-        open_ev(t_a, (r1, "georg"), vec![], "alpha", "Thread A", "fyi", &[]),
-        msg_ev(
-            m1,
-            (r1, "georg"),
-            vec![t_a],
-            t_a,
-            "first",
-            None,
-            MessageAwaitDelta::default(),
-        ),
-        open_ev(t_b, (r1, "georg"), vec![m1], "beta", "Thread B", "fyi", &[]),
-        BoardEvent {
-            id: cp,
-            replica: r1,
-            deps: vec![t_b],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::Checkpoint,
-        },
-        msg_ev(
+        plain_fyi(t_a, (r1, "georg"), vec![], "alpha", "Thread A"),
+        plain_reply(m1, (r1, "georg"), vec![t_a], t_a, "first", None),
+        plain_fyi(t_b, (r1, "georg"), vec![m1], "beta", "Thread B"),
+        checkpoint_by(cp, r1, vec![t_b], "georg"),
+        plain_reply(
             m2,
             (r1, "georg"),
             vec![cp],
             t_a,
             "transitively after m1",
             Some(m1),
-            MessageAwaitDelta::default(),
         ),
-        msg_ev(
-            m3,
-            (r2, "anna"),
-            vec![t_a],
-            t_a,
-            "concurrent with m1",
-            None,
-            MessageAwaitDelta::default(),
-        ),
+        plain_reply(m3, (r2, "anna"), vec![t_a], t_a, "concurrent with m1", None),
     ];
 
     let mut journal = BoardJournal::new();
@@ -175,7 +140,7 @@ fn poset_thread_local_kahn_preserves_transitivity_through_checkpoints_and_other_
     for ev in &events {
         nodes.push(ev.id);
         deps_map.insert(ev.id, ev.deps.clone());
-        journal.add_segment(&encode_board_event(ev).unwrap(), ev.replica, "seg");
+        journal.add_event(ev, "seg");
     }
 
     let baseline = journal.replay();
@@ -198,44 +163,15 @@ fn long_linear_thread_with_early_branch_orders_in_sparse_time_and_memory() {
     let root = ev_id(1_700_000_000_000, 1);
     let side = ev_id(1_700_000_000_005, 999_999);
 
-    let mut seg1 = encode_board_event(&open_ev(
-        root,
-        (r1, "georg"),
-        vec![],
-        "scale",
-        "root",
-        "fyi",
-        &[],
-    ))
-    .unwrap();
+    let mut seg1 = plain_fyi(root, (r1, "georg"), vec![], "scale", "root").encoded();
     let mut prev = root;
     let total_linear = 10_000u64;
     for i in 1..=total_linear {
         let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
-        seg1.extend_from_slice(
-            &encode_board_event(&msg_ev(
-                id,
-                (r1, "georg"),
-                vec![prev],
-                root,
-                "m",
-                None,
-                MessageAwaitDelta::default(),
-            ))
-            .unwrap(),
-        );
+        seg1.extend(plain_reply(id, (r1, "georg"), vec![prev], root, "m", None).encoded());
         prev = id;
     }
-    let seg2 = encode_board_event(&msg_ev(
-        side,
-        (r2, "anna"),
-        vec![root],
-        root,
-        "early branch",
-        None,
-        MessageAwaitDelta::default(),
-    ))
-    .unwrap();
+    let seg2 = plain_reply(side, (r2, "anna"), vec![root], root, "early branch", None).encoded();
 
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg1, r1, "r1");
@@ -255,14 +191,13 @@ fn independent_roots_stay_sparse_and_foreign_breaks_are_applied_and_diagnosed() 
     let r = rep("33333333");
     let mut seg = Vec::new();
     for i in 0u128..3_200 {
-        let ev = BoardEvent {
-            id: ev_id(1_700_000_000_000 + i as u64, i + 1),
-            replica: r,
-            deps: vec![],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::Checkpoint,
-        };
-        seg.extend_from_slice(&encode_board_event(&ev).unwrap());
+        let ev = checkpoint_by(
+            ev_id(1_700_000_000_000 + i as u64, i + 1),
+            r,
+            vec![],
+            "georg",
+        );
+        seg.extend(ev.encoded());
     }
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "broken");
@@ -288,20 +223,8 @@ fn interleaved_branches_alternating_replicas_and_post_merge_runs_keep_clocks_com
         let id_a = ev_id(1_700_000_000_000 + i * 2, u128::from(i * 2 + 1));
         let id_b = ev_id(1_700_000_000_000 + i * 2 + 1, u128::from(i * 2 + 2));
         seg.extend_from_slice(&encode_all(&[
-            BoardEvent {
-                id: id_a,
-                replica: r1,
-                deps: prev_a.into_iter().collect(),
-                actor: ActorMeta::named("georg"),
-                op: BoardOp::Checkpoint,
-            },
-            BoardEvent {
-                id: id_b,
-                replica: r1,
-                deps: prev_b.into_iter().collect(),
-                actor: ActorMeta::named("georg"),
-                op: BoardOp::Checkpoint,
-            },
+            checkpoint_by(id_a, r1, prev_a.into_iter().collect(), "georg"),
+            checkpoint_by(id_b, r1, prev_b.into_iter().collect(), "georg"),
         ]));
         prev_a = Some(id_a);
         prev_b = Some(id_b);
@@ -332,16 +255,7 @@ fn interleaved_branches_alternating_replicas_and_post_merge_runs_keep_clocks_com
         } else {
             (r2, &mut seg_b)
         };
-        target_seg.extend_from_slice(
-            &encode_board_event(&BoardEvent {
-                id,
-                replica,
-                deps: tip.into_iter().collect(),
-                actor: ActorMeta::named("georg"),
-                op: BoardOp::Checkpoint,
-            })
-            .unwrap(),
-        );
+        target_seg.extend(checkpoint_by(id, replica, tip.into_iter().collect(), "georg").encoded());
         tip = Some(id);
     }
     let mut j_alt = BoardJournal::new();
@@ -360,16 +274,7 @@ fn post_merge_linear_runs_share_off_chain_clock_with_zero_extra_positions() {
     for i in 0u64..256 {
         let id = ev_id(1_700_000_200_000 + i, u128::from(i + 1));
         roots.push(id);
-        seg_merge.extend_from_slice(
-            &encode_board_event(&BoardEvent {
-                id,
-                replica: r1,
-                deps: vec![],
-                actor: ActorMeta::named("georg"),
-                op: BoardOp::Checkpoint,
-            })
-            .unwrap(),
-        );
+        seg_merge.extend(checkpoint_by(id, r1, vec![], "georg").encoded());
     }
     let mut merge_tip: Option<EventId> = None;
     for (chunk_idx, chunk) in roots.chunks(32).enumerate() {
@@ -381,16 +286,7 @@ fn post_merge_linear_runs_share_off_chain_clock_with_zero_extra_positions() {
         if let Some(prev) = merge_tip {
             deps.push(prev);
         }
-        seg_merge.extend_from_slice(
-            &encode_board_event(&BoardEvent {
-                id,
-                replica: r1,
-                deps,
-                actor: ActorMeta::named("georg"),
-                op: BoardOp::Checkpoint,
-            })
-            .unwrap(),
-        );
+        seg_merge.extend(checkpoint_by(id, r1, deps, "georg").encoded());
         merge_tip = Some(id);
     }
     let mut j_before_tail = BoardJournal::new();
@@ -400,16 +296,7 @@ fn post_merge_linear_runs_share_off_chain_clock_with_zero_extra_positions() {
     let mut cur = merge_tip.unwrap();
     for i in 0u64..2_000 {
         let id = ev_id(1_700_000_400_000 + i, u128::from(i + 1));
-        seg_merge.extend_from_slice(
-            &encode_board_event(&BoardEvent {
-                id,
-                replica: r1,
-                deps: vec![cur],
-                actor: ActorMeta::named("georg"),
-                op: BoardOp::Checkpoint,
-            })
-            .unwrap(),
-        );
+        seg_merge.extend(checkpoint_by(id, r1, vec![cur], "georg").encoded());
         cur = id;
     }
     let mut j_after_tail = BoardJournal::new();
@@ -439,15 +326,7 @@ fn ancestry_digest_matches_frozen_spec_vector_and_sorts_dep_digests() {
     let mut dep_ids = Vec::new();
     for seq in 1u128..32 {
         let id = ev_id(1_700_000_000_000, seq);
-        let line = encode_board_event(&BoardEvent {
-            id,
-            replica: r,
-            deps: vec![],
-            actor: ActorMeta::named("georg"),
-            op: BoardOp::Checkpoint,
-        })
-        .unwrap();
-        j2.add_segment(&line, r, "deps");
+        j2.add_event(&checkpoint_by(id, r, vec![], "georg"), "deps");
         dep_ids.push(id);
     }
     let p_deps = j2.replay();
@@ -465,14 +344,7 @@ fn ancestry_digest_matches_frozen_spec_vector_and_sorts_dep_digests() {
     assert!(id_lo < id_hi && dig_lo < dig_hi);
 
     let join_id = ev_id(1_700_000_001_000, 100);
-    let join_bytes = encode_board_event(&BoardEvent {
-        id: join_id,
-        replica: r,
-        deps: vec![id_lo, id_hi],
-        actor: ActorMeta::named("georg"),
-        op: BoardOp::Checkpoint,
-    })
-    .unwrap();
+    let join_bytes = checkpoint_by(join_id, r, vec![id_lo, id_hi], "georg").encoded();
     j2.add_segment(&join_bytes, r, "join");
     let p_join = j2.replay();
 

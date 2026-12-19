@@ -1,4 +1,4 @@
-use super::tests::{actor, id_at, open_ev, rep, replay_events, reply_ev, retract_ev};
+use super::tests::{actor, id_at, open_ev, plan_default, rep, replay_events, reply_ev, retract_ev};
 use super::*;
 use crate::board::event::{
     BoardEvent, BoardOp, ClearAwaiting, MessageAwaitDelta, RetractState, ThreadAwaitDelta,
@@ -72,14 +72,7 @@ impl ClearingReply {
 
     fn deliver(&self, cursor: &mut BoardCursor, caps: DeliveryCaps) -> Vec<EventId> {
         let projection = replay_events(&self.events);
-        let plan = plan_board_inbox(
-            "main",
-            &projection,
-            cursor,
-            &self.caller,
-            None,
-            InboxOptions::default(),
-        );
+        let plan = plan_default(&projection, cursor, &self.caller);
         cursor.apply_delivery_delta_with_caps(
             &projection,
             &self.caller,

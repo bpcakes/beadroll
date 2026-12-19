@@ -1,5 +1,6 @@
 use super::tests::{
-    DAY_MS, HOUR_MS, actor, encode, id_at, open_ev, rep, replay_events, reply_ev, retract_ev,
+    DAY_MS, HOUR_MS, actor, encode, id_at, ids_of, open_ev, plan_default, rep, replay_events,
+    reply_ev, retract_ev,
 };
 use super::*;
 use crate::board::event::{
@@ -7,15 +8,6 @@ use crate::board::event::{
     ThreadAwaitDelta,
 };
 use crate::board::journal::BoardJournal;
-use crate::id::EventId;
-
-fn ids_of(plan: &InboxPlan) -> Vec<EventId> {
-    plan.items.iter().map(|item| item.event_id).collect()
-}
-
-fn plan_default(proj: &BoardProjection, cursor: &BoardCursor, caller: &BoardCaller) -> InboxPlan {
-    plan_board_inbox("main", proj, cursor, caller, None, InboxOptions::default())
-}
 
 #[test]
 fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
@@ -37,14 +29,7 @@ fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
         reply_ev(h, r, vec![ret], actor("carol"), t_a, "visible H"),
     ]);
     let mut cursor = BoardCursor::empty(&alice, now_ms);
-    let p1 = plan_board_inbox(
-        "main",
-        &orig,
-        &cursor,
-        &alice,
-        None,
-        InboxOptions::default(),
-    );
+    let p1 = plan_default(&orig, &cursor, &alice);
     assert_eq!(ids_of(&p1), vec![h]);
     cursor.apply_delivery_delta(&orig, &alice, &p1.deltas["main"], now_ms);
     assert!(cursor.threads[&t_a].deferred_retracted.contains(&m));
@@ -55,14 +40,7 @@ fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
         open_ev(t_b, r, vec![t_a], actor("alice"), "ops", "B"),
         reply_ev(m, r, vec![t_b], actor("bob"), t_b, "replacement M in B"),
     ]);
-    let p2 = plan_board_inbox(
-        "main",
-        &forked,
-        &cursor,
-        &alice,
-        None,
-        InboxOptions::default(),
-    );
+    let p2 = plan_default(&forked, &cursor, &alice);
     assert_eq!(ids_of(&p2), vec![m]);
     cursor.apply_delivery_delta(&forked, &alice, &p2.deltas["main"], now_ms);
     // Thread A's invalid head H must have been normalized away during commit.
@@ -82,14 +60,7 @@ fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
         reply_ev(h, r, vec![ret], actor("carol"), t_a, "visible H"),
         retract_ev(undo, r, vec![h], actor("bob"), m, RetractState::Active),
     ]);
-    let p3 = plan_board_inbox(
-        "main",
-        &reverted,
-        &cursor,
-        &alice,
-        None,
-        InboxOptions::default(),
-    );
+    let p3 = plan_default(&reverted, &cursor, &alice);
     assert!(ids_of(&p3).contains(&m));
 }
 
@@ -238,14 +209,7 @@ fn overflow_invalidation_preserves_baseline_and_double_cap_uses_post_mutation_co
     let pre_proj = j.replay();
     let mut cursor = BoardCursor::seed_initial(&pre_proj, &georg, now_ms);
     assert_eq!(cursor.baseline_heads.len(), 1);
-    let p1 = plan_board_inbox(
-        "main",
-        &pre_proj,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p1 = plan_default(&pre_proj, &cursor, &georg);
     assert_eq!(ids_of(&p1), vec![tail]);
     cursor.apply_delivery_delta_with_caps(&pre_proj, &georg, &p1.deltas["main"], now_ms, caps);
     assert!(cursor.threads[&t_ovf].unknown_overflow_digest.is_some());
@@ -258,30 +222,12 @@ fn overflow_invalidation_preserves_baseline_and_double_cap_uses_post_mutation_co
         reply_ev(f2, r, vec![f1], actor("bob"), t_ovf, "up 2"),
         reply_ev(tail, r, vec![f2], actor("carol"), t_ovf, "tail"),
     ]);
-    let p2 = plan_board_inbox(
-        "main",
-        &upgraded,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p2 = plan_default(&upgraded, &cursor, &georg);
     assert!(!ids_of(&p2).contains(&t_old));
     assert!(ids_of(&p2).contains(&f1));
     cursor.apply_delivery_delta_with_caps(&upgraded, &georg, &p2.deltas["main"], now_ms, caps);
     assert_eq!(cursor.baseline_heads.len(), 1);
-    assert!(
-        plan_board_inbox(
-            "main",
-            &upgraded,
-            &cursor,
-            &georg,
-            None,
-            InboxOptions::default()
-        )
-        .items
-        .is_empty()
-    );
+    assert!(plan_default(&upgraded, &cursor, &georg).items.is_empty());
 }
 
 #[test]
@@ -368,11 +314,11 @@ fn double_cap_overflow_uses_post_mutation_coverage_without_wiping_other_threads(
     let dp1 = build_double(UndoState::Without);
     let dp2 = build_double(UndoState::With);
     let mut dcur = BoardCursor::empty(&georg, now_ms);
-    let dplan = plan_board_inbox("main", &dp1, &dcur, &georg, None, InboxOptions::default());
+    let dplan = plan_default(&dp1, &dcur, &georg);
     dcur.apply_delivery_delta_with_caps(&dp2, &georg, &dplan.deltas["main"], now_ms, caps);
     // Headless T1 must be pruned completely (no residual deferred entries), and T2 stays covered.
     assert!(!dcur.threads.contains_key(&t1));
-    let dnext = plan_board_inbox("main", &dp2, &dcur, &georg, None, InboxOptions::default());
+    let dnext = plan_default(&dp2, &dcur, &georg);
     assert!(!ids_of(&dnext).contains(&t2));
 }
 
@@ -416,14 +362,7 @@ fn unassigned_flaw_repartitioned_when_target_resolves_and_encode_bounded_never_s
     );
     let proj1 = j1.replay();
     let mut cursor = BoardCursor::empty(&georg, now_ms);
-    let p1 = plan_board_inbox(
-        "main",
-        &proj1,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p1 = plan_default(&proj1, &cursor, &georg);
     cursor.apply_delivery_delta_with_caps(&proj1, &georg, &p1.deltas["main"], now_ms, caps);
     assert!(cursor.unassigned_unknown.contains(&f));
 
@@ -456,14 +395,7 @@ fn unassigned_flaw_repartitioned_when_target_resolves_and_encode_bounded_never_s
         "seg",
     );
     let proj2 = j2.replay();
-    let p2 = plan_board_inbox(
-        "main",
-        &proj2,
-        &cursor,
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
+    let p2 = plan_default(&proj2, &cursor, &georg);
     cursor.apply_delivery_delta_with_caps(&proj2, &georg, &p2.deltas["main"], now_ms, caps);
     // F was repartitioned into thread T's deferred_unknown rather than dropped by unassigned compaction!
     assert!(cursor.threads[&t].deferred_unknown.contains(&f));

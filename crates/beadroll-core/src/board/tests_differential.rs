@@ -1,10 +1,8 @@
+use super::fixtures::{ask_ev, checkpoint_ev, ev_id, msg_ev, open_ev, rep, retract_ev, status_ev};
 use super::oracle::{assert_projection, strict_past};
-use super::tests::{ev_id, msg_ev, open_ev, rep};
-use super::tests_awaiting::ask_ev;
-use super::tests_scale::checkpoint_ev;
 use super::{
-    ActorMeta, AwaitAnswerKind, BoardEvent, BoardJournal, BoardOp, BoardProjection, ClearAwaiting,
-    MessageAwaitDelta, RetractState, ThreadStatus, encode_board_event,
+    AwaitAnswerKind, BoardEvent, BoardJournal, BoardProjection, ClearAwaiting, MessageAwaitDelta,
+    RetractState, ThreadStatus,
 };
 use crate::id::EventId;
 
@@ -92,42 +90,36 @@ fn random_step_event(
             None,
             &[handles[rng.range(handles.len())]],
         ),
-        4 => BoardEvent {
+        4 => status_ev(
             id,
-            replica: rep_id,
+            (rep_id, actor),
             deps,
-            actor: ActorMeta::named(actor),
-            op: BoardOp::ThreadStatus {
-                thread_uid: root,
-                status: if rng.range(2) == 0 {
-                    ThreadStatus::Resolved
-                } else {
-                    ThreadStatus::Open
-                },
-                reason: None,
+            root,
+            if rng.range(2) == 0 {
+                ThreadStatus::Resolved
+            } else {
+                ThreadStatus::Open
             },
-        },
+            None,
+        ),
         _ => {
             let target = msg_ids[rng.range(msg_ids.len())];
             let mut rdeps = deps;
             if !rdeps.contains(&target) {
                 rdeps.push(target);
             }
-            BoardEvent {
+            retract_ev(
                 id,
-                replica: rep_id,
-                deps: rdeps,
-                actor: ActorMeta::named(actor),
-                op: BoardOp::MessageRetract {
-                    message_uid: target,
-                    state: if rng.range(2) == 0 {
-                        RetractState::Retracted
-                    } else {
-                        RetractState::Active
-                    },
-                    reason: None,
+                (rep_id, actor),
+                rdeps,
+                target,
+                if rng.range(2) == 0 {
+                    RetractState::Retracted
+                } else {
+                    RetractState::Active
                 },
-            }
+                None,
+            )
         }
     }
 }
@@ -144,11 +136,7 @@ fn build_seeded_dag(seed: u64) -> BoardJournal {
         let r = rep(&format!("{:08x}", 0x1000_0000 + i));
         let id = ev_id(1_700_000_000_000 + rng.range(500) as u64, seq);
         seq += 1;
-        journal.add_segment(
-            &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
-            r,
-            "r",
-        );
+        journal.add_event(&checkpoint_ev(id, r, vec![]), "r");
         roots.push(id);
         all_ids.push(id);
     }
@@ -156,8 +144,8 @@ fn build_seeded_dag(seed: u64) -> BoardJournal {
     let r0 = rep("20000000");
     let root = ev_id(1_700_000_001_000, seq);
     seq += 1;
-    journal.add_segment(
-        &encode_board_event(&open_ev(
+    journal.add_event(
+        &open_ev(
             root,
             (r0, "q"),
             roots,
@@ -165,9 +153,7 @@ fn build_seeded_dag(seed: u64) -> BoardJournal {
             "root",
             "approval",
             &["a", "b"],
-        ))
-        .unwrap(),
-        r0,
+        ),
         "t",
     );
     all_ids.push(root);
@@ -194,11 +180,11 @@ fn build_seeded_dag(seed: u64) -> BoardJournal {
             d
         };
         let ev = random_step_event(&mut rng, id, rep_id, root, deps, &mut msg_ids);
-        journal.add_segment(&encode_board_event(&ev).unwrap(), rep_id, "step");
+        journal.add_segment(&ev.encoded(), rep_id, "step");
         if step == 20 {
             let alt_rep = rep("20000099");
             let alt = checkpoint_ev(id, alt_rep, vec![root]);
-            journal.add_segment(&encode_board_event(&alt).unwrap(), alt_rep, "conflict");
+            journal.add_segment(&alt.encoded(), alt_rep, "conflict");
         }
         all_ids.push(id);
     }
@@ -225,11 +211,7 @@ fn paired_replay_matches_independent_full_and_causal_past_projections() {
     let missing = ev_id(7, 1);
     let pending = ev_id(7, 2);
     journal.add_segment(b"{\n", replica, "invalid");
-    journal.add_segment(
-        &encode_board_event(&checkpoint_ev(pending, replica, vec![missing])).unwrap(),
-        replica,
-        "pending",
-    );
+    journal.add_event(&checkpoint_ev(pending, replica, vec![missing]), "pending");
     let full = journal.replay();
     let past = strict_past(full.ancestry());
     let placed: Vec<_> = full.ancestry().placed_ids().collect();

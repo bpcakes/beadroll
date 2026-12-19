@@ -1,5 +1,4 @@
-use super::tests::{encode_all, ev_id, msg_ev, open_ev, rep};
-use super::tests_scale::checkpoint_by;
+use super::fixtures::{checkpoint_by, encode_all, ev_id, open_ev, plain_fyi, plain_reply, rep};
 use super::*;
 
 #[test]
@@ -29,17 +28,8 @@ fn admission_enforces_262144_byte_limit_and_stray_mismatched_replica_never_poiso
     let stray = format!(
         "{{\"v\":2,\"id\":\"{id1}\",\"replica\":\"11111111\",\"deps\":[],\"actor\":{{\"name\":\"eve\"}},\"op\":\"thread_open\",\"target\":\"{id1}\",\"data\":{{\"channel\":\"hijack\",\"body\":\"poison\"}}}}\n"
     );
-    let r2_ok_1 = encode_board_event(&msg_ev(
-        id2,
-        (r2, "anna"),
-        vec![id1],
-        id1,
-        "clean reply",
-        None,
-        MessageAwaitDelta::default(),
-    ))
-    .unwrap();
-    let r2_ok_2 = encode_board_event(&checkpoint_by(id3, r2, vec![id2], "anna")).unwrap();
+    let r2_ok_1 = plain_reply(id2, (r2, "anna"), vec![id1], id1, "clean reply", None).encoded();
+    let r2_ok_2 = checkpoint_by(id3, r2, vec![id2], "anna").encoded();
     let mut seg2 = r2_ok_1;
     seg2.extend_from_slice(stray.as_bytes());
     seg2.extend_from_slice(&r2_ok_2);
@@ -77,37 +67,34 @@ fn home_conflict_stand_in_is_deterministic_and_respects_single_vs_multi_replica_
         ev_id(1_700_000_000_200, 5),
     );
     let seg1 = encode_all(&[
-        open_ev(root, (r1, "georg"), vec![], "general", "root", "fyi", &[]),
+        plain_fyi(root, (r1, "georg"), vec![], "general", "root"),
         checkpoint_by(extra_a, r1, vec![root], "georg"),
-        msg_ev(
+        plain_reply(
             conflict,
             (r1, "georg"),
             vec![root, extra_a],
             root,
             "variant A",
             None,
-            MessageAwaitDelta::default(),
         ),
-        msg_ev(
+        plain_reply(
             after,
             (r1, "georg"),
             vec![conflict],
             root,
             "after stand-in",
             None,
-            MessageAwaitDelta::default(),
         ),
     ]);
     let seg2 = encode_all(&[
         checkpoint_by(extra_b, r2, vec![root], "anna"),
-        msg_ev(
+        plain_reply(
             conflict,
             (r2, "anna"),
             vec![root, extra_b],
             root,
             "variant B",
             None,
-            MessageAwaitDelta::default(),
         ),
     ]);
 
@@ -142,25 +129,9 @@ fn single_replica_stand_in_extends_replica_chain_when_reaching_tip() {
     let r1 = rep("11111111");
     let (root, conflict) = (ev_id(1_700_000_000_000, 1), ev_id(1_700_000_000_100, 2));
     let single_seg = encode_all(&[
-        open_ev(root, (r1, "georg"), vec![], "general", "root", "fyi", &[]),
-        msg_ev(
-            conflict,
-            (r1, "georg"),
-            vec![root],
-            root,
-            "v1",
-            None,
-            MessageAwaitDelta::default(),
-        ),
-        msg_ev(
-            conflict,
-            (r1, "georg"),
-            vec![root],
-            root,
-            "v2",
-            None,
-            MessageAwaitDelta::default(),
-        ),
+        plain_fyi(root, (r1, "georg"), vec![], "general", "root"),
+        plain_reply(conflict, (r1, "georg"), vec![root], root, "v1", None),
+        plain_reply(conflict, (r1, "georg"), vec![root], root, "v2", None),
     ]);
     let mut j_single = BoardJournal::new();
     j_single.add_segment(&single_seg, r1, "single");
@@ -189,15 +160,7 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
             checkpoint_by(a, r1, vec![b], "georg"),
             checkpoint_by(b, r1, vec![a], "georg"),
             checkpoint_by(s, r1, vec![a], "georg"),
-            open_ev(
-                m,
-                (r1, "georg"),
-                vec![s],
-                "general",
-                "must stay pending",
-                "fyi",
-                &[],
-            ),
+            plain_fyi(m, (r1, "georg"), vec![s], "general", "must stay pending"),
         ]),
         r1,
         "r1",
@@ -224,18 +187,17 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
     let mut j2 = BoardJournal::new();
     j2.add_segment(
         &encode_all(&[
-            open_ev(r, (r1, "georg"), vec![], "general", "root", "fyi", &[]),
+            plain_fyi(r, (r1, "georg"), vec![], "general", "root"),
             checkpoint_by(s1, r1, vec![d], "georg"),
             checkpoint_by(d, r1, vec![s1], "georg"),
             checkpoint_by(s2, r1, vec![r, d], "georg"),
-            msg_ev(
+            plain_reply(
                 reply,
                 (r1, "georg"),
                 vec![s2],
                 r,
                 "must stay applied",
                 Some(r),
-                MessageAwaitDelta::default(),
             ),
         ]),
         r1,
@@ -305,15 +267,7 @@ fn mixed_scc_with_unique_sub_cycle_keeps_stand_ins_and_dependents_pending() {
             checkpoint_by(b, r1, vec![a, s2], "georg"),
             checkpoint_by(s1, r1, vec![a, s2], "georg"),
             checkpoint_by(s2, r1, vec![s1], "georg"),
-            open_ev(
-                m,
-                (r1, "georg"),
-                vec![s1],
-                "general",
-                "must stay pending",
-                "fyi",
-                &[],
-            ),
+            plain_fyi(m, (r1, "georg"), vec![s1], "general", "must stay pending"),
         ]),
         r1,
         "r1",
@@ -335,20 +289,9 @@ fn mixed_scc_with_unique_sub_cycle_keeps_stand_ins_and_dependents_pending() {
 fn conflicting_trailing_home_variant_detects_own_replica_chain_break() {
     let r = rep("11111111");
     let (a, b) = (ev_id(1_700_000_000_000, 1), ev_id(1_700_000_000_100, 2));
-    let variant = |body| {
-        encode_board_event(&open_ev(
-            a,
-            (r, "georg"),
-            vec![],
-            "general",
-            body,
-            "fyi",
-            &[],
-        ))
-        .unwrap()
-    };
+    let variant = |body| plain_fyi(a, (r, "georg"), vec![], "general", body).encoded();
     let a1 = variant("first");
-    let b_line = encode_board_event(&checkpoint_by(b, r, vec![a], "georg")).unwrap();
+    let b_line = checkpoint_by(b, r, vec![a], "georg").encoded();
     let (a2, a3) = (variant("conflict"), variant("conflict-3"));
 
     // Byte-identical duplicate of A before B does not cause a break, while trailing
@@ -379,7 +322,7 @@ fn flaw_placement_unknown_kind_and_degraded_message_await_preserve_forward_compa
         ev_id(1_700_000_000_500, 6),
     );
 
-    let mut seg = encode_board_event(&open_ev(
+    let mut seg = open_ev(
         t,
         (r, "georg"),
         vec![],
@@ -387,8 +330,8 @@ fn flaw_placement_unknown_kind_and_degraded_message_await_preserve_forward_compa
         "custom kind thread",
         "incident-p0",
         &[],
-    ))
-    .unwrap();
+    )
+    .encoded();
     seg.extend_from_slice(
         format!(
             "{{\"v\":3,\"id\":\"{future_v3}\",\"replica\":\"aaaaaaaa\",\"deps\":[\"{t}\"],\"actor\":{{\"name\":\"georg\"}},\"op\":\"future_thing\",\"target\":\"{t}\",\"data\":{{}}}}\n"
@@ -408,23 +351,21 @@ fn flaw_placement_unknown_kind_and_degraded_message_await_preserve_forward_compa
         .as_bytes(),
     );
     seg.extend_from_slice(&encode_all(&[
-        msg_ev(
+        plain_reply(
             bad_reply_to,
             (r, "anna"),
             vec![degraded_msg],
             t,
             "bad reply_to",
             Some(unknown_op),
-            MessageAwaitDelta::default(),
         ),
-        msg_ev(
+        plain_reply(
             after,
             (r, "georg"),
             vec![bad_reply_to],
             t,
             "downstream alive",
             Some(degraded_msg),
-            MessageAwaitDelta::default(),
         ),
     ]));
 
