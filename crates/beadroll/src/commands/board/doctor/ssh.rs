@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use beadroll_core::json::Fields;
-use beadroll_git::{Deadline, Ended, Env, SshEndpointHost, ssh_host_from_endpoint};
+use beadroll_git::{
+    Deadline, Ended, Env, SshEndpointHost, parse_null_config, ssh_host_from_endpoint,
+};
 use beadroll_store::{BoardBinding, BoardStore};
 
 use super::CheckEntry;
@@ -215,16 +217,11 @@ fn query_effective_transport_config(env: &Env) -> Result<ConfigQueryResult, Fail
         }
     }
     let mut entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for record in output.stdout.split(|&b| b == 0) {
-        if record.is_empty() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(record);
-        let (key, val) = text.split_once('\n').unwrap_or((text.as_ref(), ""));
+    for (key, val) in parse_null_config(&output) {
         entries
-            .entry(key.to_owned())
+            .entry(key.to_string_lossy().into_owned())
             .or_default()
-            .push(val.to_owned());
+            .push(val.to_string_lossy().into_owned());
     }
     Ok(ConfigQueryResult::Entries(entries))
 }

@@ -6,12 +6,12 @@ use std::collections::hash_map::RandomState;
 use std::ffi::{OsStr, OsString};
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::io;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::board_env::{SshDefault, board_sync_env, protocol_config_overrides};
+use crate::env::parse_null_config;
 use crate::error::{Error, strerror};
 use crate::runner::{Ended, Env, Output};
 use crate::url::redact_urls_in_text;
@@ -225,23 +225,6 @@ fn fresh_probe_name() -> String {
     hasher.write_u32(std::process::id());
     hasher.write_u64(seq);
     format!("bead-probe-{:016x}", hasher.finish())
-}
-
-fn parse_null_config(output: &Output) -> Vec<(OsString, OsString)> {
-    let mut rows = Vec::new();
-    for item in output.stdout.split(|byte| *byte == 0) {
-        if item.is_empty() {
-            continue;
-        }
-        match item.iter().position(|byte| *byte == b'\n') {
-            Some(at) => rows.push((
-                OsStr::from_bytes(&item[..at]).to_owned(),
-                OsStr::from_bytes(&item[at + 1..]).to_owned(),
-            )),
-            None => rows.push((OsStr::from_bytes(item).to_owned(), OsString::new())),
-        }
-    }
-    rows
 }
 
 fn sweep_stale_probes(

@@ -416,3 +416,21 @@ fn non_bare_and_worktree_gitfile_targets_and_native_protocol_overrides_work() {
     assert!(String::from_utf8_lossy(&file_denied.stderr).contains("not allowed"));
     verified.finish().unwrap();
 }
+
+#[test]
+fn detached_config_distinguishes_bare_flags_from_empty_values_without_transport_resets() {
+    let output = Output {
+        ended: Ended::Exit(0),
+        stdout: b"core.sshcommand\0core.sshcommand\n\0credential.helper\nvalue\ncontinued\0"
+            .to_vec(),
+        stderr: Vec::new(),
+    };
+    assert_eq!(
+        parse_null_config(&output),
+        vec![
+            ("core.sshcommand".into(), "true".into()),
+            ("core.sshcommand".into(), "".into()),
+            ("credential.helper".into(), "value\ncontinued".into()),
+        ]
+    );
+}

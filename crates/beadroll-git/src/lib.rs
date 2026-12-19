@@ -36,8 +36,8 @@ pub use classify::{
     lost_to_other_fetch, push_outcome, remote_lacks_objects,
 };
 pub use env::{
-    REPO_LOCATION_ENV, SYNC_REPO_CONFIG, sync_env, transport_config, transport_settings,
-    with_settings,
+    REPO_LOCATION_ENV, SYNC_REPO_CONFIG, parse_null_config, sync_env, transport_config,
+    transport_settings, with_settings,
 };
 pub use error::{Error, IoError, strerror};
 pub use format::{ObjectFormat, StoredFormat, stored_format};
