@@ -35,39 +35,40 @@ pub(crate) fn open_private_dir_nofollow(
     .map_err(|error| IoError::at(&io::Error::from(error), root))?;
     let mut current = root.to_path_buf();
     for &hop in hops {
-        let next_path = current.join(hop);
-        dir_fd = open_or_create_hop(&dir_fd, &current, hop, &next_path, failpoints)?;
-        current = next_path;
+        (dir_fd, current) =
+            open_or_create_subdir_at(&dir_fd, &current, hop, failpoints, map_dir_open_error)?;
     }
     Ok((dir_fd, current))
 }
 
-fn open_or_create_hop(
+pub(crate) fn open_or_create_subdir_at(
     parent: &OwnedFd,
     parent_path: &Path,
     name: &str,
-    path: &Path,
     failpoints: &Failpoints,
-) -> Result<OwnedFd, Error> {
+    map_open_error: fn(&OwnedFd, &str, rustix::io::Errno, &Path) -> Error,
+) -> Result<(OwnedFd, PathBuf), Error> {
+    let path = parent_path.join(name);
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     match rustix::fs::openat(parent, name, flags, Mode::empty()) {
-        Ok(fd) => return Ok(fd),
+        Ok(fd) => return Ok((fd, path)),
         Err(rustix::io::Errno::NOENT) => {}
-        Err(error) => return Err(map_dir_open_error(parent, name, error, path)),
+        Err(error) => return Err(map_open_error(parent, name, error, &path)),
     }
     let made = match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
         Ok(()) => true,
         Err(rustix::io::Errno::EXIST) => false,
-        Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
+        Err(error) => return Err(IoError::at(&io::Error::from(error), &path).into()),
     };
-    if let Err(error) = flush_dir(parent_path, Some(parent), path, failpoints) {
+    if let Err(error) = flush_dir(parent_path, Some(parent), &path, failpoints) {
         if made {
             let _ = rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR);
         }
         return Err(error);
     }
-    rustix::fs::openat(parent, name, flags, Mode::empty())
-        .map_err(|error| map_dir_open_error(parent, name, error, path))
+    let fd = rustix::fs::openat(parent, name, flags, Mode::empty())
+        .map_err(|error| map_open_error(parent, name, error, &path))?;
+    Ok((fd, path))
 }
 
 fn map_dir_open_error(

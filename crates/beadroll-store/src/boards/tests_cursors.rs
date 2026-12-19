@@ -473,3 +473,22 @@ fn empty_delta_commit_persists_seeded_baseline_for_unrendered_board() {
     );
     assert!(later.items.iter().any(|i| i.event_id == t1));
 }
+
+#[test]
+fn cursor_directory_rolls_back_a_failed_creation_and_repairs_existing_permissions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("cursors");
+    let faults = crate::testing::failpoints("dir-flush:cursors@always=errno(EIO)");
+    let open = || super::io::open_or_create_private_subdir_nofollow(tmp.path(), "cursors", &faults);
+    assert!(matches!(open(), Err(Error::Io(_))));
+    assert!(!dir.exists());
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (_fd, opened) = open().unwrap();
+    assert_eq!(opened, dir);
+    assert_eq!(
+        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(faults.hits("dir-flush:cursors"), 1);
+}

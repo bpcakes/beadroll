@@ -9,7 +9,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::flush_dir;
+use crate::fs::open_or_create_subdir_at;
 
 pub(super) fn open_existing_dir_if_present(dir: &Path) -> Result<Option<OwnedFd>, Error> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -196,27 +196,13 @@ pub(super) fn open_or_create_private_subdir_nofollow(
     failpoints: &Failpoints,
 ) -> Result<(OwnedFd, PathBuf), Error> {
     let parent_fd = open_existing_dir_nofollow(parent_dir)?;
-    let sub_path = parent_dir.join(sub_name);
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let sub_fd = match rustix::fs::openat(&parent_fd, sub_name, flags, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => {
-            let made = match rustix::fs::mkdirat(&parent_fd, sub_name, Mode::RWXU) {
-                Ok(()) => true,
-                Err(rustix::io::Errno::EXIST) => false,
-                Err(err) => return Err(IoError::at(&io::Error::from(err), &sub_path).into()),
-            };
-            if let Err(err) = flush_dir(parent_dir, Some(&parent_fd), &sub_path, failpoints) {
-                if made {
-                    let _ = rustix::fs::unlinkat(&parent_fd, sub_name, AtFlags::REMOVEDIR);
-                }
-                return Err(err);
-            }
-            rustix::fs::openat(&parent_fd, sub_name, flags, Mode::empty())
-                .map_err(|err| map_subdir_open_error(&parent_fd, sub_name, err, &sub_path))?
-        }
-        Err(err) => return Err(map_subdir_open_error(&parent_fd, sub_name, err, &sub_path)),
-    };
+    let (sub_fd, sub_path) = open_or_create_subdir_at(
+        &parent_fd,
+        parent_dir,
+        sub_name,
+        failpoints,
+        map_subdir_open_error,
+    )?;
     let stat =
         rustix::fs::fstat(&sub_fd).map_err(|err| IoError::at(&io::Error::from(err), &sub_path))?;
     if (stat.st_mode & 0o777) != 0o700 {

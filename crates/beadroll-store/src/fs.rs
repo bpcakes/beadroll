@@ -12,7 +12,9 @@ pub(crate) use names::{
     EntryPresence, ExactEntryCache, check_exact_directory, check_exact_entry, check_exact_leaf,
     check_real_directory, is_real_directory, reject_symlink_dir,
 };
-pub(crate) use pinned::{check_dir_writable, open_private_dir_nofollow, write_attempt_in_dir};
+pub(crate) use pinned::{
+    check_dir_writable, open_or_create_subdir_at, open_private_dir_nofollow, write_attempt_in_dir,
+};
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
 use std::ffi::OsStr;
