@@ -1,6 +1,7 @@
 mod actor;
 mod append;
 mod binding;
+mod config;
 mod cursors;
 mod dir_io;
 mod hash;
@@ -27,6 +28,7 @@ pub use actor::{
 };
 pub use append::append_board_events_locked;
 pub use binding::{BoardBinding, validate_board_ssh_command};
+pub use config::BoardConfigError;
 pub use cursors::{
     SESSION_CURSOR_MAX_AGE_MS, commit_board_inbox_delivery_locked,
     commit_board_inbox_delivery_with_caps_locked, cursor_file_name, cursors_dir,
@@ -97,6 +99,13 @@ pub struct BoardWsLock<'a> {
     store: &'a BoardStore,
     binding: BoardBinding,
     ws_lock: WorkspaceLock<'a>,
+}
+
+struct PendingRebind {
+    meta: io::CommittedBoardFile,
+    binding: io::PreparedBoardFile,
+    next: BoardBinding,
+    clear_uncertain: bool,
 }
 
 impl Drop for BoardTransportLock<'_> {
@@ -217,6 +226,17 @@ impl<'a> BoardWsLock<'a> {
         meta: &BoardMeta,
         force: ForceMode,
     ) -> Result<(), Error> {
+        let pending = self.begin_rebind(transport, next, meta, force)?;
+        self.finish_rebind(transport, pending)
+    }
+
+    fn begin_rebind(
+        &self,
+        transport: &BoardTransportLock<'_>,
+        next: BoardBinding,
+        meta: &BoardMeta,
+        force: ForceMode,
+    ) -> Result<PendingRebind, Error> {
         if let Some(ref ps) = meta.published_state
             && !ps.matches_binding(&next)
         {
@@ -249,12 +269,25 @@ impl<'a> BoardWsLock<'a> {
         let failpoints = &self.store.workspace.settings.failpoints;
         let prep_meta = meta.prepare_existing(self.store.dir(), failpoints)?;
         let prep_binding = self.prepare_binding_replacement(transport, &next)?;
-        let committed_meta = prep_meta.commit_rename(failpoints)?;
-        committed_meta.flush(failpoints)?;
-        if has_uncertain && force == ForceMode::Force {
+        Ok(PendingRebind {
+            meta: prep_meta.commit_rename(failpoints)?,
+            binding: prep_binding,
+            next,
+            clear_uncertain: has_uncertain && force == ForceMode::Force,
+        })
+    }
+
+    fn finish_rebind(
+        &mut self,
+        transport: &mut BoardTransportLock<'_>,
+        pending: PendingRebind,
+    ) -> Result<(), Error> {
+        let failpoints = &self.store.workspace.settings.failpoints;
+        pending.meta.flush(failpoints)?;
+        if pending.clear_uncertain {
             self.clear_uncertain_push()?;
         }
-        self.commit_binding_replacement(transport, prep_binding, next)
+        self.commit_binding_replacement(transport, pending.binding, pending.next)
     }
 
     pub fn write_meta(&self, meta: &BoardMeta) -> Result<(), Error> {

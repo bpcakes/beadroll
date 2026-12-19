@@ -6,8 +6,8 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore, ForceMode,
-    PublishedState, list_retained_stores, validate_board_ssh_command,
+    BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore,
+    boards::BoardConfigError, list_retained_stores, validate_board_ssh_command,
 };
 use beadroll_sync::SshCommandUpdate;
 
@@ -73,6 +73,8 @@ fn resolve_optional_config_board(
 }
 
 fn apply_ssh_command_on_store(
+    reg_lock: &BoardRegistryLock,
+    registry: Option<&BoardRegistry>,
     store: &BoardStore,
     deadline: Deadline,
     cancel: Option<&Cancel>,
@@ -85,24 +87,13 @@ fn apply_ssh_command_on_store(
         SshCommandUpdate::Set(cmd) => Some(cmd.clone()),
         SshCommandUpdate::Clear => None,
     };
-    if ws_lock.binding().ssh_command == target_ssh {
-        return Ok(ws_lock.binding().clone());
-    }
-    let mut next = ws_lock.binding().clone();
-    next.ssh_command = target_ssh;
-    next.binding_epoch = next
-        .binding_epoch
-        .checked_add(1)
-        .ok_or_else(|| Failure::new(Code::Config, "board binding_epoch overflowed"))?;
-    next.validate_serialized()?;
-    let last_sync = BoardMeta::read(store.dir()).ok().and_then(|m| m.last_sync);
-    let next_meta = BoardMeta {
-        last_sync,
-        published_state: Some(PublishedState::empty_for(&next)),
-    };
-    ws_lock.commit_rebind(&mut transport, next.clone(), &next_meta, ForceMode::Safe)?;
-    let _ = transport.clear_publication_dirty();
-    Ok(next)
+    reg_lock
+        .save_ssh_config(registry, &mut ws_lock, &mut transport, target_ssh)
+        .map_err(|error| match error {
+            BoardConfigError::Store(source) => Failure::from(source),
+            BoardConfigError::WithHint { source, hint } => Failure::from(source).with_hint(hint),
+        })?;
+    Ok(ws_lock.binding().clone())
 }
 
 fn read_or_update_config(
@@ -157,8 +148,6 @@ fn read_or_update_config(
     }
 
     // Strict lock order: registry.lock [1] -> bounded transport.lock [2] -> ws.lock [3].
-    // Commit the SSH binding change before saving registry.json so uncertain-push / store errors
-    // fail without partially mutating registry.json and against the exact locked store identity.
     let updated_binding = if args.ssh_command != SshCommandUpdate::Keep {
         let alias = resolve_alias_in(ctx, &registry, args.board.as_deref())?;
         let Some(entry) = registry.boards.get(&alias) else {
@@ -166,16 +155,19 @@ fn read_or_update_config(
         };
         let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
         let store_deadline = Deadline::after(CONFIG_STORE_LOCK_TIMEOUT).min(deadline);
-        let binding =
-            apply_ssh_command_on_store(&store, store_deadline, cancel, &args.ssh_command)?;
+        let binding = apply_ssh_command_on_store(
+            &reg_lock,
+            mutates_registry.then_some(&registry),
+            &store,
+            store_deadline,
+            cancel,
+            &args.ssh_command,
+        )?;
         Some((alias, binding))
     } else {
+        reg_lock.save(&registry, &ctx.detached.failpoints)?;
         None
     };
-
-    if mutates_registry {
-        reg_lock.save(&registry, &ctx.detached.failpoints)?;
-    }
     Ok((registry, updated_binding))
 }
 
