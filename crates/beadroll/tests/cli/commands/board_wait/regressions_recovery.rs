@@ -35,7 +35,7 @@ fn board_replica(home: &Path, dir: &str) -> ReplicaId {
     ReplicaId::parse(binding["replica"].as_str().unwrap()).unwrap()
 }
 
-fn append_compound_ask_and_blocker(
+pub(super) fn append_compound_ask_and_blocker(
     home: &Path,
     dir: &str,
     thread_uid: EventId,

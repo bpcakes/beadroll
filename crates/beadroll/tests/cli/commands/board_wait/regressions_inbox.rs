@@ -1,18 +1,13 @@
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use beadroll_core::board::{
-    ActorMeta, BoardEvent, BoardOp, ClearAwaiting, ThreadAwaitDelta, encode_board_event,
-};
-use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_store::{Clock, layout, uuid7};
+use beadroll_core::id::EventId;
 use beadroll_test_support::{Json, code, exited_within, parse_json, path_text};
 use rustix::process::Signal;
 
+use super::regressions_recovery::append_compound_ask_and_blocker;
 use super::{
     StreamChild, board_dir, init_board, post_msg, read_one_line_unbuffered, reply_msg,
     spawn_stderr_drain,
@@ -142,54 +137,6 @@ fn board_wait_inbox_orders_standalone_ask_before_reply_and_delivers_multiple_ask
     );
 }
 
-fn append_compound_await_and_escalate(home: &Path, dir: &str, thread_uid: EventId) {
-    let store_dir = home.join(".boards").join(dir);
-    let binding: Json =
-        parse_json(&std::fs::read_to_string(store_dir.join("binding.json")).unwrap()).unwrap();
-    let replica = ReplicaId::parse(binding["replica"].as_str().unwrap()).unwrap();
-    let seg_path = store_dir
-        .join("events")
-        .join(replica.as_str())
-        .join("000001.jsonl");
-    let existing = std::fs::read_to_string(&seg_path).unwrap();
-    let last_line = existing
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap();
-    let last_doc: Json = parse_json(last_line).unwrap();
-    let last_id = EventId::parse(last_doc["id"].as_str().unwrap()).unwrap();
-
-    let ev = BoardEvent {
-        id: uuid7(&Clock::system()),
-        replica,
-        deps: vec![last_id],
-        actor: ActorMeta {
-            name: "alice".to_owned(),
-            agent: None,
-            thread: None,
-            project: None,
-        },
-        op: BoardOp::ThreadAwait {
-            thread_uid,
-            delta: ThreadAwaitDelta {
-                await_replace: None,
-                await_add: vec!["georg".to_owned()],
-                await_clear: ClearAwaiting::Keep,
-                kind: Some("blocker".to_owned()),
-            },
-        },
-    };
-    let encoded = encode_board_event(&ev).unwrap();
-    let mut file = OpenOptions::new().append(true).open(&seg_path).unwrap();
-    file.write_all(&encoded).unwrap();
-    file.write_all(b"\n").unwrap();
-    let cache = store_dir.join(layout::BOARD_PROJECTION);
-    if cache.exists() {
-        let _ = std::fs::remove_file(cache);
-    }
-}
-
 #[test]
 fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
     let sandbox = crate::sandbox();
@@ -206,7 +153,7 @@ fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
     );
 
     let dir = board_dir(&env.work, &env.home, "alpha");
-    append_compound_await_and_escalate(&env.home, &dir, thread_uid);
+    append_compound_ask_and_blocker(&env.home, &dir, thread_uid, thread_uid);
 
     let mut child = sandbox
         .cmd([

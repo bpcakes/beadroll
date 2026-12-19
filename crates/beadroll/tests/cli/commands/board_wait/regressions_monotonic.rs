@@ -34,9 +34,7 @@ pub(super) fn append_raw_events(home: &Path, dir: &str, replica: ReplicaId, even
         .open(&seg_path)
         .unwrap();
     for ev in events {
-        let encoded = encode_board_event(ev).unwrap();
-        file.write_all(&encoded).unwrap();
-        file.write_all(b"\n").unwrap();
+        file.write_all(&encode_board_event(ev).unwrap()).unwrap();
     }
     let cache = home
         .join(".boards")
