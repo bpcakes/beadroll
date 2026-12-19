@@ -324,36 +324,15 @@ impl<'a> Link<'a> {
     }
 
     pub fn maintain(&mut self) -> Result<bool, Error> {
-        let objects = self.git_dir.join("objects");
-        let mut loose = 0usize;
-        for n in 0..256 {
-            loose += dir_entries(&objects.join(format!("{n:02x}")))?.len();
-        }
-        let packs = dir_entries(&objects.join("pack"))?
-            .iter()
-            .filter(|p| has_suffix(p, ".pack"))
-            .count();
-        let settings = &self.ws.settings;
-        if (loose as i128) < settings.repack_loose && (packs as i128) < settings.repack_packs {
-            return Ok(false);
-        }
-        self.helpers.stop();
-        let repacked = self.run(&[
-            OsStr::new("repack"),
-            "-a".as_ref(),
-            "-d".as_ref(),
-            "-q".as_ref(),
-        ])?;
-        self.known.forget_made();
-        if !repacked.success() {
-            return Ok(false);
-        }
-        self.run(&[OsStr::new("prune"), "--expire=1.hour.ago".as_ref()])?;
-        Ok(true)
+        self.repack_and_prune(JournalFormat::Tracker)
     }
 
     pub(crate) fn maintain_board(&mut self) -> Result<bool, Error> {
         board_cache::check_sync_git_real_dir(&self.git_dir)?;
+        self.repack_and_prune(JournalFormat::Board)
+    }
+
+    fn repack_and_prune(&mut self, format: JournalFormat) -> Result<bool, Error> {
         let objects = self.git_dir.join("objects");
         let mut loose = 0usize;
         for n in 0..256 {
@@ -377,11 +356,14 @@ impl<'a> Link<'a> {
         let repacked = self.run(&repack_args)?;
         self.known.forget_made();
         if !repacked.success() {
-            return Err(repacked.failed(&repack_args).into());
+            return match format {
+                JournalFormat::Tracker => Ok(false),
+                JournalFormat::Board => Err(repacked.failed(&repack_args).into()),
+            };
         }
         let prune_args = [OsStr::new("prune"), OsStr::new("--expire=1.hour.ago")];
         let pruned = self.run(&prune_args)?;
-        if !pruned.success() {
+        if format == JournalFormat::Board && !pruned.success() {
             return Err(pruned.failed(&prune_args).into());
         }
         Ok(true)
@@ -402,5 +384,67 @@ impl<'a> Link<'a> {
     pub(crate) fn published_counts(&mut self) -> Result<Object, Error> {
         let ws = self.ws;
         counts::published_counts(ws, self.memo())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use beadroll_core::code::Code;
+    use beadroll_git::Deadline;
+    use beadroll_test_support::{Sandbox, built_bead};
+
+    use super::{Link, SyncDirection};
+    use crate::board_sync::tests_support::{
+        default_init_req, detached_settings, init_sha1_checkout,
+    };
+    use crate::testing::{origin_link, settings_in, workspace};
+
+    #[test]
+    fn maintenance_reports_git_refusals_on_boards_and_keeps_tracker_repack_status() {
+        let sandbox = Sandbox::new(built_bead());
+        let checkout = init_sha1_checkout(sandbox.root());
+        let mut settings = detached_settings(&sandbox.root().join("board-home"), &checkout, None);
+        Arc::make_mut(&mut settings).repack_loose = 0;
+        let init =
+            crate::init_board(settings, default_init_req(sandbox.origin(), &checkout)).unwrap();
+        let transport = init.store.lock_transport(Deadline::Never, None).unwrap();
+        let tracker_settings = settings_in(&sandbox, &[("BEAD_REPACK_LOOSE", "0")]);
+        let ws = workspace(&tracker_settings, "tracker", None);
+        let mut tracker = origin_link(&sandbox, &ws);
+        let mut board = Link::new_board(&transport, SyncDirection::Exchange).unwrap();
+
+        let log = sandbox.root().join("commands");
+        let path = sandbox.git_shim(
+            "bin",
+            r#"#!/bin/sh
+echo "$*" >> "$LOG"
+if [ "$1" = "$REFUSE" ]; then echo "refused $1" >&2; exit 1; fi
+exit 0
+"#,
+        );
+        for (refused, repacked, commands) in [
+            ("repack", false, "repack -a -d -q\n"),
+            (
+                "prune",
+                true,
+                "repack -a -d -q\nprune --expire=1.hour.ago\n",
+            ),
+        ] {
+            std::fs::write(&log, b"").unwrap();
+            for link in [&mut tracker, &mut board] {
+                let mut vars = link.env.vars().clone();
+                vars.insert("PATH".into(), path.clone());
+                vars.insert("LOG".into(), log.clone().into());
+                vars.insert("REFUSE".into(), refused.into());
+                link.env = link.env.with_vars(vars).unwrap();
+            }
+            assert_eq!(tracker.maintain(), Ok(repacked));
+            let err = board.maintain_board().unwrap_err();
+            assert_eq!(err.code(), Code::GitError);
+            assert!(err.to_string().contains(&format!("refused {refused}")));
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), commands.repeat(2));
+        }
     }
 }
