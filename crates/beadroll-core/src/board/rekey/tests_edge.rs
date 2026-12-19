@@ -356,21 +356,41 @@ fn malformed_local_records_cannot_supply_or_obscure_a_surviving_identity() {
     let old = ReplicaId::from_u32(1);
     let [root, child] = [1, 2].map(|n| minted_id(100, n));
     let remote = enc(root, old, vec![], thread_open("dev", "remote"));
-    let malformed = malformed_event(enc(root, old, vec![], thread_open("dev", "local")));
+    let local = String::from_utf8(enc(root, old, vec![], thread_open("dev", "local"))).unwrap();
     let response = enc(child, old, vec![root], reply(root, "reply"));
-    let mixed = rekey_divergent_lines(
-        [malformed.clone(), remote.clone(), response.clone()].concat(),
-        remote.clone(),
-    );
-    assert_eq!(mixed.quarantined.len(), 1);
-    assert_eq!(mixed.quarantined[0].event_id, Some(root));
-    assert_eq!(mixed.reemitted.len(), 1);
-    assert_eq!(mixed.reemitted[0].old_id, child);
+    for (malformed, diagnostic_id) in [
+        (malformed_event(local.clone().into_bytes()), Some(root)),
+        (local.replace(r#""v":2"#, r#""v":null"#).into_bytes(), None),
+        (local.replace(r#""v":2,"#, "").into_bytes(), None),
+        (
+            enc(
+                root,
+                ReplicaId::from_u32(3),
+                vec![],
+                thread_open("dev", "misplaced"),
+            ),
+            Some(root),
+        ),
+    ] {
+        let mut journal = BoardJournal::new();
+        journal.add_segment(&malformed, old, "local");
+        assert_eq!(journal.replay().diagnostics()[0].event, diagnostic_id);
 
-    let invalid = rekey_divergent_lines([malformed, response].concat(), remote);
-    assert!(invalid.reemitted_lines.is_empty());
-    assert_eq!(invalid.quarantined.len(), 2);
-    assert_eq!(invalid.quarantined[1].event_id, Some(child));
+        let mixed = rekey_divergent_lines(
+            [malformed.clone(), remote.clone(), response.clone()].concat(),
+            remote.clone(),
+        );
+        assert_eq!(mixed.quarantined.len(), 1);
+        assert_eq!(mixed.quarantined[0].event_id, diagnostic_id);
+        assert_eq!(mixed.reemitted.len(), 1);
+        assert_eq!(mixed.reemitted[0].old_id, child);
+
+        let invalid = rekey_divergent_lines([malformed, response.clone()].concat(), remote.clone());
+        assert!(invalid.reemitted_lines.is_empty());
+        assert_eq!(invalid.quarantined.len(), 2);
+        assert_eq!(invalid.quarantined[0].event_id, diagnostic_id);
+        assert_eq!(invalid.quarantined[1].event_id, Some(child));
+    }
 }
 
 #[test]

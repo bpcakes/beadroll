@@ -47,30 +47,54 @@ pub(crate) enum ParsedLine {
 }
 
 pub(crate) fn parse_board_line(raw_line: &[u8], segment_replica: ReplicaId) -> ParsedLine {
+    parse_board_line_with_id(raw_line, segment_replica).0
+}
+
+pub(super) fn parse_board_line_with_id(
+    raw_line: &[u8],
+    segment_replica: ReplicaId,
+) -> (ParsedLine, Option<EventId>) {
     if raw_line.len().saturating_add(1) > BOARD_MAX_EVENT_BYTES {
-        return ParsedLine::Invalid {
-            event: None,
-            problem: format!(
-                "board event line exceeds maximum of {BOARD_MAX_EVENT_BYTES} bytes including LF"
-            ),
-        };
+        return (
+            ParsedLine::Invalid {
+                event: None,
+                problem: format!(
+                    "board event line exceeds maximum of {BOARD_MAX_EVENT_BYTES} bytes including LF"
+                ),
+            },
+            None,
+        );
     }
     if strip_bytes(raw_line).is_empty() {
-        return ParsedLine::Blank;
+        return (ParsedLine::Blank, None);
     }
     if std::str::from_utf8(raw_line).is_err() {
-        return invalid(None, "board event line is not valid UTF-8");
+        return (invalid(None, "board event line is not valid UTF-8"), None);
     }
     let Ok(parsed) = json::parse_strict(raw_line) else {
-        return invalid(None, "board event line is not valid strict JSON");
+        return (
+            invalid(None, "board event line is not valid strict JSON"),
+            None,
+        );
     };
     let Value::Object(obj) = parsed.value else {
-        return invalid(None, "board event line is not a JSON object");
+        return (invalid(None, "board event line is not a JSON object"), None);
     };
+    // Rekey needs the claimed ID even when a missing version leaves the diagnostic anonymous.
+    let id = parse_uuid(obj.get("id"));
+    (parse_envelope(raw_line, segment_replica, &obj, id), id)
+}
+
+fn parse_envelope(
+    raw_line: &[u8],
+    segment_replica: ReplicaId,
+    obj: &Object,
+    id: Option<EventId>,
+) -> ParsedLine {
     let Some(version) = parse_envelope_version(obj.get("v"), raw_line) else {
         return invalid(None, "board event is missing integer version v");
     };
-    let Some(id) = parse_uuid(obj.get("id")) else {
+    let Some(id) = id else {
         return invalid(None, "board event has missing or invalid id");
     };
     if id.millis() > MAX_MILLIS {
@@ -107,7 +131,7 @@ pub(crate) fn parse_board_line(raw_line: &[u8], segment_replica: ReplicaId) -> P
             target: raw_target,
             reason: format!("unsupported board event version {label}"),
         },
-        EnvelopeVersion::V2 => match parse_v2_payload(id, &obj) {
+        EnvelopeVersion::V2 => match parse_v2_payload(id, obj) {
             Ok((actor, op, degraded_await)) => ParsedPayload::Op {
                 actor,
                 op,

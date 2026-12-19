@@ -9,7 +9,7 @@ use super::ancestry::{PlacedKind, StrictPastClock, maximal_ids};
 use super::batch::{BoardBatch, encode_board_batch};
 use super::digest::normal_content_digest;
 use super::event::{ActorMeta, BoardOp};
-use super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line};
+use super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line_with_id};
 use super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
 
@@ -271,10 +271,11 @@ fn collect_home_records(
 ) -> HomeRecords {
     let mut home_by_id = HomeRecords::new();
     for line in &diff.lines {
-        match parse_board_line(&line.raw, old_replica) {
+        let (parsed, claimed_id) = parse_board_line_with_id(&line.raw, old_replica);
+        match parsed {
             ParsedLine::Blank => {}
             ParsedLine::Invalid { event, problem } => {
-                invalid_ids.extend(event);
+                invalid_ids.extend(claimed_id);
                 if line.origin == CandidateOrigin::UnpublishedSuffix {
                     quarantined.push(QuarantinedLine {
                         file: line.file.clone(),
