@@ -1,16 +1,15 @@
 mod diff;
-mod encode;
 mod remap;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::ancestry::{BoardAncestry, StrictPastClock};
+use super::batch::{BoardBatch, encode_board_batch};
 use super::digest::normal_content_digest;
 use super::event::{ActorMeta, BoardOp};
 use super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line};
 use super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
-use encode::{EncodedRecovered, encode_recovered_batch};
 
 pub use diff::{
     CandidateLine, CandidateOrigin, OldSegmentTruncate, ReplicaSegmentDiff, ReplicaSegmentRelation,
@@ -70,17 +69,17 @@ struct CandidateEvent {
     origin: CandidateOrigin,
 }
 
-pub(super) struct RekeyContext<'a> {
-    pub(super) surviving: &'a BoardProjection,
-    pub(super) new_replica: ReplicaId,
-    pub(super) remapped_threads: BTreeMap<EventId, EventId>,
-    pub(super) remapped_messages: BTreeMap<EventId, (EventId, EventId)>,
-    pub(super) pending_ids: BTreeSet<EventId>,
-    pub(super) candidate_ids: BTreeSet<EventId>,
-    pub(super) used_ids: BTreeSet<EventId>,
-    pub(super) last_new_id: Option<EventId>,
+struct RekeyContext<'a> {
+    surviving: &'a BoardProjection,
+    new_replica: ReplicaId,
+    remapped_threads: BTreeMap<EventId, EventId>,
+    remapped_messages: BTreeMap<EventId, (EventId, EventId)>,
+    pending_ids: BTreeSet<EventId>,
+    candidate_ids: BTreeSet<EventId>,
+    used_ids: BTreeSet<EventId>,
+    last_new_id: Option<EventId>,
     prev_emitted_old_id: Option<EventId>,
-    pub(super) last_new_base_cover: StrictPastClock,
+    last_new_base_cover: StrictPastClock,
     rejected_walk_memo: BTreeMap<EventId, (bool, Vec<EventId>)>,
     reemitted_lines: Vec<Vec<u8>>,
     reemitted: Vec<RekeyedEvent>,
@@ -410,18 +409,25 @@ fn emit_candidate(
         .collect();
     let base_deps = reduce_maximal_base(ancestry, uncovered);
 
-    let batch = match encode_recovered_batch(
-        cand.id.millis(),
-        &base_deps,
+    let batch = match encode_board_batch(
+        ctx.new_replica,
         &cand.actor,
         remapped_op,
-        ctx,
-        mint_id,
+        &base_deps,
+        ctx.last_new_id,
+        || {
+            let id = mint_id(cand.id.millis());
+            (!ancestry.contains(id)
+                && !ctx.pending_ids.contains(&id)
+                && !ctx.candidate_ids.contains(&id)
+                && !ctx.used_ids.contains(&id))
+            .then_some(id)
+        },
     ) {
         Ok(batch) => batch,
-        Err(reason) => {
+        Err(err) => {
             let cand_id = cand.id;
-            quarantine(ctx, cand, reason);
+            quarantine(ctx, cand, err.recovery_reason());
             memoize_rejected_walk(ctx, cand_id, walk);
             return;
         }
@@ -442,14 +448,12 @@ fn quarantine(ctx: &mut RekeyContext<'_>, cand: CandidateEvent, reason: String) 
     });
 }
 
-fn record_emitted(cand: CandidateEvent, batch: EncodedRecovered, ctx: &mut RekeyContext<'_>) {
+fn record_emitted(cand: CandidateEvent, batch: BoardBatch, ctx: &mut RekeyContext<'_>) {
     let new_id = batch.event.id;
-    ctx.used_ids
-        .extend(batch.staged_checkpoints.iter().copied());
+    ctx.used_ids.extend(batch.checkpoints.iter().copied());
     ctx.used_ids.insert(new_id);
-    ctx.reemitted_lines.extend(batch.staged_lines);
-    ctx.reemitted_lines.push(batch.encoded);
-    ctx.checkpoints.extend(batch.staged_checkpoints);
+    ctx.reemitted_lines.extend(batch.lines);
+    ctx.checkpoints.extend(batch.checkpoints);
     ctx.reemitted.push(RekeyedEvent {
         old_id: cand.id,
         new_id,

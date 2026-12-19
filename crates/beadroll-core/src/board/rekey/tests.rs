@@ -392,6 +392,16 @@ fn rekey_inserts_bounded_checkpoints_for_wide_surviving_deps_and_oversized_actor
         }],
         &[],
     );
+    let mut attempts = 0;
+    let failed = plan_board_rekey(&surviving, old_r, new_r, &diff, |ms| {
+        attempts += 1;
+        minted_id(ms, 2)
+    });
+    assert_eq!(attempts, 1 + 64);
+    assert_eq!(failed.quarantined.len(), 1);
+    assert!(failed.checkpoints.is_empty());
+    assert!(failed.reemitted_lines.is_empty());
+
     let mut seq = 1u64;
     let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, |orig_ms| {
         seq += 1;

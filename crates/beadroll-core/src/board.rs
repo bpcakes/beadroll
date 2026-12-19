@@ -1,6 +1,7 @@
 pub mod ancestry;
 mod apply;
 pub mod awaiting;
+mod batch;
 pub mod cursor;
 pub mod digest;
 pub mod event;
@@ -39,6 +40,7 @@ pub use awaiting::{
     ActionableSummary, ActionableTag, AwaitOpKind, AwaitOpRecord, AwaitTag, HandoffKind,
     ThreadAwaiting, recompute_awaiting,
 };
+pub use batch::{BatchError, BoardBatch, encode_board_batch};
 pub use cursor::{
     AwaitKindTag, BASELINE_WINDOW_MS, BOARD_CURSOR_VERSION, BoardCaller, BoardCursor,
     BoardInboxDelta, BoardInboxInput, CallerOwnership, CursorError, DEFAULT_INBOX_LIMIT,
