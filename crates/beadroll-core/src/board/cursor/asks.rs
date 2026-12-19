@@ -46,7 +46,7 @@ pub(super) fn keep_deferred(
         if kind.is_some() || projection.root_retracted(thread.uid) || asks_for(op, caller.handle()))
 }
 
-pub(super) fn inactive_asks<'a>(
+fn inactive_asks<'a>(
     thread: &'a BoardThread,
     handle: &'a str,
 ) -> impl Iterator<Item = &'a AwaitOpRecord> + 'a {
@@ -55,6 +55,16 @@ pub(super) fn inactive_asks<'a>(
         .await_ops
         .iter()
         .filter(move |op| inactive_ask_for(op, handle, live))
+}
+
+pub(super) fn hidden_asks<'a>(
+    projection: &BoardProjection,
+    thread: &'a BoardThread,
+    caller: &'a BoardCaller,
+) -> impl Iterator<Item = &'a AwaitOpRecord> + 'a {
+    let ctx = ThreadContext::for_thread(projection, thread, caller, None);
+    inactive_asks(thread, caller.handle())
+        .filter(move |op| classify_standalone_await_tag(thread, op, caller, ctx).is_none())
 }
 
 pub(super) fn compact_unknowns(
@@ -104,11 +114,8 @@ pub(super) fn compact_unknowns(
         return false;
     }
     if let Some(thread) = thread {
-        let ctx = ThreadContext::for_thread(projection, thread, caller, None);
-        for op in inactive_asks(thread, handle) {
-            if classify_standalone_await_tag(thread, op, caller, ctx).is_none() {
-                tc.deferred_unknown.remove(&op.event_id);
-            }
+        for op in hidden_asks(projection, thread, caller) {
+            tc.deferred_unknown.remove(&op.event_id);
         }
     }
     tc.deferred_unknown.retain(|&id| {

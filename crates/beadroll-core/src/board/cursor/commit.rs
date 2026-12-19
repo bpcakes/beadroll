@@ -460,10 +460,7 @@ pub(super) fn enforce_caps(
         }
         if need_unk_digest.contains(&thread_uid) {
             tc.unknown_overflow_digest = Some(digest_thread_unknowns(
-                &post,
-                projection,
-                thread_uid,
-                &cursor.handle,
+                &post, projection, thread_uid, caller,
             ));
         }
     }

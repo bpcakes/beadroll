@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest as _, Sha256};
@@ -70,7 +71,7 @@ pub(super) fn digest_thread_unknowns(
     coverage: &ValidatedCoverage,
     projection: &BoardProjection,
     thread_uid: EventId,
-    handle: &str,
+    caller: &BoardCaller,
 ) -> Digest128 {
     let ancestry = projection.ancestry();
     let mut ids: Vec<EventId> = ancestry
@@ -87,7 +88,7 @@ pub(super) fn digest_thread_unknowns(
         .collect();
     if let Some(thread) = projection.thread(thread_uid) {
         ids.extend(
-            super::asks::inactive_asks(thread, handle)
+            super::asks::hidden_asks(projection, thread, caller)
                 .map(|op| op.event_id)
                 .filter(|&id| coverage.covers_by_thread_only(ancestry, thread_uid, id)),
         );
@@ -169,6 +170,7 @@ impl ValidatedCoverage {
             cov.unassigned_overflow_invalidated = true;
             return cov;
         }
+        let caller = LazyCell::new(|| cursor.board_caller());
         for (&thread_uid, tc) in &cursor.threads {
             let mut invalidated = false;
             if let Some(expected) = tc.retracted_overflow_digest
@@ -178,7 +180,9 @@ impl ValidatedCoverage {
                 invalidated = true;
             }
             if let Some(expected) = tc.unknown_overflow_digest
-                && digest_thread_unknowns(&cov, projection, thread_uid, &cursor.handle) != expected
+                && caller.as_ref().is_none_or(|caller| {
+                    digest_thread_unknowns(&cov, projection, thread_uid, caller) != expected
+                })
             {
                 cov.unknown_overflow_invalidated.insert(thread_uid);
                 invalidated = true;

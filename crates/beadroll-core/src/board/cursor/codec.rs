@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{BOARD_CURSOR_VERSION, BoardCursor, DepDigest, HeadRef, ThreadCursor};
+use super::{BOARD_CURSOR_VERSION, BoardCaller, BoardCursor, DepDigest, HeadRef, ThreadCursor};
 use crate::board::digest::Digest128;
 use crate::board::grammar::BOARD_MAX_DEPS;
 use crate::board::manifest::is_valid_board_handle;
@@ -24,6 +24,13 @@ pub enum CursorError {
 }
 
 impl BoardCursor {
+    pub(super) fn board_caller(&self) -> Option<BoardCaller> {
+        match validate_caller_and_handle(&self.caller, &self.handle).ok()? {
+            Some((agent, thread)) => BoardCaller::by_session(agent, thread, &self.handle),
+            None => BoardCaller::by_handle(&self.handle),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), CursorError> {
         if self.version != BOARD_CURSOR_VERSION {
             return Err(CursorError::UnsupportedVersion(self.version));
@@ -159,7 +166,10 @@ impl BoardCursor {
     }
 }
 
-fn validate_caller_and_handle(caller: &str, handle: &str) -> Result<(), CursorError> {
+fn validate_caller_and_handle<'a>(
+    caller: &'a str,
+    handle: &str,
+) -> Result<Option<(&'a str, &'a str)>, CursorError> {
     if !is_valid_board_handle(handle) {
         return Err(CursorError::InvalidField {
             field: "handle",
@@ -173,7 +183,7 @@ fn validate_caller_and_handle(caller: &str, handle: &str) -> Result<(), CursorEr
                 reason: "handle caller key must match `handle`".to_owned(),
             });
         }
-        return Ok(());
+        return Ok(None);
     }
     if let Some(rest) = caller.strip_prefix("session:") {
         let Some((agent, tail)) = rest.split_once(':') else {
@@ -196,7 +206,7 @@ fn validate_caller_and_handle(caller: &str, handle: &str) -> Result<(), CursorEr
                 reason: "session caller agent and thread must be non-empty".to_owned(),
             });
         }
-        return Ok(());
+        return Ok(Some((agent, thread)));
     }
     Err(CursorError::InvalidField {
         field: "caller",

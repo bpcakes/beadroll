@@ -1,4 +1,4 @@
-use super::tests::{actor, id_at, open_ev, rep, replay_events, retract_ev};
+use super::tests::{actor, id_at, open_ev, rep, replay_events, reply_ev, retract_ev};
 use super::*;
 use crate::board::event::{
     BoardEvent, BoardOp, ClearAwaiting, MessageAwaitDelta, RetractState, ThreadAwaitDelta,
@@ -120,6 +120,39 @@ fn hidden_ask_overflow_keeps_the_cursor_quiet_until_the_reply_is_retracted() {
         assert!(cursor.threads[&case.thread].deferred_unknown.is_empty());
         assert!(case.deliver(&mut cursor, caps).is_empty());
         case.set_reply_state(RetractState::Retracted);
+        assert!(case.deliver(&mut cursor, caps).contains(&case.ask));
+        assert!(case.deliver(&mut cursor, caps).is_empty());
+    }
+}
+
+#[test]
+fn joining_a_thread_reveals_a_deferred_escalation_even_if_hidden_asks_overflow() {
+    for caller in [
+        BoardCaller::by_handle("alice").unwrap(),
+        BoardCaller::by_session("claude", "agent:session", "alice").unwrap(),
+    ] {
+        let mut case = ClearingReply::new(Some("urgent"));
+        case.caller = caller;
+        let mut cursor = BoardCursor::empty(&case.caller, 100);
+        let caps = DeliveryCaps {
+            max_deferred_per_thread: 0,
+            ..DeliveryCaps::default()
+        };
+        assert_eq!(case.deliver(&mut cursor, caps), [case.thread, case.reply]);
+        let mut cursor = BoardCursor::decode(&cursor.encode().unwrap()).unwrap();
+        assert!(case.deliver(&mut cursor, caps).is_empty());
+        case.events.push(reply_ev(
+            id_at(100, 4),
+            rep("aaaaaaaa"),
+            vec![case.reply],
+            ActorMeta {
+                agent: Some("claude".to_owned()),
+                thread: Some("agent:session".to_owned()),
+                ..actor("alice")
+            },
+            case.thread,
+            "following",
+        ));
         assert!(case.deliver(&mut cursor, caps).contains(&case.ask));
         assert!(case.deliver(&mut cursor, caps).is_empty());
     }
