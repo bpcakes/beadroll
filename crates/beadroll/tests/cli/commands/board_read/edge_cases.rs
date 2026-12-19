@@ -1,11 +1,12 @@
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_test_support::{Json, git, path_text};
 
+use super::super::board_fixture::pinned_board;
 use super::{make_bare_remote, make_ps_stub, prepend_path, run_human_cmd};
 
 #[test]
 fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-prime-redacted-errors");
     let work = root.join("work");
     let home = root.join("home");
@@ -43,14 +44,9 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
     }
 
     // 2. Simulate RemoteUnreachable so PullOnly falls back to local cache with a redacted warning.
-    let fallback = sandbox
-        .cmd(["board", "prime", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
+    let fallback = pinned_board(&machine, &work, &home, ["board", "prime", "--json"])
         .env("PATH", &path_env)
-        .env("BEAD_FAILPOINTS", "fetch.result=error(REMOTE_UNREACHABLE)")
-        .env_remove("BEAD_AGENT")
-        .env_remove("BEAD_THREAD")
+        .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
         .env_remove("BEAD_ACTOR")
         .env_remove("CLAUDECODE")
         .env_remove("CODEX_THREAD_ID")
@@ -69,7 +65,7 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
 
 #[test]
 fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-read-edges");
     let work = root.join("work");
     let home = root.join("home");
@@ -123,12 +119,14 @@ fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
         .assert_error_code("VALIDATION");
 
     // Simulate RemoteUnreachable so online read falls back to stale cache and annotates THREAD_NOT_FOUND.
-    let not_found = sandbox
-        .cmd(["board", "read", "msg-zzzzzzz", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_FAILPOINTS", "fetch.result=error(REMOTE_UNREACHABLE)")
-        .run();
+    let not_found = pinned_board(
+        &machine,
+        &work,
+        &home,
+        ["board", "read", "msg-zzzzzzz", "--json"],
+    )
+    .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+    .run();
     not_found
         .assert_exit(1)
         .assert_error_code("THREAD_NOT_FOUND");

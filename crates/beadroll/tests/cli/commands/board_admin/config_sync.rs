@@ -4,6 +4,7 @@ use beadroll_store::{BoardStore, PublishedPin, PublishedState, SetDefault, Uncer
 use beadroll_sync::{BoardInitRequest, init_board};
 use beadroll_test_support::{Json, git, json_find, path_text};
 
+use super::super::board_fixture::pinned_board;
 use super::{append_local_thread_at, board_settings, make_bare_remote};
 
 #[test]
@@ -149,7 +150,7 @@ fn board_config_rejects_missing_board_before_commit_and_keeps_machine_handle_ind
 
 #[test]
 fn board_sync_failure_preserves_structured_publication_details() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-sync-fail-details");
     let work = root.join("work");
     let home = root.join("home");
@@ -172,12 +173,14 @@ fn board_sync_failure_preserves_structured_publication_details() {
     );
 
     // Fail push reply so sync fails with Unknown publication and saves uncertain-push.json.
-    let failed = sandbox
-        .cmd(["board", "sync", "--board", "team", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_FAILPOINTS", "push.reply=fail-reply")
-        .run();
+    let failed = pinned_board(
+        &machine,
+        &work,
+        &home,
+        ["board", "sync", "--board", "team", "--json"],
+    )
+    .failpoints("push.reply=fail-reply")
+    .run();
     failed.assert_exit(1);
     let err_doc = beadroll_test_support::parse_json(&failed.stderr).unwrap();
     assert_eq!(

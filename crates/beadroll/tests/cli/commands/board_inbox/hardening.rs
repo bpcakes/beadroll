@@ -5,6 +5,7 @@ use beadroll_core::board::BoardCaller;
 use beadroll_store::{cursor_file_name, layout};
 use beadroll_test_support::{Json, parse_json};
 
+use super::super::board_fixture::pinned_board;
 use super::setup_two_boards;
 
 fn board_dir(work: &Path, home: &Path, alias: &str) -> String {
@@ -101,7 +102,7 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
 
 #[test]
 fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_commit_failure() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-inbox-isolation");
     let (work, home) = setup_two_boards(&root);
 
@@ -160,12 +161,14 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     assert_eq!(skipped.len(), 1, "{isolated:?}");
     assert_eq!(skipped[0]["board"].as_str(), Some("alpha"));
 
-    let fallback = sandbox
-        .cmd(["board", "inbox", "--all-boards", "--peek", "--as", "georg"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_FAILPOINTS", "fetch.result=error(REMOTE_UNREACHABLE)")
-        .run_json();
+    let fallback = pinned_board(
+        &machine,
+        &work,
+        &home,
+        ["board", "inbox", "--all-boards", "--peek", "--as", "georg"],
+    )
+    .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+    .run_json();
     let healthy = fallback.assert_json();
     assert_eq!(healthy["skipped"], isolated["skipped"]);
     assert_eq!(healthy["stale"], Json::Bool(false));
@@ -174,15 +177,14 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     // 2. Remove corrupt alpha cursor, then fail ONLY alpha's cursor commit via path failpoint:
     //    beta's cursor must STILL be committed so beta is 0 unread afterwards!
     std::fs::remove_file(&alpha_cursor).unwrap();
-    let partial = sandbox
-        .cmd(["board", "inbox", "--all-boards", "--as", "georg", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env(
-            "BEAD_FAILPOINTS",
-            format!("atomic-write:{alpha_dir}/cursors=errno(EIO)"),
-        )
-        .run();
+    let partial = pinned_board(
+        &machine,
+        &work,
+        &home,
+        ["board", "inbox", "--all-boards", "--as", "georg", "--json"],
+    )
+    .failpoints(&format!("atomic-write:{alpha_dir}/cursors=errno(EIO)"))
+    .run();
     partial.assert_exit(1);
     let partial_doc = parse_json(&partial.stdout).unwrap();
     assert_eq!(partial_doc["delivered"].as_i64(), Some(2));
@@ -270,14 +272,17 @@ fn board_inbox_skips_commit_on_closed_stdout_and_rejects_conflicting_board_flags
 
 #[test]
 fn board_pending_orders_equal_timestamp_ties_by_uid_before_board_alias() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-pending-tie");
     let (work, home) = setup_two_boards(&root);
 
     // Pin both posts to the exact same millisecond clock stamp.
     let fixed_ns = "clock=at(1765000000000000000)";
-    let a = sandbox
-        .cmd([
+    let a = pinned_board(
+        &machine,
+        &work,
+        &home,
+        [
             "board",
             "post",
             "eng",
@@ -290,13 +295,15 @@ fn board_pending_orders_equal_timestamp_ties_by_uid_before_board_alias() {
             "georg",
             "--as",
             "orch-a",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_FAILPOINTS", fixed_ns)
-        .expect_json();
-    let b = sandbox
-        .cmd([
+        ],
+    )
+    .failpoints(fixed_ns)
+    .expect_json();
+    let b = pinned_board(
+        &machine,
+        &work,
+        &home,
+        [
             "board",
             "post",
             "ops",
@@ -309,11 +316,10 @@ fn board_pending_orders_equal_timestamp_ties_by_uid_before_board_alias() {
             "georg",
             "--as",
             "orch-b",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_FAILPOINTS", fixed_ns)
-        .expect_json();
+        ],
+    )
+    .failpoints(fixed_ns)
+    .expect_json();
     let mut expected_uids = [
         a["uid"].as_str().unwrap().to_owned(),
         b["uid"].as_str().unwrap().to_owned(),

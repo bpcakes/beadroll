@@ -4,9 +4,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use beadroll_store::layout;
-use beadroll_test_support::{git_on_path, parse_json, wait_until};
+use beadroll_test_support::{Machine, Sandbox, git_on_path, parse_json, wait_until};
 use rustix::process::{Pid, Signal, kill_process};
 
+use super::super::board_fixture::pinned_board;
 use super::init_board_env;
 
 fn assert_publication_warning(
@@ -31,7 +32,7 @@ fn assert_publication_warning(
 
 #[test]
 fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-durable-exit0");
     let (work, home, _remote) = init_board_env(&root, "pub-board", "ops");
 
@@ -76,8 +77,11 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     assert_publication_warning(&offline, "unconfirmed", "bead board sync --board ops");
 
     // 3. Online write falling back on unreachable pre-write pull: exit 0, publication="unconfirmed".
-    let unreachable = sandbox
-        .cmd([
+    let unreachable = pinned_board(
+        &machine,
+        &work,
+        &home,
+        [
             "board",
             "post",
             "general",
@@ -85,17 +89,19 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
             "--as",
             "alice",
             "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_FAILPOINTS", "fetch.result=error(REMOTE_UNREACHABLE)")
-        .run();
+        ],
+    )
+    .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+    .run();
     assert_publication_warning(&unreachable, "unconfirmed", "bead board sync --board ops");
 
     // 4. Online write with lost push reply (`push.reply=fail-reply`): exit 0, publication="unknown",
     //    uncertain-push.json retained, valid JSON stderr warning.
-    let unknown = sandbox
-        .cmd([
+    let unknown = pinned_board(
+        &machine,
+        &work,
+        &home,
+        [
             "board",
             "post",
             "general",
@@ -103,11 +109,10 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
             "--as",
             "alice",
             "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_FAILPOINTS", "push.reply=fail-reply")
-        .run();
+        ],
+    )
+    .failpoints("push.reply=fail-reply")
+    .run();
     assert_publication_warning(&unknown, "unknown", "bead board sync --board ops");
 
     let list = sandbox
@@ -132,15 +137,22 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
         .expect_json();
     assert_eq!(synced["publication"].as_str(), Some("confirmed"));
 
-    verify_combined_warning_and_offline_noop(&work, &home);
+    verify_combined_warning_and_offline_noop(&sandbox, &machine, &work, &home);
 }
 
-fn verify_combined_warning_and_offline_noop(work: &std::path::Path, home: &std::path::Path) {
-    let sandbox = crate::sandbox();
+fn verify_combined_warning_and_offline_noop(
+    sandbox: &Sandbox,
+    machine: &Machine,
+    work: &std::path::Path,
+    home: &std::path::Path,
+) {
     // 5. Combined post-append cache failure + `--offline`: stderr remains ONE valid JSON
     //    document, and `id` falls back cleanly to the unambiguous full UUID.
-    let combined = sandbox
-        .cmd([
+    let combined = pinned_board(
+        machine,
+        work,
+        home,
+        [
             "board",
             "post",
             "general",
@@ -149,11 +161,10 @@ fn verify_combined_warning_and_offline_noop(work: &std::path::Path, home: &std::
             "--as",
             "alice",
             "--json",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .env("BEAD_FAILPOINTS", "board.after-append=error(IO)")
-        .run();
+        ],
+    )
+    .failpoints("board.after-append=error(IO)")
+    .run();
     assert_publication_warning(&combined, "unconfirmed", "bead board sync --board ops");
     let combined_doc = parse_json(&combined.stdout).unwrap();
     let combined_uid = combined_doc["uid"].as_str().unwrap();
