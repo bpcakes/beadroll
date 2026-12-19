@@ -37,6 +37,11 @@ fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_d
     ]);
     let cursor = BoardCursor::seed_initial(&closed_proj, &georg, now_ms);
     assert!(cursor.threads[&t1].deferred_retracted.contains(&m1));
+    let frontier =
+        ThreadCursor::at_frontier(closed_proj.ancestry(), closed_proj.thread(t1).unwrap());
+    assert_eq!(frontier.heads, cursor.threads[&t1].heads);
+    assert_eq!(frontier.heads[0].id, close1);
+    assert!(frontier.deferred_retracted.is_empty());
 
     let restored_proj = replay_events(&[
         open_ev(t1, r, vec![], actor("alice"), "ops", "closed root"),

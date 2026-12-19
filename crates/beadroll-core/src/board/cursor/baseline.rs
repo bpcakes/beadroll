@@ -9,7 +9,7 @@ use super::{
 use crate::board::ancestry::{BoardAncestry, PlacedKind, maximal_ids};
 use crate::board::digest::Digest128;
 use crate::board::event::ThreadStatus;
-use crate::board::state::BoardProjection;
+use crate::board::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 
 pub fn resolve_flaw_thread(
@@ -384,6 +384,31 @@ fn compute_downward_closed_old(
     (old, head_refs_from_ids(ancestry, &baseline_ids))
 }
 
+impl ThreadCursor {
+    pub fn at_frontier(ancestry: &BoardAncestry, thread: &BoardThread) -> Self {
+        Self::seed_matching(ancestry, thread, |_| true)
+    }
+
+    fn seed_matching(
+        ancestry: &BoardAncestry,
+        thread: &BoardThread,
+        include: impl Fn(EventId) -> bool,
+    ) -> Self {
+        let ids = thread
+            .message_order
+            .iter()
+            .copied()
+            .chain(thread.status_heads.iter().map(|(&id, _)| id))
+            .chain(thread.kind_heads.iter().map(|(&id, _)| id))
+            .chain(thread.await_ops.iter().map(|op| op.event_id))
+            .filter(|&id| include(id));
+        Self {
+            heads: head_refs_from_ids(ancestry, &maximal_ids(ancestry, ids)),
+            ..Self::default()
+        }
+    }
+}
+
 fn seed_closed_threads(
     cursor: &mut BoardCursor,
     projection: &BoardProjection,
@@ -400,21 +425,16 @@ fn seed_closed_threads(
         ) {
             continue;
         }
-        let uncovered = thread
-            .message_order
-            .iter()
-            .copied()
-            .chain(thread.status_heads.iter().map(|(&id, _)| id))
-            .chain(thread.kind_heads.iter().map(|(&id, _)| id))
-            .chain(thread.await_ops.iter().map(|op| op.event_id))
-            .filter(|&id| ancestry.index_of(id).is_some_and(|idx| !old[idx]));
-        let heads = maximal_ids(ancestry, uncovered);
-        if heads.is_empty() {
+        let mut tc = ThreadCursor::seed_matching(ancestry, thread, |id| {
+            ancestry.index_of(id).is_some_and(|idx| !old[idx])
+        });
+        if tc.heads.is_empty() {
             continue;
         }
-        let mut tc = ThreadCursor {
-            heads: head_refs_from_ids(ancestry, &heads),
-            ..ThreadCursor::default()
+        let covered = |id| {
+            tc.heads
+                .iter()
+                .any(|head| ancestry.reaches_or_eq(head.id, id))
         };
         for &msg_uid in &thread.message_order {
             if ancestry.index_of(msg_uid).is_some_and(|idx| old[idx]) {
@@ -424,13 +444,13 @@ fn seed_closed_threads(
             // seeding preserves retracted sibling-session messages until undone.
             if let Some(msg) = projection.message(msg_uid)
                 && msg.is_retracted()
-                && heads.iter().any(|&h| ancestry.reaches_or_eq(h, msg_uid))
+                && covered(msg_uid)
             {
                 tc.deferred_retracted.insert(msg_uid);
             }
         }
         for &(flaw_id, flaw_target) in recent_flaws {
-            if !heads.iter().any(|&h| ancestry.reaches_or_eq(h, flaw_id)) {
+            if !covered(flaw_id) {
                 continue;
             }
             match resolve_flaw_thread(projection, flaw_target) {

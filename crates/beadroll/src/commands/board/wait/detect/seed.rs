@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{
-    AwaitKindTag, BoardAncestry, BoardCaller, BoardCursor, BoardProjection, BoardThread,
-    DEFAULT_THREAD_KIND, HeadRef, ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage,
+    AwaitKindTag, BoardCaller, BoardCursor, BoardProjection, BoardThread, DEFAULT_THREAD_KIND,
+    HeadRef, ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage,
     classify_standalone_await_tag, is_unseen_event, maximal_ids, recompute_awaiting,
 };
 use beadroll_core::id::EventId;
@@ -200,15 +200,9 @@ pub(in super::super) fn seed_board_watch_state(
         if !thread_matches_filter(input.filter, &input.key, thread) {
             continue;
         }
-        let heads = maximal_thread_heads(ancestry, thread);
-        if !heads.is_empty() {
-            cursor.threads.insert(
-                thread_uid,
-                ThreadCursor {
-                    heads,
-                    ..ThreadCursor::default()
-                },
-            );
+        let thread_cursor = ThreadCursor::at_frontier(ancestry, thread);
+        if !thread_cursor.is_empty() {
+            cursor.threads.insert(thread_uid, thread_cursor);
         }
         watched_threads.insert(
             thread_uid,
@@ -308,20 +302,4 @@ fn seed_inbox_thread_state(
     }
 
     state
-}
-
-fn maximal_thread_heads(ancestry: &BoardAncestry, thread: &BoardThread) -> Vec<HeadRef> {
-    let ids = thread
-        .message_order
-        .iter()
-        .copied()
-        .chain(thread.status_heads.iter().map(|(&id, _)| id))
-        .chain(thread.kind_heads.iter().map(|(&id, _)| id))
-        .chain(thread.await_ops.iter().map(|op| op.event_id));
-    let mut refs: Vec<HeadRef> = maximal_ids(ancestry, ids)
-        .into_iter()
-        .filter_map(|id| HeadRef::from_ancestry(ancestry, id))
-        .collect();
-    refs.sort_unstable_by_key(|h| h.id);
-    refs
 }
