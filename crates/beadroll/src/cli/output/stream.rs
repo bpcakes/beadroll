@@ -16,7 +16,7 @@ use crate::cli::report::format_warning;
 use crate::commands::{Failure, OutputMode, StreamSink, StreamWrite, Streamed};
 
 const DIRECT_CHUNK_BYTES: usize = 64 * 1024;
-const WORKER_CHUNK_BYTES: usize = 512;
+const WORKER_CHUNK_BYTES: usize = 16 * 1024;
 const STDERR_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
