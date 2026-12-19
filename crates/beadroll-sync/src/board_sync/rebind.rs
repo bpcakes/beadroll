@@ -113,13 +113,6 @@ fn probe_rebind_target(
     })
 }
 
-fn binding_drifted(current: &BoardBinding, observed: &BoardBinding) -> bool {
-    current.generation != observed.generation
-        || current.binding_epoch != observed.binding_epoch
-        || current.endpoint != observed.endpoint
-        || current.ssh_command != observed.ssh_command
-}
-
 enum RebindStep {
     Committed(BoardRebindOutcome),
     Retry(BoardBinding),
@@ -153,7 +146,7 @@ fn verify_and_commit_rebind(
     let store_deadline = effective_deadline.min(Deadline::after(REBIND_STORE_LOCK_TIMEOUT));
     let mut transport_lock = store.lock_transport(store_deadline, cancel)?;
     let current = transport_lock.binding().clone();
-    if binding_drifted(&current, observed) {
+    if &current != observed {
         return Ok(RebindStep::Retry(current));
     }
 
@@ -171,7 +164,7 @@ fn verify_and_commit_rebind(
 
     let mut ws_lock = store.lock_ws(store_deadline, cancel)?;
     let ws_current = ws_lock.binding().clone();
-    if binding_drifted(&ws_current, observed) {
+    if &ws_current != observed {
         return Ok(RebindStep::Retry(ws_current));
     }
 

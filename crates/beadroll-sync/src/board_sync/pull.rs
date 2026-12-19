@@ -38,29 +38,20 @@ pub enum UncertainResolution {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeededTip {
-    generation: String,
-    binding_epoch: u64,
-    endpoint: String,
-    ssh_command: Option<String>,
+    binding: Arc<BoardBinding>,
     tip: Oid,
 }
 
 impl SeededTip {
     pub(super) fn from_binding(binding: &BoardBinding, tip: Oid) -> Self {
         Self {
-            generation: binding.generation.clone(),
-            binding_epoch: binding.binding_epoch,
-            endpoint: binding.endpoint.clone(),
-            ssh_command: binding.ssh_command.clone(),
+            binding: Arc::new(binding.clone()),
             tip,
         }
     }
 
     pub(super) fn matches(&self, binding: &BoardBinding) -> bool {
-        self.generation == binding.generation
-            && self.binding_epoch == binding.binding_epoch
-            && self.endpoint == binding.endpoint
-            && self.ssh_command == binding.ssh_command
+        self.binding.as_ref() == binding
     }
 
     pub(super) fn tip(&self) -> &Oid {
@@ -145,28 +136,18 @@ pub(crate) fn reconcile_uncertain_push(
     Ok(ReconciledUncertain::StillInFlight(existing))
 }
 
-pub(super) fn clear_matching_uncertain(
-    store: &BoardStore,
-    ws_lock: &BoardWsLock<'_>,
-    expected: &UncertainPush,
-) -> Result<(), Error> {
-    if let Some(current) = UncertainPush::read(store.dir())?
-        && current == *expected
-    {
-        ws_lock.clear_uncertain_push()?;
-    }
-    Ok(())
-}
-
 pub(super) fn clear_reconciled_uncertain(
     store: &BoardStore,
     ws_lock: &BoardWsLock<'_>,
     reconciled: &ReconciledUncertain,
 ) -> Result<(), Error> {
-    if let ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) =
-        reconciled
-    {
-        clear_matching_uncertain(store, ws_lock, up)?;
+    let (ReconciledUncertain::AcceptedClear(expected)
+    | ReconciledUncertain::DisplacedClear(expected)) = reconciled
+    else {
+        return Ok(());
+    };
+    if UncertainPush::read(store.dir())?.as_ref() == Some(expected) {
+        ws_lock.clear_uncertain_push()?;
     }
     Ok(())
 }
@@ -175,7 +156,7 @@ pub(crate) fn verify_binding_unchanged(
     reloaded: &BoardBinding,
     expected: &BoardBinding,
 ) -> Result<(), Error> {
-    if reloaded.binding_epoch != expected.binding_epoch || reloaded.endpoint != expected.endpoint {
+    if reloaded != expected {
         return Err(Error::SyncConflict(
             "board binding changed concurrently; retry the command".to_owned(),
         ));
@@ -467,14 +448,7 @@ fn pull_board_once<V: BoardValidator>(
             BoardMergeScope::AllReplicas,
             acc,
         )?;
-        match &reconciled {
-            ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {
-                clear_matching_uncertain(store, &ws_lock, up)?;
-            }
-            ReconciledUncertain::None
-            | ReconciledUncertain::StillInFlight(_)
-            | ReconciledUncertain::Stale => {}
-        }
+        clear_reconciled_uncertain(store, &ws_lock, &reconciled)?;
         let meta = BoardMeta {
             last_sync: Some(utc_now(&store.workspace().settings.clock)),
             published_state: Some(merge.published_state),

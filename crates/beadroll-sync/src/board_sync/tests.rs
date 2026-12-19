@@ -67,6 +67,23 @@ impl BoardValidator for RecordingValidator {
     }
 }
 
+fn assert_seed_and_lock_reject_binding_drift(binding: &BoardBinding, seed: &SeededTip) {
+    assert!(seed.matches(binding));
+    pull::verify_binding_unchanged(binding, binding).unwrap();
+    let mut transport = binding.clone();
+    transport.ssh_command = Some("different-ssh".to_owned());
+    let mut rekeyed = binding.clone();
+    let id = u32::from_str_radix(binding.replica.as_str(), 16).unwrap();
+    rekeyed.replica = beadroll_core::id::ReplicaId::from_u32(!id);
+    for changed in [transport, rekeyed] {
+        assert!(matches!(
+            pull::verify_binding_unchanged(&changed, binding),
+            Err(Error::SyncConflict(_))
+        ));
+        assert!(!seed.matches(&changed));
+    }
+}
+
 fn assert_validator_pull_and_exchange(init: &BoardInitOutcome, remote: &Path, tip0: &Oid) {
     let seg = append_line(&init.store, r#"{"v":2,"id":"e1"}"#);
     let (_, local_oid) = git_blob_oid_of_path(init.binding.object_format, &seg).unwrap();
@@ -79,6 +96,7 @@ fn assert_validator_pull_and_exchange(init: &BoardInitOutcome, remote: &Path, ti
     };
     let pulled = pull_board(&init.store, &mut validator, Deadline::Never).unwrap();
     let seed = pulled.seeded_tip();
+    assert_seed_and_lock_reject_binding_drift(&pulled.binding, &seed);
     drop(pulled);
     assert!(!ws_locked_on_drop.load(Ordering::SeqCst));
     assert_eq!(remote_tip(remote, DEFAULT_BOARD_REF).unwrap(), *tip0);
