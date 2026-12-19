@@ -13,7 +13,7 @@ use super::super::io::{open_existing_dir_nofollow, write_existing_cache_parts};
 use super::super::meta::BoardMeta;
 use super::super::rekey::rekey_stage_dir_name;
 use super::super::{BoardBinding, BoardStore};
-use super::{pin_board_events, replay_segments_into, try_read_cache};
+use super::{pin_board_events, read_segments_into, try_read_cache};
 use crate::error::Error;
 use crate::fs::{LockedFile, OwnerLock};
 use crate::layout;
@@ -163,8 +163,8 @@ fn read_snapshot_once(
         }
     }
     let mut journal = BoardJournal::new();
-    let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
-    Ok(Some(projection))
+    read_segments_into(ws, &events, &mut journal)?;
+    Ok(Some(journal.replay()))
 }
 
 fn read_snapshot_with_anchor_once(
@@ -174,9 +174,8 @@ fn read_snapshot_with_anchor_once(
     let ws = store.workspace();
     let events = pin_board_events(ws)?;
     let mut journal = BoardJournal::new();
-    let (full, _) = replay_segments_into(ws, &events, &mut journal)?;
-    let at_anchor = journal.replay_up_to(anchor);
-    Ok((full, at_anchor))
+    read_segments_into(ws, &events, &mut journal)?;
+    Ok(journal.replay_with_anchor(anchor))
 }
 
 fn load_readonly_consistent<T>(

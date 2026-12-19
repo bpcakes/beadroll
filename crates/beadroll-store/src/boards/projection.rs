@@ -273,18 +273,22 @@ pub fn load_board_projection_locked_into(
     let store = lock.store();
     let ws = lock.workspace();
     let events = pin_board_events(ws)?;
-    let Some(build) = ws.settings.build.as_deref() else {
-        let (projection, _) = replay_segments_into(ws, &events, journal)?;
-        return Ok((projection, None));
-    };
-    if let Some(hit) = try_read_cache(store, ws, &events, build) {
+    let build = ws.settings.build.as_deref();
+    if let Some(build) = build
+        && let Some(hit) = try_read_cache(store, ws, &events, build)
+    {
         return Ok((hit, None));
     }
-    let (projection, replayed) = replay_segments_into(ws, &events, journal)?;
-    let cache_error = if replayed.whole && !replayed.files.is_empty() && ws.events_dir.is_dir() {
+    let segments = read_segments_into(ws, &events, journal)?;
+    let projection = journal.replay();
+    let cache_error = if let Some(build) = build
+        && segments.whole
+        && !segments.files.is_empty()
+        && ws.events_dir.is_dir()
+    {
         let made = BoardMade {
             build: build.to_owned(),
-            files: replayed.files,
+            files: segments.files,
         };
         save_board_cache(lock, &made, &projection).err()
     } else {
@@ -307,21 +311,20 @@ pub fn load_board_projection_locked_with_journal(
     })
 }
 
-struct ReplayedSegments {
+struct ReadSegments {
     whole: bool,
     files: Vec<HeldSegment>,
 }
 
-fn replay_segments_into(
+fn read_segments_into(
     ws: &Workspace,
     events: &PinnedBoardEvents,
     journal: &mut BoardJournal,
-) -> Result<(BoardProjection, ReplayedSegments), Error> {
+) -> Result<ReadSegments, Error> {
     let mut whole = true;
     let mut files = Vec::with_capacity(events.segment_count);
     let Some(events_fd) = events.events_fd.as_ref() else {
-        let projection = journal.replay();
-        return Ok((projection, ReplayedSegments { whole, files }));
+        return Ok(ReadSegments { whole, files });
     };
 
     for rep in &events.replicas {
@@ -368,8 +371,7 @@ fn replay_segments_into(
 
     files.sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
     ws.settings.git.check()?;
-    let projection = journal.replay();
-    Ok((projection, ReplayedSegments { whole, files }))
+    Ok(ReadSegments { whole, files })
 }
 
 fn try_read_cache(

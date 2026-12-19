@@ -41,6 +41,12 @@ impl SettledRecord<'_> {
     }
 }
 
+struct ReplayPlan<'a> {
+    settled: BTreeMap<EventId, SettledRecord<'a>>,
+    ordered: Vec<EventId>,
+    diagnostics: Vec<BoardDiagnostic>,
+}
+
 struct ReplayState {
     ancestry: BoardAncestry,
     scratch: ClockScratch,
@@ -98,43 +104,54 @@ impl BoardJournal {
         }
     }
 
-    pub fn replay(&self) -> BoardProjection {
+    fn prepare_replay(&self) -> ReplayPlan<'_> {
         let mut diagnostics = self.invalid_diagnostics.clone();
         let mut settled = settle_home_records(&self.home_records, &mut diagnostics);
         let ordered = order_settled(&mut settled);
-        self.replay_ordered(&settled, &ordered, diagnostics)
+        ReplayPlan {
+            settled,
+            ordered,
+            diagnostics,
+        }
+    }
+
+    pub fn replay(&self) -> BoardProjection {
+        let plan = self.prepare_replay();
+        self.replay_ordered(&plan.settled, &plan.ordered, plan.diagnostics)
+    }
+
+    /// Build the current and historical projections from one settlement and event order.
+    pub fn replay_with_anchor(&self, anchor: EventId) -> (BoardProjection, BoardProjection) {
+        let plan = self.prepare_replay();
+        let full = self.replay_ordered(&plan.settled, &plan.ordered, plan.diagnostics.clone());
+        (full, self.replay_anchor(plan, anchor))
     }
 
     /// Replay strictly the downward-closed causal past of `anchor` (inclusive), reconstructing the
     /// exact historical state (messages, retractions, status, kind, awaiting) at `anchor`'s
     /// frontier. Returns an empty projection if `anchor` is not settled/placed in this journal.
     pub fn replay_up_to(&self, anchor: EventId) -> BoardProjection {
-        let mut diagnostics = self.invalid_diagnostics.clone();
-        let mut settled = settle_home_records(&self.home_records, &mut diagnostics);
-        let ordered = order_settled(&mut settled);
-        let placed_set: BTreeSet<EventId> = ordered.iter().copied().collect();
-        if !placed_set.contains(&anchor) {
-            return self.replay_ordered(&settled, &[], diagnostics);
-        }
-        let mut ancestors = BTreeSet::new();
-        let mut stack = vec![anchor];
-        while let Some(id) = stack.pop() {
-            if !ancestors.insert(id) {
+        self.replay_anchor(self.prepare_replay(), anchor)
+    }
+
+    fn replay_anchor(&self, plan: ReplayPlan<'_>, anchor: EventId) -> BoardProjection {
+        // In reverse topological order every dependency is still ahead of us.
+        let mut needed = BTreeSet::from([anchor]);
+        let mut past = Vec::new();
+        for &id in plan.ordered.iter().rev() {
+            if !needed.remove(&id) {
                 continue;
             }
-            if let Some(record) = settled.get(&id) {
-                for &dep in record.deps() {
-                    if placed_set.contains(&dep) && !ancestors.contains(&dep) {
-                        stack.push(dep);
-                    }
-                }
+            past.push(id);
+            if let Some(record) = plan.settled.get(&id) {
+                needed.extend(record.deps());
+            }
+            if needed.is_empty() {
+                break;
             }
         }
-        let prefix: Vec<EventId> = ordered
-            .into_iter()
-            .filter(|id| ancestors.contains(id))
-            .collect();
-        self.replay_ordered(&settled, &prefix, diagnostics)
+        past.reverse();
+        self.replay_ordered(&plan.settled, &past, plan.diagnostics)
     }
 
     #[cfg(test)]

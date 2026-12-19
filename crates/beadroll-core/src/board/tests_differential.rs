@@ -326,7 +326,7 @@ fn random_step_event(
     }
 }
 
-fn build_seeded_dag(seed: u64) -> BoardProjection {
+fn build_seeded_dag(seed: u64) -> BoardJournal {
     let mut rng = Rng(seed ^ 0x9e37_79b9_7f4a_7c15);
     let mut journal = BoardJournal::new();
     let mut all_ids = Vec::new();
@@ -396,13 +396,13 @@ fn build_seeded_dag(seed: u64) -> BoardProjection {
         }
         all_ids.push(id);
     }
-    journal.replay()
+    journal
 }
 
 #[test]
 fn seeded_random_dags_match_naive_reachability_kahn_awaiting_and_snapshot_round_trip() {
     for seed in 1u64..=32 {
-        let proj = build_seeded_dag(seed);
+        let proj = build_seeded_dag(seed).replay();
         let ancestry = proj.ancestry();
         let past = naive_strict_past(ancestry);
         let ids: Vec<EventId> = ancestry.placed_ids().collect();
@@ -436,5 +436,37 @@ fn seeded_random_dags_match_naive_reachability_kahn_awaiting_and_snapshot_round_
             proj,
             "snapshot mismatch seed {seed}"
         );
+    }
+}
+
+#[test]
+fn paired_replay_matches_independent_full_and_causal_past_projections() {
+    let mut journal = build_seeded_dag(7);
+    let replica = rep("20000098");
+    let missing = ev_id(7, 1);
+    let pending = ev_id(7, 2);
+    journal.add_segment(b"{\n", replica, "invalid");
+    journal.add_segment(
+        &encode_board_event(&checkpoint_ev(pending, replica, vec![missing])).unwrap(),
+        replica,
+        "pending",
+    );
+    let full = journal.replay();
+    let past = naive_strict_past(full.ancestry());
+    let placed: Vec<_> = full.ancestry().placed_ids().collect();
+    for anchor in placed.iter().copied().chain([missing, pending]) {
+        let order: Vec<_> = placed
+            .iter()
+            .copied()
+            .filter(|id| *id == anchor || past.get(&anchor).is_some_and(|deps| deps.contains(id)))
+            .collect();
+        let (current, historical) = journal.replay_with_anchor(anchor);
+        assert_eq!(current, full);
+        assert_eq!(
+            historical,
+            journal.replay_with_order(&order),
+            "anchor {anchor}"
+        );
+        assert_eq!(historical, journal.replay_up_to(anchor));
     }
 }
