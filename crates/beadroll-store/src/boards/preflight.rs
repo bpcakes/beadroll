@@ -12,145 +12,107 @@ use super::binding::BoardBinding;
 use super::hash::git_blob_oid_from_file;
 use super::meta::{BoardMeta, PublishedState};
 use crate::error::Error;
-use crate::fs::{dir_entries, is_real_directory, reject_symlink_dir};
+use crate::fs::{dir_entries, entry_type, is_real_directory, reject_symlink_dir};
 use crate::layout;
 
-/// Inspect a board store for recovery artifacts using no-follow metadata checks, matching the
-/// exact markers and directory boundaries enforced by `forget_board`.
-pub fn inspect_recovery_artifacts(store_dir: &Path) -> Result<Vec<String>, Error> {
-    let mut artifacts = Vec::new();
-    for marker in [
-        layout::BOARD_UNCERTAIN_PUSH,
+enum RecoveryKind {
+    UncertainPush,
+    PublicationDirty,
+    Rekey,
+    Archive,
+}
+
+const PUBLICATION_MARKERS: [(&str, RecoveryKind); 2] = [
+    (layout::BOARD_UNCERTAIN_PUSH, RecoveryKind::UncertainPush),
+    (
         layout::BOARD_PUBLICATION_DIRTY,
-    ] {
+        RecoveryKind::PublicationDirty,
+    ),
+];
+
+fn is_recovery_archive(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.contains(".fork-") || name.contains(".torn-")
+}
+
+fn visit_recovery_artifacts(
+    store_dir: &Path,
+    mut found: impl FnMut(RecoveryKind, &Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for (marker, kind) in PUBLICATION_MARKERS {
         let path = store_dir.join(marker);
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => artifacts.push(marker.to_owned()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(IoError::at(&err, &path).into()),
+        if entry_type(&path)?.is_some() {
+            found(kind, &path)?;
         }
     }
     for entry in dir_entries(store_dir)? {
         let Some(name) = entry.file_name() else {
             continue;
         };
-        if name
-            .as_bytes()
-            .starts_with(layout::BOARD_REKEY_PREFIX.as_bytes())
-            && !name
-                .as_bytes()
-                .starts_with(layout::BOARD_REKEY_CLEANUP_PREFIX.as_bytes())
+        let bytes = name.as_bytes();
+        if bytes.starts_with(layout::BOARD_REKEY_PREFIX.as_bytes())
+            && !bytes.starts_with(layout::BOARD_REKEY_CLEANUP_PREFIX.as_bytes())
         {
-            artifacts.push(name.to_string_lossy().into_owned());
-            continue;
-        }
-        let lossy = name.to_string_lossy();
-        if lossy.contains(".fork-") || lossy.contains(".torn-") {
-            artifacts.push(lossy.into_owned());
+            found(RecoveryKind::Rekey, &entry)?;
+        } else if is_recovery_archive(&entry) {
+            found(RecoveryKind::Archive, &entry)?;
         }
     }
+
     let events_dir = store_dir.join(layout::EVENTS);
-    match std::fs::symlink_metadata(&events_dir) {
-        Ok(_) => {
-            reject_symlink_dir(&events_dir)?;
-            for entry in dir_entries(&events_dir)? {
-                let name = entry.file_name().unwrap_or_default().to_string_lossy();
-                if name.contains(".fork-") || name.contains(".torn-") {
-                    artifacts.push(format!("events/{name}"));
-                    continue;
-                }
-                reject_symlink_dir(&entry)?;
-                if is_real_directory(&entry)? {
-                    for file in dir_entries(&entry)? {
-                        let fname = file.file_name().unwrap_or_default().to_string_lossy();
-                        if fname.contains(".fork-") || fname.contains(".torn-") {
-                            artifacts.push(format!("events/{name}/{fname}"));
-                        }
-                    }
+    if entry_type(&events_dir)?.is_none() {
+        return Ok(());
+    }
+    reject_symlink_dir(&events_dir)?;
+    for entry in dir_entries(&events_dir)? {
+        if is_recovery_archive(&entry) {
+            found(RecoveryKind::Archive, &entry)?;
+            continue;
+        }
+        reject_symlink_dir(&entry)?;
+        if is_real_directory(&entry)? {
+            for file in dir_entries(&entry)? {
+                if is_recovery_archive(&file) {
+                    found(RecoveryKind::Archive, &file)?;
                 }
             }
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(IoError::at(&err, &events_dir).into()),
     }
+    Ok(())
+}
+
+/// Inspect a board store for recovery artifacts using no-follow metadata checks, matching the
+/// exact markers and directory boundaries enforced by `forget_board`.
+pub fn inspect_recovery_artifacts(store_dir: &Path) -> Result<Vec<String>, Error> {
+    let mut artifacts = Vec::new();
+    visit_recovery_artifacts(store_dir, |_, path| {
+        let relative = path.strip_prefix(store_dir).unwrap_or(path);
+        artifacts.push(relative.to_string_lossy().into_owned());
+        Ok(())
+    })?;
     artifacts.sort();
     artifacts.dedup();
     Ok(artifacts)
 }
 
 pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error> {
-    let uncertain = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
-    match std::fs::symlink_metadata(&uncertain) {
-        Ok(_) => {
-            return Err(Error::Config(
+    visit_recovery_artifacts(store_dir, |kind, path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Err(Error::Config(match kind {
+            RecoveryKind::UncertainPush =>
                 "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force`"
                     .to_owned(),
-            ));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(IoError::at(&err, &uncertain).into()),
-    }
-    let dirty = store_dir.join(layout::BOARD_PUBLICATION_DIRTY);
-    match std::fs::symlink_metadata(&dirty) {
-        Ok(_) => {
-            return Err(Error::Config(
+            RecoveryKind::PublicationDirty =>
                 "board publication state has not been reconciled after an incomplete or failed fetch (publication-dirty); run `bead board sync` or pass `--force`"
                     .to_owned(),
-            ));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(IoError::at(&err, &dirty).into()),
-    }
-    for entry in dir_entries(store_dir)? {
-        let Some(name) = entry.file_name() else {
-            continue;
-        };
-        if name
-            .as_bytes()
-            .starts_with(layout::BOARD_REKEY_PREFIX.as_bytes())
-            && !name
-                .as_bytes()
-                .starts_with(layout::BOARD_REKEY_CLEANUP_PREFIX.as_bytes())
-        {
-            return Err(Error::Config(format!(
-                "board has an unfinished rekey staging directory ({}); complete recovery or pass `--force`",
-                name.to_string_lossy()
-            )));
-        }
-        let lossy = name.to_string_lossy();
-        if lossy.contains(".fork-") || lossy.contains(".torn-") {
-            return Err(Error::Config(format!(
-                "board has recovery artifact {lossy:?}; inspect it or pass `--force`"
-            )));
-        }
-    }
-    let events_dir = store_dir.join(layout::EVENTS);
-    match std::fs::symlink_metadata(&events_dir) {
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(IoError::at(&err, &events_dir).into()),
-    }
-    reject_symlink_dir(&events_dir)?;
-    for entry in dir_entries(&events_dir)? {
-        let name = entry.file_name().unwrap_or_default().to_string_lossy();
-        if name.contains(".fork-") || name.contains(".torn-") {
-            return Err(Error::Config(format!(
+            RecoveryKind::Rekey => format!(
+                "board has an unfinished rekey staging directory ({name}); complete recovery or pass `--force`"
+            ),
+            RecoveryKind::Archive => format!(
                 "board has recovery artifact {name:?}; inspect it or pass `--force`"
-            )));
-        }
-        reject_symlink_dir(&entry)?;
-        if is_real_directory(&entry)? {
-            for file in dir_entries(&entry)? {
-                let fname = file.file_name().unwrap_or_default().to_string_lossy();
-                if fname.contains(".fork-") || fname.contains(".torn-") {
-                    return Err(Error::Config(format!(
-                        "board has recovery artifact {fname:?}; inspect it or pass `--force`"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
+            ),
+        }))
+    })
 }
 
 fn verify_segment_file(
@@ -287,15 +249,9 @@ pub(super) fn has_unpublished_local_state(
     store_dir: &Path,
     binding: &BoardBinding,
 ) -> Result<bool, Error> {
-    for marker in [
-        layout::BOARD_UNCERTAIN_PUSH,
-        layout::BOARD_PUBLICATION_DIRTY,
-    ] {
-        let path = store_dir.join(marker);
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => return Ok(true),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(IoError::at(&err, &path).into()),
+    for (marker, _) in PUBLICATION_MARKERS {
+        if entry_type(&store_dir.join(marker))?.is_some() {
+            return Ok(true);
         }
     }
     let events_dir = store_dir.join(layout::EVENTS);

@@ -60,6 +60,62 @@ fn install_published_sha256_board(
 }
 
 #[test]
+fn doctor_lists_sorted_relative_artifacts_while_safe_forget_stops_at_the_first_blocker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let events = dir.join(layout::EVENTS);
+    let replica = events.join("a1b2c3d4");
+    let staged = dir.join(".rekey-11223344");
+    let uncertain = dir.join(layout::BOARD_UNCERTAIN_PUSH);
+    let dirty = dir.join(layout::BOARD_PUBLICATION_DIRTY);
+    std::fs::create_dir_all(&replica).unwrap();
+    std::fs::create_dir(&staged).unwrap();
+    std::fs::create_dir(dir.join(".rekey-done-11223344")).unwrap();
+    std::os::unix::fs::symlink("missing", &uncertain).unwrap();
+    std::fs::write(&dirty, b"").unwrap();
+    std::fs::write(replica.join("segment.torn-1"), b"").unwrap();
+    let archive = events.join("other.fork-2");
+    std::fs::create_dir(&archive).unwrap();
+    std::fs::write(archive.join("nested.torn-3"), b"").unwrap();
+    assert_eq!(
+        inspect_recovery_artifacts(dir).unwrap(),
+        [
+            ".rekey-11223344",
+            "events/a1b2c3d4/segment.torn-1",
+            "events/other.fork-2",
+            "publication-dirty",
+            "uncertain-push.json",
+        ]
+    );
+
+    let link = events.join("zzz");
+    std::os::unix::fs::symlink("missing", &link).unwrap();
+    assert!(matches!(inspect_recovery_artifacts(dir), Err(Error::Io(_))));
+    let assert_blocker = |text: &str| {
+        let err = preflight::ensure_no_recovery_artifacts(dir).unwrap_err();
+        assert!(
+            matches!(err, Error::Config(ref msg) if msg.contains(text)),
+            "{err}"
+        );
+    };
+    assert_blocker("uncertain-push.json");
+    std::fs::remove_file(uncertain).unwrap();
+    assert_blocker("publication-dirty");
+    std::fs::remove_file(dirty).unwrap();
+    assert_blocker("unfinished rekey staging directory (.rekey-11223344)");
+    std::fs::remove_dir(staged).unwrap();
+    assert_blocker("recovery artifact \"segment.torn-1\"");
+    std::fs::remove_file(link).unwrap();
+    let binding = sample_binding(
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        "1111222233334444",
+        ObjectFormat::Sha1,
+    );
+    assert!(!preflight::has_unpublished_local_state(dir, &binding).unwrap());
+}
+
+#[test]
 fn forget_enforces_aliases_artifacts_unknown_entries_digests_and_lock_deadline() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
