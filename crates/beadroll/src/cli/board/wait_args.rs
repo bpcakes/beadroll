@@ -6,18 +6,13 @@ use beadroll_core::board::is_valid_board_channel;
 use beadroll_core::code::Code;
 
 use super::args::{opt_text, parse_board_select, pull_mode};
+use super::duration::parse_wait;
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{BoardSelect, StreamMode, WaitArgs, WaitTarget, WaitTimeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(15);
-
-const NS_PER_MS: u128 = 1_000_000;
-const NS_PER_SEC: u128 = 1_000_000_000;
-const NS_PER_MIN: u128 = 60 * NS_PER_SEC;
-const NS_PER_HOUR: u128 = 60 * NS_PER_MIN;
-const NS_PER_DAY: u128 = 24 * NS_PER_HOUR;
 
 pub(super) fn wait(ns: &Namespace) -> Result<WaitArgs, Failure> {
     let select = parse_board_select(ns)?;
@@ -182,7 +177,7 @@ fn parse_timeout(raw: &str) -> Result<WaitTimeout, Failure> {
     if trimmed.eq_ignore_ascii_case("inf") {
         return Ok(WaitTimeout::Infinite);
     }
-    let duration = parse_duration(trimmed, "--timeout")?;
+    let duration = parse_wait(trimmed, "--timeout")?;
     if duration.is_zero() {
         return Err(Failure::new(
             Code::Validation,
@@ -200,7 +195,7 @@ fn parse_interval(raw: &str) -> Result<Duration, Failure> {
             "--interval must be a finite duration greater than zero",
         ));
     }
-    let duration = parse_duration(trimmed, "--interval")?;
+    let duration = parse_wait(trimmed, "--interval")?;
     if duration.is_zero() {
         return Err(Failure::new(
             Code::Validation,
@@ -210,133 +205,38 @@ fn parse_interval(raw: &str) -> Result<Duration, Failure> {
     Ok(duration)
 }
 
-pub(super) fn parse_duration(raw: &str, flag: &str) -> Result<Duration, Failure> {
-    let bad = || {
-        Failure::new(
-            Code::Validation,
-            format!("invalid {flag} duration {raw:?}: expected e.g. 500ms, 15s, 30m, 1h, or 1m30s"),
-        )
-    };
-    let bytes = raw.as_bytes();
-    if bytes.is_empty() {
-        return Err(bad());
-    }
-    let mut pos = 0usize;
-    let mut total_ns: u128 = 0;
-    let mut parts = 0usize;
-
-    while pos < bytes.len() {
-        let int_start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        let int_part = &raw[int_start..pos];
-        let mut frac_part = "";
-        if pos < bytes.len() && bytes[pos] == b'.' {
-            pos += 1;
-            let frac_start = pos;
-            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                pos += 1;
-            }
-            frac_part = &raw[frac_start..pos];
-        }
-        if int_part.is_empty() && frac_part.is_empty() {
-            return Err(bad());
-        }
-
-        let unit_start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
-            pos += 1;
-        }
-        let unit = &raw[unit_start..pos];
-        let unit_ns = if unit.is_empty() {
-            if parts > 0 || pos < bytes.len() {
-                return Err(bad());
-            }
-            NS_PER_SEC
-        } else {
-            match unit {
-                "ms" => NS_PER_MS,
-                "s" => NS_PER_SEC,
-                "m" => NS_PER_MIN,
-                "h" => NS_PER_HOUR,
-                "d" => NS_PER_DAY,
-                _ => return Err(bad()),
-            }
-        };
-
-        let whole: u128 = if int_part.is_empty() {
-            0
-        } else {
-            int_part.parse().map_err(|_| bad())?
-        };
-        let whole_ns = whole.checked_mul(unit_ns).ok_or_else(bad)?;
-        let frac_ns = parse_fraction_ns(frac_part, unit_ns).ok_or_else(bad)?;
-        total_ns = total_ns
-            .checked_add(whole_ns)
-            .and_then(|v| v.checked_add(frac_ns))
-            .ok_or_else(bad)?;
-        parts += 1;
-    }
-
-    let secs = u64::try_from(total_ns / NS_PER_SEC).map_err(|_| bad())?;
-    let nanos = (total_ns % NS_PER_SEC) as u32;
-    Ok(Duration::new(secs, nanos))
-}
-
-fn parse_fraction_ns(frac: &str, unit_ns: u128) -> Option<u128> {
-    if frac.is_empty() {
-        return Some(0);
-    }
-    let mut acc: u128 = 0;
-    let mut scale: u128 = 1;
-    let mut digits = 0usize;
-    for b in frac.bytes() {
-        if digits < 9 {
-            acc = acc.checked_mul(10)?.checked_add(u128::from(b - b'0'))?;
-            scale = scale.checked_mul(10)?;
-            digits += 1;
-        }
-    }
-    acc.checked_mul(unit_ns).map(|num| num / scale)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn duration_parser_handles_units_compounds_fractions_and_rejections() {
-        assert_eq!(parse_duration("0", "--timeout").unwrap(), Duration::ZERO);
-        assert_eq!(
-            parse_duration("15", "--interval").unwrap(),
-            Duration::from_secs(15)
-        );
-        assert_eq!(
-            parse_duration("250ms", "--interval").unwrap(),
-            Duration::from_millis(250)
-        );
-        assert_eq!(
-            parse_duration("1.5s", "--interval").unwrap(),
-            Duration::from_millis(1_500)
-        );
-        assert_eq!(
-            parse_duration("1m30s", "--timeout").unwrap(),
-            Duration::from_secs(90)
-        );
-        assert_eq!(
-            parse_duration("2h15m500ms", "--timeout").unwrap(),
-            Duration::from_millis((2 * 3600 + 15 * 60) * 1000 + 500)
-        );
-        assert_eq!(
-            parse_duration("1d", "--timeout").unwrap(),
-            Duration::from_secs(86_400)
-        );
+        for (text, millis) in [
+            ("0", 0),
+            ("15", 15_000),
+            ("250ms", 250),
+            ("1.5s", 1_500),
+            ("1m30s", 90_000),
+            ("2h15m500ms", 8_100_500),
+            ("1d", 86_400_000),
+            (".5s", 500),
+            ("1.s", 1_000),
+            ("0.0000000001m", 0),
+        ] {
+            for flag in ["--timeout", "--interval"] {
+                assert_eq!(
+                    parse_wait(text, flag).unwrap(),
+                    Duration::from_millis(millis),
+                    "{flag} {text}"
+                );
+            }
+        }
+        assert_eq!(parse_interval(" 1m30s ").unwrap(), Duration::from_secs(90));
         assert_eq!(parse_timeout("inf").unwrap(), WaitTimeout::Infinite);
         assert_eq!(parse_timeout("INF").unwrap(), WaitTimeout::Infinite);
 
         for bad in ["", "-5s", "10x", "1m30", "abc", ".", "1.2.3s", "5s "] {
-            assert!(parse_duration(bad, "--timeout").is_err(), "{bad:?}");
+            assert!(parse_wait(bad, "--timeout").is_err(), "{bad:?}");
         }
         assert_eq!(parse_interval("0").unwrap_err().code, Code::Validation);
         assert_eq!(parse_interval("0ms").unwrap_err().code, Code::Validation);

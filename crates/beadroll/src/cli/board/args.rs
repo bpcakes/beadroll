@@ -9,6 +9,7 @@ use beadroll_git::ObjectFormat;
 use beadroll_store::{ForceMode, SetDefault};
 use beadroll_sync::SshCommandUpdate;
 
+use super::duration::parse_hook;
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
@@ -334,7 +335,6 @@ pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
 }
 
 const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_secs(8);
-const MAX_HOOK_TIMEOUT_SECS: u64 = 24 * 60 * 60;
 
 fn parse_agent(raw: &str, label: &str) -> Result<BoardAgent, Failure> {
     BoardAgent::parse(raw).ok_or_else(|| {
@@ -343,69 +343,6 @@ fn parse_agent(raw: &str, label: &str) -> Result<BoardAgent, Failure> {
             format!("invalid {label} {raw:?}: expected claude, codex, cursor, or antigravity"),
         )
     })
-}
-
-pub(super) fn parse_positive_duration(raw: &str, label: &str) -> Result<Duration, Failure> {
-    if raw.is_empty() || raw.bytes().any(|b| b.is_ascii_whitespace() || b == b'-') {
-        return Err(Failure::new(
-            Code::Usage,
-            format!("invalid {label} {raw:?}: expected a positive duration such as 8s or 500ms"),
-        ));
-    }
-    let (number, unit_scale_ns): (&str, u128) = if let Some(v) = raw.strip_suffix("ms") {
-        (v, 1_000_000)
-    } else if let Some(v) = raw.strip_suffix('s') {
-        (v, 1_000_000_000)
-    } else if let Some(v) = raw.strip_suffix('m') {
-        (v, 60 * 1_000_000_000)
-    } else if let Some(v) = raw.strip_suffix('h') {
-        (v, 3600 * 1_000_000_000)
-    } else {
-        (raw, 1_000_000_000)
-    };
-    let (whole_str, frac_str) = match number.split_once('.') {
-        Some((w, f)) => (w, Some(f)),
-        None => (number, None),
-    };
-    if whole_str.is_empty()
-        || !whole_str.bytes().all(|b| b.is_ascii_digit())
-        || frac_str.is_some_and(|f| f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return Err(Failure::new(
-            Code::Usage,
-            format!("invalid {label} {raw:?}: expected a positive duration such as 8s or 500ms"),
-        ));
-    }
-    let whole: u128 = whole_str
-        .parse()
-        .map_err(|_| Failure::new(Code::Usage, format!("{label} {raw:?} is out of range")))?;
-    let mut nanos = whole
-        .checked_mul(unit_scale_ns)
-        .ok_or_else(|| Failure::new(Code::Usage, format!("{label} {raw:?} is out of range")))?;
-    if let Some(frac) = frac_str {
-        let mut scale = unit_scale_ns;
-        for byte in frac.bytes() {
-            scale /= 10;
-            if scale == 0 {
-                break;
-            }
-            nanos = nanos
-                .checked_add(u128::from(byte - b'0') * scale)
-                .ok_or_else(|| {
-                    Failure::new(Code::Usage, format!("{label} {raw:?} is out of range"))
-                })?;
-        }
-    }
-    let max_nanos = u128::from(MAX_HOOK_TIMEOUT_SECS) * 1_000_000_000;
-    if nanos == 0 || nanos > max_nanos {
-        return Err(Failure::new(
-            Code::Usage,
-            format!("{label} {raw:?} must be greater than 0 and at most 24h"),
-        ));
-    }
-    let secs = u64::try_from(nanos / 1_000_000_000).unwrap_or(MAX_HOOK_TIMEOUT_SECS);
-    let subsec = (nanos % 1_000_000_000) as u32;
-    Ok(Duration::new(secs, subsec))
 }
 
 pub(super) fn onboard(ns: &Namespace) -> Result<OnboardArgs, Failure> {
@@ -419,7 +356,7 @@ pub(super) fn hook(ns: &Namespace) -> Result<HookArgs, Failure> {
     let agent_raw = required_text(ns, "agent", "AGENT")?;
     let agent = parse_agent(&agent_raw, "AGENT")?;
     let timeout = match opt_text(ns, "timeout", "--timeout")? {
-        Some(raw) => parse_positive_duration(&raw, "--timeout")?,
+        Some(raw) => parse_hook(&raw)?,
         None => DEFAULT_HOOK_TIMEOUT,
     };
     Ok(HookArgs {
@@ -435,31 +372,25 @@ mod tests {
 
     #[test]
     fn hook_timeout_parser_accepts_positive_durations_and_rejects_zero_or_invalid() {
+        assert_eq!(parse_hook("8s").unwrap(), Duration::from_secs(8));
+        assert_eq!(parse_hook("500ms").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse_hook("1.5s").unwrap(), Duration::from_millis(1500));
+        assert_eq!(parse_hook("2m").unwrap(), Duration::from_secs(120));
+        assert_eq!(parse_hook("1h").unwrap(), Duration::from_secs(3600));
+        assert_eq!(parse_hook("3").unwrap(), Duration::from_secs(3));
         assert_eq!(
-            parse_positive_duration("8s", "--timeout").unwrap(),
-            Duration::from_secs(8)
+            parse_hook("0.0000000001m").unwrap(),
+            Duration::from_nanos(6)
         );
-        assert_eq!(
-            parse_positive_duration("500ms", "--timeout").unwrap(),
-            Duration::from_millis(500)
-        );
-        assert_eq!(
-            parse_positive_duration("1.5s", "--timeout").unwrap(),
-            Duration::from_millis(1500)
-        );
-        assert_eq!(
-            parse_positive_duration("2m", "--timeout").unwrap(),
-            Duration::from_secs(120)
-        );
-        assert_eq!(
-            parse_positive_duration("1h", "--timeout").unwrap(),
-            Duration::from_secs(3600)
-        );
-        assert_eq!(
-            parse_positive_duration("3", "--timeout").unwrap(),
-            Duration::from_secs(3)
-        );
+        assert_eq!(parse_hook("24h").unwrap(), Duration::from_hours(24));
         for bad in [
+            ".5s",
+            "1.s",
+            "1m30s",
+            "1d",
+            "24.00000001h",
+            "10m1",
+            "1μs",
             "",
             "0",
             "0s",
@@ -473,10 +404,7 @@ mod tests {
             "8s ",
             "9999999999999s",
         ] {
-            assert!(
-                parse_positive_duration(bad, "--timeout").is_err(),
-                "{bad:?} must be rejected"
-            );
+            assert_eq!(parse_hook(bad).unwrap_err().code, Code::Usage, "{bad:?}");
         }
     }
 }

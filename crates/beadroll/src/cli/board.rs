@@ -1,4 +1,5 @@
 mod args;
+mod duration;
 mod wait_args;
 mod write_args;
 
