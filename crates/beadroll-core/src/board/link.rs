@@ -38,12 +38,16 @@ impl BoardLink {
             }
             None => host,
         };
-        if domain.len() > 253 || !domain.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        }) {
+        if domain.len() > 253
+            || !domain.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
             return None;
         }
         let path = path.strip_suffix('/').unwrap_or(path);
@@ -54,18 +58,33 @@ impl BoardLink {
             || !project.contains('/')
             || !project.split('/').all(|part| {
                 !matches!(part, "" | "." | "..")
-                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
             })
         {
             return None;
         }
-        Some(Self::PullRequest(format!("https://{}/{path}", host.to_ascii_lowercase())))
+        Some(Self::PullRequest(format!(
+            "https://{}/{path}",
+            host.to_ascii_lowercase()
+        )))
     }
 
     pub fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Issue { workspace: a, uid: left, .. }, Self::Issue { workspace: b, uid: right, .. }) =>
-                a == b && left == right,
+            (
+                Self::Issue {
+                    workspace: a,
+                    uid: left,
+                    ..
+                },
+                Self::Issue {
+                    workspace: b,
+                    uid: right,
+                    ..
+                },
+            ) => a == b && left == right,
             _ => self == other,
         }
     }
@@ -92,7 +111,11 @@ impl BoardLink {
 impl fmt::Display for BoardLink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Issue { workspace, uid, key } => {
+            Self::Issue {
+                workspace,
+                uid,
+                key,
+            } => {
                 write!(f, "issue {workspace}/{uid}")?;
                 if let Some(key) = key {
                     write!(f, " {key}")?;
@@ -118,8 +141,12 @@ mod tests {
         for other in [pair.replace("Team_1", "Team_2"), pair.replace("c46", "c47")] {
             assert!(!target.same_target(&BoardLink::issue_ref(&other).unwrap()));
         }
-        for bad in ["ops-123", "team/ops-123", &pair.replace("Team_1", ".."),
-                    &format!("{pair} ops-123")] {
+        for bad in [
+            "ops-123",
+            "team/ops-123",
+            &pair.replace("Team_1", ".."),
+            &format!("{pair} ops-123"),
+        ] {
             assert!(BoardLink::issue_ref(bad).is_none());
         }
         for bad in ["", "ops-1 junk", "@all", "a\nb", "a\u{202e}b"] {
@@ -133,12 +160,24 @@ mod tests {
         let link = BoardLink::pull_request(&format!("{}/", url.replace("git.", "GIT."))).unwrap();
         assert_eq!(link.to_string(), format!("pr {url}"));
         assert_eq!(BoardLink::parse(&link.to_string()).unwrap(), link);
-        for bad in ["42", "#42", "http://host/org/repo/pull/1", "https:///org/repo/pull/1",
-            "https://user:pw@host/org/repo/pull/1", "https://ex%40host/org/repo/pull/1",
-            "https://x:0/org/repo/pull/1", "https://host/project/pull/1", "https://x/o/../pull/1",
-            "https://host/o/r/issues/1", "https://x/o/r/pull/0", "https://x/o/r/pull/01",
-            "https://x/o/r/pull/1?token=example", "https://x/o/r/pull/1#discussion",
-            "https://x/org/@all/pull/1", "https://x/org/repo/pull/1\n"] {
+        for bad in [
+            "42",
+            "#42",
+            "http://host/org/repo/pull/1",
+            "https:///org/repo/pull/1",
+            "https://user:pw@host/org/repo/pull/1",
+            "https://ex%40host/org/repo/pull/1",
+            "https://x:0/org/repo/pull/1",
+            "https://host/project/pull/1",
+            "https://x/o/../pull/1",
+            "https://host/o/r/issues/1",
+            "https://x/o/r/pull/0",
+            "https://x/o/r/pull/01",
+            "https://x/o/r/pull/1?token=example",
+            "https://x/o/r/pull/1#discussion",
+            "https://x/org/@all/pull/1",
+            "https://x/org/repo/pull/1\n",
+        ] {
             assert!(BoardLink::pull_request(bad).is_none(), "{bad:?}");
         }
     }

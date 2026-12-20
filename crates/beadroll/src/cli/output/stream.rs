@@ -311,6 +311,33 @@ impl BoundedStderr {
     }
 }
 
+pub(crate) fn prompt(env: &Env, text: String) -> Result<Option<String>, Failure> {
+    let stderr = io::stderr();
+    let mut writer = CancellableFdWriter::new(stderr.as_fd())?;
+    if writer.write_all(stderr.as_fd(), env, text.into_bytes())? == StreamWrite::Closed {
+        return Ok(None);
+    }
+    let stdin = io::stdin();
+    let mut line = [0u8; 4096];
+    loop {
+        env.wait_fd(&stdin, PollFlags::IN)
+            .map_err(beadroll_store::Error::from)?;
+        match rustix::io::read(&stdin, &mut line) {
+            Ok(0) => return Ok(None),
+            Ok(n) => {
+                let Some(answer) = line[..n].strip_suffix(b"\n") else {
+                    return Ok(None);
+                };
+                let answer = std::str::from_utf8(answer)
+                    .map_err(|_| Failure::new(Code::Validation, "input must be valid UTF-8"))?;
+                return Ok(Some(answer.to_owned()));
+            }
+            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(err) => return Err(beadroll_git::IoError::bare(&io::Error::from(err)).into()),
+        }
+    }
+}
+
 struct StdoutSink {
     git_env: Env,
     format: Format,

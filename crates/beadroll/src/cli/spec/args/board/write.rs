@@ -17,6 +17,18 @@ const RECOMMEND: ArgSpec = opt(&["--recommend"], "recommend")
     .requires("option")
     .metavar("KEY")
     .help("mark an offered option as recommended without choosing it");
+const ISSUE: ArgSpec = opt(&["--issue"], "issue")
+    .append()
+    .metavar("KEY")
+    .help("confirm a current issue in this checkout at the terminal (repeatable)");
+const ISSUE_REF: ArgSpec = opt(&["--issue-ref"], "issue_ref")
+    .append()
+    .metavar("WORKSPACE/UID")
+    .help("link an exact tracker workspace and issue UUID, without a lookup (repeatable)");
+const PR: ArgSpec = opt(&["--pr"], "pr")
+    .append()
+    .metavar("URL")
+    .help("link a full HTTPS pull request URL without credentials or a query (repeatable)");
 const BODY_TEXT: ArgSpec = positional("text", Nargs::Optional)
     .metavar("TEXT")
     .exclusive_group("body_source")
@@ -46,6 +58,9 @@ pub(super) const BOARD_POST: &[ArgSpec] = &[
     BOARD_OPT,
     AS_OPT,
     BODY_FILE,
+    ISSUE,
+    ISSUE_REF,
+    PR,
     opt(&["--kind"], "kind")
         .default_text(beadroll_core::board::DEFAULT_THREAD_KIND)
         .metavar("KIND")
@@ -62,6 +77,9 @@ pub(super) const BOARD_REPLY: &[ArgSpec] = &[
     BOARD_OPT,
     AS_OPT,
     BODY_FILE,
+    ISSUE,
+    ISSUE_REF,
+    PR,
     opt(&["--to"], "reply_to")
         .metavar("MSG_ID")
         .help("specific message id (thread id or m-...) being replied to"),

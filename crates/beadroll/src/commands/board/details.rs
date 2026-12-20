@@ -2,12 +2,14 @@ use beadroll_core::board::MessageDetails;
 use beadroll_core::json::Fields;
 
 use super::preview::first_line_preview;
+use super::links::{LinkResolver, link_line, link_value};
 use crate::cli::visible_multiline;
 use crate::commands::{Line, Tone};
 
 pub(super) struct MessageView<'a> {
     text: &'a str,
     details: MessageDetails,
+    resolver: Option<&'a LinkResolver<'a>>,
 }
 
 impl<'a> MessageView<'a> {
@@ -15,14 +17,24 @@ impl<'a> MessageView<'a> {
         Self {
             text,
             details: MessageDetails::default(),
+            resolver: None,
         }
     }
 
     pub(super) fn full(body: &'a str) -> Self {
         match MessageDetails::parse(body) {
-            Some((text, details)) => Self { text, details },
+            Some((text, details)) => Self {
+                text,
+                details,
+                resolver: None,
+            },
             None => Self::literal(body),
         }
+    }
+
+    pub(super) fn checking(mut self, resolver: Option<&'a LinkResolver<'a>>) -> Self {
+        self.resolver = resolver;
+        self
     }
 
     pub(super) fn with_fields(self, fields: Fields) -> Fields {
@@ -36,7 +48,14 @@ impl<'a> MessageView<'a> {
                     .with("label", option.label)
             })
             .collect();
+        let links = self
+            .details
+            .links
+            .iter()
+            .map(|link| link_value(link, self.resolver))
+            .collect();
         fields
+            .with_non_empty("links", links)
             .with_non_empty("options", options)
             .with_some("recommend", self.details.recommend)
     }
@@ -54,6 +73,11 @@ impl<'a> MessageView<'a> {
     pub(super) fn push_lines(&self, indent: &str, lines: &mut Vec<Line>) {
         for line in visible_multiline(self.text).split('\n') {
             lines.push(Line::toned(Tone::Plain, indent).with(Tone::Verbatim, line));
+        }
+        for link in &self.details.links {
+            lines.push(
+                Line::toned(Tone::Plain, indent).with(Tone::Id, link_line(link, self.resolver)),
+            );
         }
         for (index, option) in self.details.options.iter().enumerate() {
             let mut line = Line::toned(

@@ -17,10 +17,10 @@ use rustix::io::Errno;
 
 use super::args::{force_mode, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
-use crate::commands::Failure;
 use crate::commands::board::{
     AwaitAction, AwaitArgs, BoardContext, PostArgs, ReplyArgs, RetractArgs, StatusTransitionArgs,
 };
+use crate::commands::{Failure, OutputMode};
 
 fn write_mode(ns: &Namespace) -> BoardWriteMode {
     if ns.flag("offline") {
@@ -233,7 +233,7 @@ fn invalid_details(error: DetailsError) -> Failure {
     }
 }
 
-fn message_body(ns: &Namespace, ctx: &BoardContext) -> Result<String, Failure> {
+fn message_body(ns: &Namespace, ctx: &BoardContext, output: OutputMode) -> Result<String, Failure> {
     let mut details = MessageDetails::default();
     for raw in ns.texts("option") {
         let value = utf8(raw, "--option")?;
@@ -247,14 +247,19 @@ fn message_body(ns: &Namespace, ctx: &BoardContext) -> Result<String, Failure> {
     }
     details.recommend = opt_text(ns, "recommend", "--recommend")?;
     details.validate().map_err(invalid_details)?;
+    details.links = super::links::message_links(ns, ctx, output)?;
     let body = read_body(ns, &ctx.original.cwd, &ctx.detached.git)?;
     details.append_to(body).map_err(invalid_details)
 }
 
-pub(super) fn post(ns: &Namespace, ctx: &BoardContext) -> Result<PostArgs, Failure> {
+pub(super) fn post(
+    ns: &Namespace,
+    ctx: &BoardContext,
+    output: OutputMode,
+) -> Result<PostArgs, Failure> {
     let channel = opt_text(ns, "channel", "CHANNEL")?
         .ok_or_else(|| Failure::new(Code::Usage, "missing required CHANNEL"))?;
-    let body = message_body(ns, ctx)?;
+    let body = message_body(ns, ctx, output)?;
     let kind = parse_kind_opt(ns, DEFAULT_THREAD_KIND)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
     Ok(PostArgs {
@@ -268,9 +273,13 @@ pub(super) fn post(ns: &Namespace, ctx: &BoardContext) -> Result<PostArgs, Failu
     })
 }
 
-pub(super) fn reply(ns: &Namespace, ctx: &BoardContext) -> Result<ReplyArgs, Failure> {
+pub(super) fn reply(
+    ns: &Namespace,
+    ctx: &BoardContext,
+    output: OutputMode,
+) -> Result<ReplyArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
-    let body = message_body(ns, ctx)?;
+    let body = message_body(ns, ctx, output)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
     let await_mode = match (ns.flag("keep_awaiting"), ns.flag("clear_awaiting")) {
         (true, true) => {

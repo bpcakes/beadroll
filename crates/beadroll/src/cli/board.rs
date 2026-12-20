@@ -1,5 +1,6 @@
 mod args;
 mod duration;
+mod links;
 mod wait_args;
 mod write_args;
 
@@ -229,8 +230,12 @@ pub(crate) fn run(
                 warn_emitter.warn(warning);
             })
         }),
-        BoardCommand::Post => call.execute(|ctx| board::post(ctx, write_args::post(ns, ctx)?)),
-        BoardCommand::Reply => call.execute(|ctx| board::reply(ctx, write_args::reply(ns, ctx)?)),
+        BoardCommand::Post => {
+            call.execute(|ctx| board::post(ctx, write_args::post(ns, ctx, output_mode)?))
+        }
+        BoardCommand::Reply => {
+            call.execute(|ctx| board::reply(ctx, write_args::reply(ns, ctx, output_mode)?))
+        }
         BoardCommand::Ask => call.execute(|ctx| board::update_awaiting(ctx, write_args::ask(ns)?)),
         BoardCommand::Escalate => {
             call.execute(|ctx| board::update_awaiting(ctx, write_args::escalate(ns)?))

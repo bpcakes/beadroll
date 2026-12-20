@@ -320,6 +320,7 @@ pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
         }
     };
     Ok(ReadArgs {
+        resolve_links: ns.flag("resolve_links"),
         target,
         board: opt_text(ns, "board", "--board")?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),

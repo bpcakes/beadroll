@@ -1,11 +1,12 @@
 use unicode_width::UnicodeWidthChar as _;
 
-use super::BOARD_MAX_BODY_BYTES;
+use super::{BOARD_MAX_BODY_BYTES, BoardLink};
 use crate::json::{self, Format};
 use crate::text::is_terminal_control;
 
 const START: &str = "\n\n[bead board v1]\n";
 const END: &str = "\n[/bead board]";
+pub const MAX_LINKS: usize = 16;
 const MAX_OPTIONS: usize = 9;
 const MAX_LABEL_BYTES: usize = 512;
 
@@ -13,6 +14,7 @@ const MAX_LABEL_BYTES: usize = 512;
 pub struct MessageDetails {
     pub options: Vec<QuestionOption>,
     pub recommend: Option<String>,
+    pub links: Vec<BoardLink>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +25,12 @@ pub struct QuestionOption {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DetailsError {
+    #[error("use at most {MAX_LINKS} issue and pull request links")]
+    LinkCount,
+    #[error("invalid issue or pull request link")]
+    InvalidLink,
+    #[error("the same issue or pull request cannot be linked twice")]
+    DuplicateLink,
     #[error("a question must have 2 to {MAX_OPTIONS} options")]
     Count,
     #[error("option keys must match [a-z][a-z0-9_-]{{0,31}}")]
@@ -53,6 +61,20 @@ fn valid_key(key: &str) -> bool {
 
 impl MessageDetails {
     pub fn validate(&self) -> Result<(), DetailsError> {
+        if self.links.len() > MAX_LINKS {
+            return Err(DetailsError::LinkCount);
+        }
+        for (index, link) in self.links.iter().enumerate() {
+            if BoardLink::parse(&link.to_string()).as_ref() != Some(link) {
+                return Err(DetailsError::InvalidLink);
+            }
+            if self.links[..index]
+                .iter()
+                .any(|other| other.same_target(link))
+            {
+                return Err(DetailsError::DuplicateLink);
+            }
+        }
         if !self.options.is_empty() && !(2..=MAX_OPTIONS).contains(&self.options.len()) {
             return Err(DetailsError::Count);
         }
@@ -107,6 +129,12 @@ impl MessageDetails {
             block.push_str("\nrecommend ");
             block.push_str(key);
         }
+        for link in &self.links {
+            if !block.is_empty() {
+                block.push('\n');
+            }
+            block.push_str(&link.to_string());
+        }
         block
     }
 
@@ -114,7 +142,7 @@ impl MessageDetails {
         if body.is_empty() || body.len() > BOARD_MAX_BODY_BYTES {
             return Err(DetailsError::BodySize);
         }
-        if self.options.is_empty() && self.recommend.is_none() {
+        if self.options.is_empty() && self.recommend.is_none() && self.links.is_empty() {
             return Ok(body);
         }
         self.validate()?;
@@ -161,6 +189,8 @@ impl MessageDetails {
                 && details.recommend.is_none()
             {
                 details.recommend = Some(key.to_owned());
+            } else if details.links.len() < MAX_LINKS {
+                details.links.push(BoardLink::parse(line)?);
             } else {
                 return None;
             }
