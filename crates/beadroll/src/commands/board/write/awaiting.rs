@@ -8,7 +8,6 @@ use super::super::{
 };
 use super::{
     ensure_unretracted_root, execute_board_write, resolve_thread_in_tx, validate_ask_handles,
-    write_warnings,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -68,7 +67,7 @@ pub(crate) fn update_awaiting(
             })
         },
     )?;
-    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
+    let warnings = executed.warnings();
     let changed = executed.outcome.event_id.is_some();
     let (thread_uid, thread_short) = executed.outcome.value;
     let fields = Fields::new()

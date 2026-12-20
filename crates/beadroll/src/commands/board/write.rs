@@ -138,25 +138,29 @@ pub(super) fn execute_board_write<T>(
     ))
 }
 
-pub(super) fn write_warnings<T>(alias: &str, outcome: &BoardWriteOutcome<T>) -> Vec<Failure> {
-    let change = if outcome.event_id.is_some() {
-        WriteChange::Emitted
-    } else {
-        WriteChange::NoOp
-    };
+impl<T> ExecutedBoardWrite<T> {
+    pub(super) fn warnings(&self) -> Vec<Failure> {
+        let alias = &self.selected.alias;
+        let outcome = &self.outcome;
+        let change = if outcome.event_id.is_some() {
+            WriteChange::Emitted
+        } else {
+            WriteChange::NoOp
+        };
 
-    let messages = warning_messages(alias, change, outcome.publication, &outcome.warnings);
-    if messages.is_empty() {
-        return Vec::new();
+        let messages = warning_messages(alias, change, outcome.publication, &outcome.warnings);
+        if messages.is_empty() {
+            return Vec::new();
+        }
+
+        let code = outcome
+            .publish_error
+            .as_ref()
+            .map(beadroll_sync::Error::code)
+            .or_else(|| outcome.warnings.first().map(|w| w.code))
+            .unwrap_or(Code::Unresolved);
+        vec![Failure::new(code, messages.join("; "))]
     }
-
-    let code = outcome
-        .publish_error
-        .as_ref()
-        .map(beadroll_sync::Error::code)
-        .or_else(|| outcome.warnings.first().map(|w| w.code))
-        .unwrap_or(Code::Unresolved);
-    vec![Failure::new(code, messages.join("; "))]
 }
 
 fn warning_messages(
@@ -210,10 +214,25 @@ fn warning_messages(
     messages
 }
 
-fn require_emitted_id<T>(outcome: &BoardWriteOutcome<T>) -> Result<EventId, Failure> {
-    outcome
+fn emitted_message<T>(outcome: &BoardWriteOutcome<T>) -> Result<(Fields, Line), Failure> {
+    let event_id = outcome
         .event_id
-        .ok_or_else(|| Failure::new(Code::Validation, "board write produced no event id"))
+        .ok_or_else(|| Failure::new(Code::Validation, "board write produced no event id"))?;
+    let id = outcome
+        .short_id
+        .clone()
+        .unwrap_or_else(|| event_id.to_string());
+    let fields = Fields::new()
+        .with("id", id.as_str())
+        .with("uid", event_id.to_string());
+    Ok((fields, Line::toned(Tone::Plain, id)))
+}
+
+fn message_reply(fields: Fields, line: Line, warnings: Vec<Failure>) -> BoardCommandOutput {
+    BoardCommandOutput::with_warnings(
+        Reply::new(fields.into_value(), vec![line]).first_line_alone(),
+        warnings,
+    )
 }
 
 pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOutput, Failure> {
@@ -249,17 +268,10 @@ pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOut
         },
     )?;
 
-    let event_id = require_emitted_id(&executed.outcome)?;
-    let short_id = executed
-        .outcome
-        .short_id
-        .clone()
-        .unwrap_or_else(|| event_id.to_string());
-    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
+    let (fields, line) = emitted_message(&executed.outcome)?;
+    let warnings = executed.warnings();
 
-    let mut fields = Fields::new()
-        .with("id", short_id.as_str())
-        .with("uid", event_id.to_string())
+    let fields = fields
         .with("board", executed.selected.alias.as_str())
         .with("channel", channel.as_str())
         .with("kind", kind.as_str())
@@ -269,20 +281,14 @@ pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOut
             "publication",
             publication_name(executed.outcome.publication),
         );
-    if !executed.outcome.checkpoints.is_empty() {
-        let cps: Vec<String> = executed
-            .outcome
-            .checkpoints
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        fields = fields.with("checkpoints", cps);
-    }
-    let lines = vec![Line::toned(Tone::Plain, short_id)];
-    Ok(BoardCommandOutput::with_warnings(
-        Reply::new(fields.into_value(), lines).first_line_alone(),
-        warnings,
-    ))
+    let checkpoints = executed
+        .outcome
+        .checkpoints
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let fields = fields.with_non_empty("checkpoints", checkpoints);
+    Ok(message_reply(fields, line, warnings))
 }
 
 struct PlannedReply {
@@ -381,13 +387,8 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
         },
     )?;
 
-    let event_id = require_emitted_id(&executed.outcome)?;
-    let short_id = executed
-        .outcome
-        .short_id
-        .clone()
-        .unwrap_or_else(|| event_id.to_string());
-    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
+    let (fields, line) = emitted_message(&executed.outcome)?;
+    let warnings = executed.warnings();
     let planned = executed.outcome.value;
 
     let answered_vals: Vec<Value> = planned
@@ -397,9 +398,7 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
         .copied()
         .map(Value::from)
         .collect();
-    let mut fields = Fields::new()
-        .with("id", short_id.as_str())
-        .with("uid", event_id.to_string())
+    let mut fields = fields
         .with("thread_id", planned.thread_short_id.as_str())
         .with("thread_uid", planned.thread_uid.to_string())
         .with("board", executed.selected.alias.as_str())
@@ -416,11 +415,7 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    let lines = vec![Line::toned(Tone::Plain, short_id)];
-    Ok(BoardCommandOutput::with_warnings(
-        Reply::new(fields.into_value(), lines).first_line_alone(),
-        warnings,
-    ))
+    Ok(message_reply(fields, line, warnings))
 }
 
 #[cfg(test)]
