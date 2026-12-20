@@ -31,15 +31,10 @@ pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoar
         let Some(msg) = scan.input.projection.message(msg_uid) else {
             continue;
         };
-        let id = scan
-            .input
-            .projection
-            .message_short_id(scan.input.prefix, msg_uid)
-            .unwrap_or_else(|| msg_uid.to_string());
         let winner = msg.retract_winner();
         let payload = WatchEventPayload::Retract {
             msg_uid,
-            id,
+            id: scan.message_id(msg_uid),
             is_root: msg.is_root(),
             author: msg.actor.name.clone(),
             op_uid: winner.map(|(uid, _)| uid),
