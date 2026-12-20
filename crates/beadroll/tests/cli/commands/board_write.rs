@@ -1,3 +1,4 @@
+mod choices;
 mod hardening;
 mod options;
 mod publication;
