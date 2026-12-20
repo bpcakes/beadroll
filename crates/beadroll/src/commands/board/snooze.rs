@@ -6,6 +6,7 @@ use beadroll_core::code::Code;
 use beadroll_core::json::Fields;
 use beadroll_core::time::{MAX_MILLIS, event_time};
 use beadroll_store::{BoardSnoozes, BoardStore};
+use beadroll_sync::with_locked_board_projection;
 
 use super::read::{read_for_caller, resolve_thread_id_or_fail};
 use super::{
@@ -90,6 +91,17 @@ fn deadline(now_ms: u64, duration: Duration) -> Result<u64, Failure> {
         })
 }
 
+fn reminder_failure(error: beadroll_store::Error) -> Failure {
+    let failure = Failure::from(error);
+    if failure.code == Code::Config {
+        failure.with_hint(
+            "Check snoozes.json in the board store. Moving it aside resets all reminders for this board on this machine.",
+        )
+    } else {
+        failure
+    }
+}
+
 pub(crate) fn snooze(ctx: &BoardContext, args: SnoozeArgs) -> Result<BoardCommandOutput, Failure> {
     let board = select_board(ctx, args.board.as_deref())?;
     let (snap, identity) = read_for_caller(
@@ -100,36 +112,50 @@ pub(crate) fn snooze(ctx: &BoardContext, args: SnoozeArgs) -> Result<BoardComman
         PullFallbackNotice::Detailed,
     )?;
     let uid = resolve_thread_id_or_fail(&snap.projection, &snap.binding.prefix, &args.thread_id)?;
-    let (changed, until) = {
-        let git = &ctx.detached.git;
-        let lock = board
-            .store
-            .lock_ws(git.deadline(), git.cancellation().map(Arc::as_ref))?;
-        if lock.binding() != &snap.binding {
-            return Err(Failure::new(
-                Code::Config,
-                "board binding changed. Refresh pending and retry",
-            ));
-        }
-        let now = ctx.detached.clock.real_ms();
-        let until = args
-            .duration
-            .map(|duration| deadline(now, duration))
-            .transpose()?;
-        let changed = lock
-            .update_snooze(&snap.projection, &identity.caller, uid, now, until)
-            .map_err(|error| {
-                let failure = Failure::from(error);
-                if failure.code == Code::Config {
-                    failure.with_hint("Check snoozes.json in the board store. Moving it aside resets all reminders for this board on this machine.")
-                } else {
-                    failure
-                }
-            })?;
-        (changed, until)
-    };
-    let id = display_thread_id(&snap.projection, &snap.binding.prefix, uid);
     let handle = identity.caller.handle();
+    let reviewed = BoardSnoozes::request_fingerprint(&snap.projection, uid, handle);
+    drop(snap.projection);
+    ctx.detached.failpoints.hit("snooze.before-lock");
+    let git = &ctx.detached.git;
+    let (id, changed, until) = with_locked_board_projection(
+        &board.store,
+        git.deadline(),
+        git.cancellation().map(Arc::as_ref),
+        |lock, current| {
+            if lock.binding() != &snap.binding {
+                return Err(Failure::new(
+                    Code::Config,
+                    "board binding changed. Refresh pending and retry",
+                ));
+            }
+            let current_uid =
+                resolve_thread_id_or_fail(current, &snap.binding.prefix, &args.thread_id)?;
+            if current_uid != uid
+                || BoardSnoozes::request_fingerprint(current, uid, handle) != reviewed
+            {
+                return Err(Failure::new(
+                    Code::ExpectationMismatch,
+                    "The pending request changed while updating its local snooze.",
+                )
+                .with_hint(
+                    "Refresh `bead board pending` and review the current request before retrying.",
+                ));
+            }
+            let now = ctx.detached.clock.real_ms();
+            let until = args
+                .duration
+                .map(|duration| deadline(now, duration))
+                .transpose()?;
+            let changed = lock
+                .update_snooze(current, &identity.caller, uid, now, until)
+                .map_err(reminder_failure)?;
+            Ok((
+                display_thread_id(current, &snap.binding.prefix, uid),
+                changed,
+                until,
+            ))
+        },
+    )?;
     let message = match until {
         Some(ms) => format!(
             "Snoozed {id} locally for {handle} until {}.",

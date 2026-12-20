@@ -34,15 +34,33 @@ pub use write::{
 
 use beadroll_core::board::{BoardCauses, BoardProjection};
 use beadroll_core::id::ReplicaId;
-use beadroll_store::BoardWsLock;
+use beadroll_git::{Cancel, Deadline};
+use beadroll_store::{BoardStore, BoardWsLock};
 
 use crate::board_sync::BoardValidator;
 use crate::error::Error;
 use crate::link::{MergeProgress, SyncDirection};
-use crate::tx::{BoardValidated, Deferred};
+use crate::tx::{BoardValidated, Deferred, with_board_lock_deferred};
 
 pub(crate) const OWN_BOARD_CHAIN_BREAK: &str = "this machine's board journal no longer forms one \
     chain: run `bead board rekey` to mint a fresh store replica identity.";
+
+/// Update local state against the current board. The callback holds ws.lock,
+/// so network I/O and output belong outside it. Replay data drops after unlock.
+pub fn with_locked_board_projection<T, E: From<Error>>(
+    store: &BoardStore,
+    deadline: Deadline,
+    cancel: Option<&Cancel>,
+    update: impl FnOnce(&BoardWsLock<'_>, &BoardProjection) -> Result<T, E>,
+) -> Result<T, E> {
+    with_board_lock_deferred(store, deadline, cancel, |lock, deferred| {
+        let guard = deferred.board_projection_locked(lock)?;
+        let projection = guard.as_ref().ok_or_else(|| {
+            Error::Validation("missing board projection under ws.lock".to_owned())
+        })?;
+        update(lock, projection)
+    })
+}
 
 #[derive(Debug, Default)]
 pub struct BoardStateValidator {

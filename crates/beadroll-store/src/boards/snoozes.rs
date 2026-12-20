@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{ActionableTag, BoardCaller, BoardProjection, PendingItem};
 use beadroll_core::id::EventId;
@@ -27,7 +27,10 @@ struct Reminder {
 
 type Records = BTreeMap<(String, EventId), Reminder>;
 
-pub struct BoardSnoozes(BTreeMap<EventId, Reminder>);
+pub struct BoardSnoozes {
+    handle: String,
+    reminders: BTreeMap<EventId, Reminder>,
+}
 
 fn owner(caller: &BoardCaller) -> String {
     format!("{:x}", Sha256::digest(caller.key()))
@@ -38,6 +41,7 @@ fn owner(caller: &BoardCaller) -> String {
 fn request_digest(
     projection: &BoardProjection,
     uid: EventId,
+    handle: &str,
     tags: &[ActionableTag],
 ) -> Option<String> {
     let thread = projection.thread(uid)?;
@@ -45,6 +49,8 @@ fn request_digest(
         return None;
     }
     let mut hash = Sha256::new();
+    hash.update((handle.len() as u64).to_be_bytes());
+    hash.update(handle);
     include_event(&mut hash, projection, b't', uid);
     for (&id, _) in &thread.status_heads {
         include_event(&mut hash, projection, b's', id);
@@ -53,10 +59,8 @@ fn request_digest(
         include_event(&mut hash, projection, b'k', id);
     }
     for id in std::iter::once(uid).chain(
-        thread
-            .await_ops
-            .iter()
-            .map(|op| op.event_id)
+        tags.iter()
+            .filter_map(|tag| tag.origin_msg)
             .filter(|&id| id != uid),
     ) {
         if let Some(message) = projection.message(id) {
@@ -72,7 +76,47 @@ fn request_digest(
     Some(format!("{:x}", hash.finalize()))
 }
 
+// The file has no plaintext identities. Match current requests once per thread,
+// retaining all sessions with the same actionable handoff.
+fn prune(entries: &mut Records, projection: &BoardProjection, now_ms: u64) {
+    entries.retain(|_, reminder| reminder.until_ms > now_ms);
+    let mut obsolete = BTreeMap::<EventId, BTreeSet<String>>::new();
+    for ((_, uid), reminder) in entries.iter() {
+        obsolete
+            .entry(*uid)
+            .or_default()
+            .insert(reminder.request.clone());
+    }
+    for (&uid, requests) in &mut obsolete {
+        let Some(thread) = projection.thread(uid) else {
+            continue;
+        };
+        for handle in thread.awaiting.actionable_handles() {
+            if let Some(request) = BoardSnoozes::request_fingerprint(projection, uid, &handle) {
+                requests.remove(&request);
+            }
+            if requests.is_empty() {
+                break;
+            }
+        }
+    }
+    entries.retain(|(_, uid), reminder| {
+        obsolete
+            .get(uid)
+            .is_some_and(|requests| !requests.contains(&reminder.request))
+    });
+}
+
 impl BoardSnoozes {
+    pub fn request_fingerprint(
+        projection: &BoardProjection,
+        uid: EventId,
+        handle: &str,
+    ) -> Option<String> {
+        let tags = projection.actionable_for(uid, handle).tags;
+        request_digest(projection, uid, handle, &tags)
+    }
+
     /// Read-only, including on expiry. Prime uses this without taking any locks.
     pub fn load(store: &BoardStore, caller: &BoardCaller, now_ms: u64) -> Result<Self, Error> {
         let owner = owner(caller);
@@ -83,12 +127,20 @@ impl BoardSnoozes {
                     .then_some((uid, reminder))
             })
             .collect();
-        Ok(Self(entries))
+        Ok(Self {
+            handle: caller.handle().to_owned(),
+            reminders: entries,
+        })
     }
 
     pub fn until(&self, projection: &BoardProjection, item: &PendingItem) -> Option<u64> {
-        let reminder = self.0.get(&item.thread_uid)?;
-        let digest = request_digest(projection, item.thread_uid, &item.actionable.tags)?;
+        let reminder = self.reminders.get(&item.thread_uid)?;
+        let digest = request_digest(
+            projection,
+            item.thread_uid,
+            &self.handle,
+            &item.actionable.tags,
+        )?;
         (reminder.request == digest).then_some(reminder.until_ms)
     }
 }
@@ -104,34 +156,38 @@ impl BoardWsLock<'_> {
     ) -> Result<bool, Error> {
         let key = (owner(caller), uid);
         let mut entries = load_records(self.store())?;
-        entries.retain(|_, reminder| reminder.until_ms > now_ms);
-        if let Some(until_ms) = until_ms {
+        let next = if let Some(until_ms) = until_ms {
             if until_ms <= now_ms || until_ms > MAX_MILLIS {
                 return Err(Error::Validation("invalid snooze deadline".to_owned()));
             }
-            let tags = projection.actionable_for(uid, caller.handle()).tags;
-            let Some(request) = request_digest(projection, uid, &tags) else {
+            let Some(request) = BoardSnoozes::request_fingerprint(projection, uid, caller.handle())
+            else {
                 return Err(Error::Validation(format!(
                     "this thread has no pending request for {}",
                     caller.handle()
                 )));
             };
-            let reminder = Reminder {
+            Some(Reminder {
                 since_ms: now_ms,
                 until_ms,
                 request,
-            };
-            if entries.get(&key) == Some(&reminder) {
-                return Ok(false);
-            }
-            entries.insert(key, reminder);
-            if entries.len() > MAX_SNOOZES {
+            })
+        } else {
+            None
+        };
+        let changed = entries.remove(&key) != next;
+        let before = entries.len();
+        prune(&mut entries, projection, now_ms);
+        if !changed && entries.len() == before {
+            return Ok(false);
+        }
+        if let Some(reminder) = next {
+            if entries.len() >= MAX_SNOOZES {
                 return Err(Error::Validation(format!(
                     "this board has {MAX_SNOOZES} local reminders. Clear a snooze before adding another"
                 )));
             }
-        } else if entries.remove(&key).is_none() {
-            return Ok(false);
+            entries.insert(key, reminder);
         }
         let bytes = encode(self.store(), entries)?;
         write_existing_atomic(
@@ -141,7 +197,7 @@ impl BoardWsLock<'_> {
             MAX_BYTES,
             &self.workspace().settings.failpoints,
         )?;
-        Ok(true)
+        Ok(changed)
     }
 }
 
@@ -220,7 +276,9 @@ fn load_records(store: &BoardStore) -> Result<Records, Error> {
 
 #[cfg(test)]
 mod tests {
-    use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
+    use beadroll_core::board::{
+        ActorMeta, AwaitAnswerKind, BoardEvent, BoardOp, MessageAwaitDelta, encode_board_event,
+    };
     use beadroll_git::Deadline;
 
     use super::*;
@@ -228,26 +286,31 @@ mod tests {
     use crate::boards::{SetDefault, append_board_events_locked};
     use crate::testing::id_at;
 
-    #[test]
-    fn reminders_use_a_half_open_wall_clock_interval_and_never_mutate_on_read() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings = test_settings(tmp.path());
-        let (binding, store) = install_team_board_with_default(&settings, SetDefault::MakeDefault);
-        let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    fn handoff(lock: &BoardWsLock<'_>) -> EventId {
         let uid = id_at(1_000, 1);
         let event = BoardEvent {
             id: uid,
-            replica: binding.replica,
+            replica: lock.binding().replica,
             deps: vec![],
             actor: ActorMeta::named("alice"),
             op: BoardOp::ThreadOpen {
                 channel: "general".to_owned(),
                 body: "Ready?".to_owned(),
                 kind: "question".to_owned(),
-                awaiting: vec!["bob".to_owned()],
+                awaiting: vec!["bob".to_owned(), "carol".to_owned()],
             },
         };
-        append_board_events_locked(&lock, &[encode_board_event(&event).unwrap()]).unwrap();
+        append_board_events_locked(lock, &[encode_board_event(&event).unwrap()]).unwrap();
+        uid
+    }
+
+    #[test]
+    fn reminders_use_a_half_open_wall_clock_interval_and_never_mutate_on_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = test_settings(tmp.path());
+        let (_, store) = install_team_board_with_default(&settings, SetDefault::MakeDefault);
+        let lock = store.lock_ws(Deadline::Never, None).unwrap();
+        let uid = handoff(&lock);
         let projection = locked_projection(&lock);
         let caller = BoardCaller::by_handle("bob").unwrap();
         let pending = projection.pending_for(caller.handle());
@@ -284,5 +347,94 @@ mod tests {
             .replace("\"until_ms\":20", "\"until_ms\":30");
         std::fs::write(&path, changed).unwrap();
         assert!(BoardSnoozes::load(&store, &caller, 19).is_err());
+    }
+
+    #[test]
+    fn clearing_at_expiry_stays_cleared_if_the_wall_clock_rolls_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = test_settings(tmp.path());
+        let (_, store) = install_team_board_with_default(&settings, SetDefault::MakeDefault);
+        let lock = store.lock_ws(Deadline::Never, None).unwrap();
+        let uid = handoff(&lock);
+        let projection = locked_projection(&lock);
+        let caller = BoardCaller::by_handle("bob").unwrap();
+        assert!(
+            lock.update_snooze(&projection, &caller, uid, 10, Some(20))
+                .unwrap()
+        );
+        assert!(
+            lock.update_snooze(&projection, &caller, uid, 20, None)
+                .unwrap()
+        );
+        assert!(
+            !lock
+                .update_snooze(&projection, &caller, uid, 19, None)
+                .unwrap()
+        );
+        assert!(load_records(&store).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_full_store_reclaims_answered_requests_and_preserves_sessions_still_awaited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = test_settings(tmp.path());
+        let (_, store) = install_team_board_with_default(&settings, SetDefault::MakeDefault);
+        let lock = store.lock_ws(Deadline::Never, None).unwrap();
+        let uid = handoff(&lock);
+        let initial = locked_projection(&lock);
+        let session = |i| {
+            let handle = if i == 0 { "carol" } else { "bob" };
+            BoardCaller::by_session("demo", format!("thread-{i}"), handle).unwrap()
+        };
+        let entries = (0..MAX_SNOOZES)
+            .map(|i| {
+                let caller = session(i);
+                let request =
+                    BoardSnoozes::request_fingerprint(&initial, uid, caller.handle()).unwrap();
+                (
+                    (owner(&caller), uid),
+                    Reminder {
+                        since_ms: 10,
+                        until_ms: 20,
+                        request,
+                    },
+                )
+            })
+            .collect();
+        let path = store.dir().join(layout::BOARD_SNOOZES);
+        let bytes = encode(&store, entries).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let caller = BoardCaller::by_handle("carol").unwrap();
+        assert!(
+            lock.update_snooze(&initial, &caller, uid, 11, Some(30))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let reply = BoardEvent {
+            id: id_at(2_000, 1),
+            replica: lock.binding().replica,
+            deps: vec![uid],
+            actor: ActorMeta::named("bob"),
+            op: BoardOp::MessageAdd {
+                thread_uid: uid,
+                body: "Ready.".to_owned(),
+                reply_to: None,
+                await_delta: MessageAwaitDelta {
+                    await_answer: Some(AwaitAnswerKind::Explicit),
+                    ..Default::default()
+                },
+            },
+        };
+        append_board_events_locked(&lock, &[encode_board_event(&reply).unwrap()]).unwrap();
+        let current = locked_projection(&lock);
+        assert!(
+            lock.update_snooze(&current, &caller, uid, 12, Some(30))
+                .unwrap()
+        );
+        let remaining = load_records(&store).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[&(owner(&caller), uid)].until_ms, 30);
+        assert_eq!(remaining[&(owner(&session(0)), uid)].until_ms, 20);
     }
 }

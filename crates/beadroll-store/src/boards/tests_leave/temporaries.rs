@@ -67,11 +67,16 @@ fn locked_scans_clean_only_abandoned_board_files() {
         store.dir().join(format!(".meta.json.{dead}-2.tmp")),
         store.dir().join(format!(".board-projection.{dead}-3.tmp")),
         dir.join(format!(".000000.jsonl.{dead}-4.tmp")),
+        store.dir().join(format!(".snoozes.json.{dead}-5.tmp")),
     ];
     let kept = [
         root.join(format!(".binding.json.{dead}-1.tmp")),
         store.dir().join(format!(".notes.{dead}-2.tmp")),
         store.dir().join(".board-projection.operator.tmp"),
+        store.dir().join(".snoozes.json.operator.tmp"),
+        store
+            .dir()
+            .join(format!(".snoozes.json.{}-6.tmp", std::process::id())),
         store
             .dir()
             .join(format!(".board-projection.{}-1.tmp", std::process::id())),
