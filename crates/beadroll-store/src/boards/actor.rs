@@ -119,10 +119,7 @@ pub fn derive_board_actor(
 
     // Human caller (no BEAD_AGENT, no harness env var, and nearest_harness found no harness).
     if options.mode == BoardIdentityMode::Write && options.terminal == TerminalPresence::Headless {
-        return Err(Error::Config(
-            "headless human board writes require --as HANDLE, --actor HANDLE, BEAD_ACTOR, or BEAD_AGENT"
-                .to_owned(),
-        ));
+        return Err(Error::HeadlessBoardWrite);
     }
 
     let handle = resolve_human_default_handle(&effective_settings, options)?;

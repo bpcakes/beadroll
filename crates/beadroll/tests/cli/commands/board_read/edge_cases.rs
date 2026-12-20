@@ -24,6 +24,17 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
     for args in [&["board", "prime"][..], &["board", "prime", "--json"][..]] {
         let failed = cli.human_cmd(&path_env, args).run();
         failed.assert_exit(1);
+        for action in [
+            "bead board doctor --board team",
+            "bead board sync --board team",
+        ] {
+            assert_eq!(
+                failed.stderr.matches(action).count(),
+                1,
+                "{}",
+                failed.stderr
+            );
+        }
         assert!(
             !failed.stdout.contains(remote_sentinel) && !failed.stderr.contains(remote_sentinel),
             "prime leaked remote sentinel on hard error: stdout={} stderr={}",
@@ -104,5 +115,17 @@ fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
         err_doc["error"]["details"]["stale"],
         Json::Bool(true),
         "{err_doc:?}"
+    );
+    let human = cli
+        .pinned(&machine, ["board", "read", "msg-zzzzzzz"])
+        .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+        .run();
+    human.assert_exit(1);
+    let hint = err_doc["error"]["hint"].as_str().unwrap();
+    assert!(human.stderr.contains(hint), "{}", human.stderr);
+    assert!(
+        !human.stderr.contains("bead board channels"),
+        "{}",
+        human.stderr
     );
 }

@@ -19,20 +19,38 @@ fn message_fields(failure: &Failure) -> Fields {
 }
 
 pub(crate) fn json_warning(failure: &Failure) -> String {
-    let body = Fields::new()
-        .with("warning", message_fields(failure))
-        .into_value();
+    warning_envelope(message_fields(failure))
+}
+
+fn warning_envelope(fields: Fields) -> String {
+    let body = Fields::new().with("warning", fields).into_value();
     json::write(&body, Format::ASCII).unwrap_or_default()
+}
+
+fn human_warning(message: impl Into<String>, color_mode: Color) -> String {
+    let line = Line::toned(Tone::Warning, "Warning:")
+        .with(Tone::Plain, " ")
+        .with(Tone::Plain, message);
+    paint::render_all(&[line], color_mode)
+}
+
+pub(super) fn warn_unpublished(message: &str, output: OutputMode, color_mode: Color) {
+    let text = match output {
+        OutputMode::Json => warning_envelope(
+            Fields::new()
+                .with("code", "UNPUBLISHED")
+                .with("message", message),
+        ),
+        OutputMode::Human => human_warning(message, color_mode),
+    };
+    let _ = emit(&text, Stream::Stderr);
 }
 
 pub(crate) fn format_warning(failure: &Failure, output: OutputMode, color_mode: Color) -> String {
     if output == OutputMode::Json {
         json_warning(failure)
     } else {
-        let line = Line::toned(Tone::Warning, "Warning:")
-            .with(Tone::Plain, " ")
-            .with(Tone::Plain, failure.printed());
-        paint::render_all(&[line], color_mode)
+        human_warning(failure.printed(), color_mode)
     }
 }
 
@@ -64,11 +82,55 @@ pub(super) fn json_error(failure: &Failure) -> String {
     }
 }
 
+pub(super) enum ReportContext {
+    Standard,
+    Board(Option<beadroll_git::Env>),
+}
+
+fn board_guidance(lines: &mut Vec<Line>, failure: &Failure) {
+    let items = |key| {
+        failure
+            .details()
+            .and_then(|details| details.get(key))
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+    };
+    match failure.code {
+        Code::AmbiguousTarget => {
+            for id in items("threads").iter().filter_map(Value::as_str) {
+                lines.push(Line::from("  Thread: ").with(Tone::Id, id));
+            }
+        }
+        Code::AmbiguousId => {
+            for candidate in items("candidates") {
+                let Some(id) = candidate.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let mut line = Line::from("  Candidate: ").with(Tone::Id, id);
+                if let Some(uid) = candidate.get("uid").and_then(Value::as_str)
+                    && uid != id
+                {
+                    line.push(Tone::Plain, format!(" ({uid})"));
+                }
+                lines.push(line);
+            }
+        }
+        _ => {}
+    }
+    let hint = failure.hint().or_else(|| {
+        matches!(failure.code, Code::ThreadNotFound | Code::MessageNotFound)
+            .then(|| failure.code.spec().default_hint)
+    });
+    if let Some(hint) = hint {
+        lines.push(Line::toned(Tone::Heading, "Hint: ").with(Tone::Plain, hint));
+    }
+}
+
 pub(super) fn report(
     failure: &Failure,
     output: OutputMode,
     color_mode: Color,
-    limits: Option<beadroll_git::Env>,
+    context: ReportContext,
 ) -> u8 {
     let text = if output == OutputMode::Json {
         json_error(failure)
@@ -78,6 +140,9 @@ pub(super) fn report(
                 .with(Tone::Plain, " ")
                 .with(Tone::Plain, failure.printed()),
         ];
+        if matches!(context, ReportContext::Board(_)) {
+            board_guidance(&mut lines, failure);
+        }
         if let Some(after) = &failure.after {
             lines.push(Line::new());
             lines.extend(
@@ -93,7 +158,7 @@ pub(super) fn report(
         }
         paint::render_all(&lines, color_mode)
     };
-    if let Some(limits) = limits {
+    if let ReportContext::Board(Some(limits)) = context {
         BoundedStderr::new(limits, output, color_mode).write(text);
     } else {
         let _ = emit(&text, Stream::Stderr);
@@ -118,6 +183,24 @@ mod tests {
 
     use super::{exit_code, json_error, json_warning};
     use crate::commands::{ExitKind, Failure, Retryability, UnresolvedKind};
+
+    #[test]
+    fn board_guidance_shows_only_actionable_fields_and_escapes_controls() {
+        let details = Fields::new()
+            .with("threads", vec!["msg-123\u{1b}"])
+            .with("warnings", vec!["hidden detail"])
+            .into_value();
+        let failure = Failure::new(Code::AmbiguousTarget, "multiple matches")
+            .with_details(details)
+            .with_hint("try --thread\n\u{202e}");
+        let mut lines = Vec::new();
+        super::board_guidance(&mut lines, &failure);
+        let text = super::paint::render_all(&lines, super::Color::Plain);
+        assert_eq!(
+            text,
+            "  Thread: msg-123\\x1b\nHint: try --thread\\x0a\\u202e"
+        );
+    }
 
     #[test]
     fn json_error_applies_code_spec_defaults_for_every_code() {

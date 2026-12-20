@@ -40,7 +40,7 @@ use output::Unwritten;
 pub(crate) use output::{read_hook_input, visible, visible_multiline, write_hook_notice};
 use paint::Colors;
 use parse::{Globals, Namespace, Page, Parsed};
-use report::{report, warn};
+use report::{ReportContext, report, warn};
 use spec::{BoardCommand, CommandId, FreeCommand, WorkspaceCommand};
 
 use crate::commands::{
@@ -110,19 +110,29 @@ fn run_parsed(parsed: Parsed, run_lifetime: RunLifetime) -> u8 {
     let globals = parsed.globals();
     let output = globals.output;
     let colors = colors_for(output, globals.color);
-    let settings = match settings() {
-        Ok(settings) => settings,
-        Err(failure) => return report(&failure, output, colors.stderr, None),
+    let mut context = ReportContext::Standard;
+    let result = if let Some(path) = board::help_path(&parsed) {
+        help::show_command(
+            &path,
+            output,
+            std::env::var_os("COLUMNS").as_deref(),
+            colors,
+        )
+    } else {
+        settings().and_then(|settings| {
+            if let Parsed::Command(ns, _) = &parsed
+                && matches!(ns.spec.id, CommandId::BoardSub(_))
+            {
+                context = ReportContext::Board(
+                    board::cancellable_output(ns).then(|| settings.git.clone()),
+                );
+            }
+            execute(parsed, settings, colors, run_lifetime)
+        })
     };
-    let report_env = match &parsed {
-        Parsed::Command(ns, _) if board::cancellable_output(ns) => Some(settings.git.clone()),
-        _ => None,
-    };
-    let result = execute(parsed, settings, colors, run_lifetime)
-        .and_then(|printed| printed.map_or(Ok(()), |p| output::deliver(p, None)));
-    match result {
+    match result.and_then(|printed| printed.map_or(Ok(()), |p| output::deliver(p, None))) {
         Ok(()) => 0,
-        Err(failure) => report(&failure, output, colors.stderr, report_env),
+        Err(failure) => report(&failure, output, colors.stderr, context),
     }
 }
 
@@ -163,15 +173,7 @@ fn execute(
             colors,
         )?))),
         Parsed::Help(Page::Command(path), globals) => {
-            if globals.output == OutputMode::Json {
-                return Ok(Some(Printed::from(help::page_path_json(&path)?)));
-            }
-            let page =
-                help::page_path(&path, layout::width(settings.var("COLUMNS")), colors.stdout);
-            match output::emit_raw(page.as_bytes()) {
-                Ok(()) | Err(Unwritten::Gone) => Ok(None),
-                Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
-            }
+            help::show_command(&path, globals.output, settings.var("COLUMNS"), colors)
         }
         Parsed::Usage(usage, _) => Err(Failure::usage(usage.message, usage.usage)),
     }

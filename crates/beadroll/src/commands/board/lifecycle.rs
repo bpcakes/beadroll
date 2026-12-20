@@ -106,7 +106,7 @@ fn transition_reply<T>(
             publication_name(executed.outcome.publication),
         )
         .with_some("reason", event_id.and(reason));
-    BoardCommandOutput::with_warnings(
+    BoardCommandOutput::with_notices(
         Reply::new(fields.into_value(), vec![line]),
         executed.warnings(),
     )

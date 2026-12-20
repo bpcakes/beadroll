@@ -1,17 +1,18 @@
 use std::time::Duration;
 
 use beadroll_store::layout;
-use beadroll_test_support::{Machine, parse_json};
+use beadroll_test_support::{Machine, parse_json, prepend_path};
 use rustix::process::Signal;
 
-use super::super::board_fixture::{BoardCli, interrupt_board_during_git};
+use super::super::board_fixture::{BoardCli, interrupt_board_during_git, make_ps_stub};
 use super::init_board_env;
 
 fn assert_publication_warning(
     run: &beadroll_test_support::Run,
     expected_publication: &str,
-    expected_sync_cmd: &str,
+    expected_code: &str,
 ) {
+    let expected_sync_cmd = "bead board sync --board ops";
     run.assert_ok();
     let doc = parse_json(&run.stdout).unwrap();
     assert_eq!(
@@ -20,6 +21,11 @@ fn assert_publication_warning(
         "{doc:?}"
     );
     let warn_doc = parse_json(&run.stderr).unwrap();
+    assert_eq!(
+        warn_doc["warning"]["code"].as_str(),
+        Some(expected_code),
+        "{warn_doc:?}"
+    );
     let warn_msg = warn_doc["warning"]["message"].as_str().unwrap();
     assert!(
         warn_msg.contains(expected_sync_cmd),
@@ -72,7 +78,7 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
         "alice",
         "--json",
     ]);
-    assert_publication_warning(&offline, "unconfirmed", "bead board sync --board ops");
+    assert_publication_warning(&offline, "unconfirmed", "UNPUBLISHED");
 
     // 3. Online write falling back on unreachable pre-write pull: exit 0, publication="unconfirmed".
     let unreachable = cli
@@ -90,7 +96,7 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
         )
         .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
         .run();
-    assert_publication_warning(&unreachable, "unconfirmed", "bead board sync --board ops");
+    assert_publication_warning(&unreachable, "unconfirmed", "REMOTE_UNREACHABLE");
 
     // 4. Online write with lost push reply (`push.reply=fail-reply`): exit 0, publication="unknown",
     //    uncertain-push.json retained, valid JSON stderr warning.
@@ -109,7 +115,7 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
         )
         .failpoints("push.reply=fail-reply")
         .run();
-    assert_publication_warning(&unknown, "unknown", "bead board sync --board ops");
+    assert_publication_warning(&unknown, "unknown", "REMOTE_UNREACHABLE");
 
     let list = cli.expect_json(["board", "list"]);
     let dir = list["boards"][0]["dir"].as_str().unwrap();
@@ -146,7 +152,7 @@ fn verify_combined_warning_and_offline_noop(cli: &BoardCli<'_>, machine: &Machin
         )
         .failpoints("board.after-append=error(IO)")
         .run();
-    assert_publication_warning(&combined, "unconfirmed", "bead board sync --board ops");
+    assert_publication_warning(&combined, "unconfirmed", "IO");
     let combined_doc = parse_json(&combined.stdout).unwrap();
     let combined_uid = combined_doc["uid"].as_str().unwrap();
     assert_eq!(
@@ -173,13 +179,38 @@ fn verify_combined_warning_and_offline_noop(cli: &BoardCli<'_>, machine: &Machin
         "alice",
         "--json",
     ]);
-    assert_publication_warning(&noop_offline, "unconfirmed", "bead board sync --board ops");
+    assert_publication_warning(&noop_offline, "unconfirmed", "UNPUBLISHED");
     let noop_warn = parse_json(&noop_offline.stderr).unwrap();
     let noop_msg = noop_warn["warning"]["message"].as_str().unwrap();
     assert!(
         noop_msg.contains("no change written"),
         "expected NoOp warning wording, got {noop_msg:?}"
     );
+}
+
+#[test]
+fn headless_writes_explain_why_the_configured_human_handle_cannot_be_used() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("headless-write");
+    let cli = init_board_env(&sandbox, &root, "headless", "ops");
+    cli.expect_json(["board", "config", "--handle", "alice"]);
+    let path = prepend_path(&make_ps_stub(&root));
+    let args = ["board", "post", "general", "hello", "--offline"];
+    let human = cli.human_cmd(&path, args).run();
+    human.assert_exit(1);
+    let json = cli
+        .human_cmd(&path, args.into_iter().chain(["--json"]))
+        .run();
+    json.assert_exit(1).assert_error_code("CONFIG");
+    let error = parse_json(&json.stderr).unwrap();
+    let hint = error["error"]["hint"].as_str().unwrap();
+    for text in ["terminal", "--as HANDLE", "BEAD_ACTOR=HANDLE"] {
+        assert!(hint.contains(text), "{hint}");
+    }
+    assert!(human.stderr.contains(hint), "{}", human.stderr);
+    assert!(!hint.contains(".beadroll.json"), "{hint}");
+    let list = cli.expect_json(["board", "read", "--local", "--all"]);
+    assert_eq!(list["total"].as_i64(), Some(0));
 }
 
 #[test]

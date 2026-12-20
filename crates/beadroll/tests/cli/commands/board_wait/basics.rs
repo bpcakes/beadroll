@@ -152,12 +152,19 @@ fn board_wait_read_and_writes_report_the_same_ambiguous_id_candidates() {
         assert_eq!(details["input"].as_str(), Some(raw));
         let candidates = details["candidates"].as_array().unwrap();
         assert_eq!(candidates.len(), 2);
+        let human = env.cmd(args).run();
+        human.assert_exit(1);
         for (candidate, (id, uid)) in candidates
             .iter()
             .zip([("alp-hmh8btwl", first), ("alp-hmh8btwq", second)])
         {
             assert_eq!(candidate["id"].as_str(), Some(id));
             assert_eq!(candidate["uid"].as_str(), Some(uid));
+            assert!(
+                human.stderr.contains(&format!("Candidate: {id} ({uid})")),
+                "{}",
+                human.stderr
+            );
         }
     };
     check("thread", &["board", "read", raw, "--local"]);

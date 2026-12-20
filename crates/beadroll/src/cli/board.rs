@@ -13,10 +13,13 @@ use beadroll_store::{Settings, TerminalPresence};
 
 use super::output::{self, BoundedStderr, Unwritten};
 use super::paint::Colors;
-use super::parse::{Globals, Namespace};
-use super::report::warn;
-use super::spec::{BoardCommand, CommandId};
-use super::{Printed, RunLifetime, env, help, layout, rendered, with_tempdir};
+use super::parse::{Globals, Namespace, Page, Parsed};
+use super::report::{warn, warn_unpublished};
+use super::spec::{
+    BoardCommand, COMMANDS, CommandId, CommandSpec, FreeCommand, TokenLookup,
+    resolve_command_tokens_in,
+};
+use super::{Printed, RunLifetime, env, help, rendered, with_tempdir};
 use crate::commands::board::{self, BoardContext};
 use crate::commands::{Failure, Outcome, OutputMode};
 
@@ -124,6 +127,24 @@ pub(crate) fn run_hook(ns: &Namespace, globals: Globals, run_lifetime: RunLifeti
     board::hook(&ctx, hook_args, deadline, &cancel, run_lifetime);
 }
 
+pub(super) fn help_path(parsed: &Parsed) -> Option<Vec<&'static CommandSpec>> {
+    let path = match parsed {
+        Parsed::Help(Page::Command(path), _) => path.clone(),
+        Parsed::Command(ns, _) if ns.spec.id == CommandId::Free(FreeCommand::Help) => {
+            let TokenLookup::Found(path) =
+                resolve_command_tokens_in(&COMMANDS, ns.texts("command_name"))
+            else {
+                return None;
+            };
+            path
+        }
+        _ => return None,
+    };
+    path.first()
+        .is_some_and(|s| s.id == CommandId::Board)
+        .then_some(path)
+}
+
 pub(super) fn cancellable_output(ns: &Namespace) -> bool {
     match ns.spec.id {
         CommandId::BoardSub(BoardCommand::Config) => {
@@ -159,19 +180,7 @@ pub(crate) fn run(
 ) -> Result<Option<Printed>, Failure> {
     let output_mode = globals.output;
     let CommandId::BoardSub(cmd) = ns.spec.id else {
-        let (prepared, _signals) = prepare(settings, run_lifetime)?;
-        if output_mode == OutputMode::Json {
-            return Ok(Some(Printed::from(help::page_path_json(&ns.path)?)));
-        }
-        let page = help::page_path(
-            &ns.path,
-            layout::width(prepared.detached.var("COLUMNS")),
-            colors.stdout,
-        );
-        return match output::emit_raw(page.as_bytes()) {
-            Ok(()) | Err(Unwritten::Gone) => Ok(None),
-            Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
-        };
+        return help::show_command(&ns.path, output_mode, settings.var("COLUMNS"), colors);
     };
 
     let call = BoardInvocation {
@@ -280,11 +289,19 @@ fn emit_board_output(
     colors: Colors,
     limits: Option<&beadroll_git::Env>,
 ) -> Result<Option<Printed>, Failure> {
-    let mut bounded = limits.map(|env| BoundedStderr::new(env.clone(), output_mode, colors.stderr));
-    for warning in &output.warnings {
-        match &mut bounded {
-            Some(writer) => writer.warn(warning),
-            None => warn(warning, output_mode, colors.stderr),
+    match output.warnings {
+        board::BoardWarnings::Unpublished(message) => {
+            warn_unpublished(&message, output_mode, colors.stderr);
+        }
+        board::BoardWarnings::Failures(warnings) => {
+            let mut bounded =
+                limits.map(|env| BoundedStderr::new(env.clone(), output_mode, colors.stderr));
+            for warning in &warnings {
+                match &mut bounded {
+                    Some(writer) => writer.warn(warning),
+                    None => warn(warning, output_mode, colors.stderr),
+                }
+            }
         }
     }
     match output.outcome {

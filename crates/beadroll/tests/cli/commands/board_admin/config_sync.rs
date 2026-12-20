@@ -126,6 +126,24 @@ fn board_sync_failure_preserves_structured_publication_details() {
         Some("team"),
         "{err_doc:?}"
     );
+    cli.expect_json(["board", "sync", "--board", "team"]);
+    cli.expect_json([
+        "board",
+        "post",
+        "general",
+        "next msg",
+        "--offline",
+        "--as",
+        "alice",
+    ]);
+    let human = cli
+        .pinned(&machine, ["board", "sync", "--board", "team"])
+        .failpoints("push.reply=fail-reply")
+        .run();
+    human.assert_exit(1);
+    let hint = err_doc["error"]["hint"].as_str().unwrap();
+    assert!(hint.contains("bead board sync --board team"), "{hint}");
+    assert!(human.stderr.contains(hint), "{}", human.stderr);
 }
 
 fn seed_published_draft_board(cli: &BoardCli<'_>, remote: &std::path::Path) -> (String, String) {
