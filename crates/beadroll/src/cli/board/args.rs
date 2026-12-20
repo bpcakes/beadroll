@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::time::Duration;
 
 use beadroll_core::board::{
-    DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit,
+    DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit, is_valid_board_alias,
     is_valid_board_channel,
 };
 use beadroll_core::code::Code;
@@ -305,6 +305,17 @@ pub(super) fn inbox(ns: &Namespace) -> Result<InboxArgs, Failure> {
 }
 
 pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, Failure> {
+    let select = parse_board_select(ns)?;
+    if let BoardSelect::Single(Some(alias)) = &select
+        && !is_valid_board_alias(alias)
+    {
+        return Err(Failure::new(
+            Code::Validation,
+            format!("invalid board alias {alias:?}"),
+        ));
+    }
+    let kinds = parse_kinds(ns)?;
+    let limit = parse_limit(ns)?.unwrap_or(20);
     let text = opt_text(ns, "text", "TEXT")?;
     if text.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(Failure::new(
@@ -326,6 +337,9 @@ pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, F
     } else if let Some(raw) = ns.text("pr") {
         Some(links::pull_request(raw)?)
     } else if let Some(key) = opt_text(ns, "issue", "--issue")? {
+        if key.trim().is_empty() {
+            return Err(Failure::new(Code::Validation, "--issue must not be blank"));
+        }
         let issue = select_issues(ctx, &[key])?
             .pop()
             .ok_or_else(|| Failure::new(Code::IssueNotFound, "no matching issue"))?;
@@ -342,10 +356,10 @@ pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, F
         text,
         target,
         channel,
-        select: parse_board_select(ns)?,
-        kinds: parse_kinds(ns)?,
+        select,
+        kinds,
         scope: list_scope(ns),
-        limit: parse_limit(ns)?.unwrap_or(20),
+        limit,
         pull: pull_mode(ns),
     })
 }

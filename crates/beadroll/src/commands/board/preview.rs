@@ -38,6 +38,13 @@ pub(super) fn first_line_preview(body: &str) -> String {
 }
 
 pub(super) fn match_excerpt(text: &str, start_char: usize, end_char: usize) -> String {
+    if text.len() <= PREVIEW_BYTES {
+        let full = visible(&text.replace(['\r', '\n'], " "));
+        if full.len() <= PREVIEW_BYTES && full.width() <= PREVIEW_COLUMNS {
+            return full;
+        }
+    }
+
     // A Unicode lowercase match may start or end inside a grapheme.
     let mut chars = 0;
     let mut start = 0;
@@ -119,6 +126,19 @@ mod tests {
             format!("{prefix}...")
         );
         assert_eq!(first_line_preview("a\u{202e}\x1b"), "a\\u202e\\x1b");
+    }
+
+    #[test]
+    fn a_complete_visible_message_keeps_all_context_and_the_entire_match_at_the_limit() {
+        for n in [118, 119] {
+            let text = format!("x{}", "a".repeat(n));
+            assert_eq!(match_excerpt(&text, 1, n + 1), text);
+        }
+        let wide = "漢".repeat(57);
+        let text = format!("\x1b\n{wide}x");
+        assert_eq!(match_excerpt(&text, 2, 59), format!("\\x1b {wide}x"));
+        let exact = format!("a{}z", "\u{301}".repeat(PREVIEW_BYTES / 2 - 1));
+        assert_eq!(match_excerpt(&exact, 0, 1), exact);
     }
 
     #[test]

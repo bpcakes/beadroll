@@ -1,4 +1,6 @@
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_test_support::{Json, copy_tree, json_id, parse_json};
 use unicode_width::UnicodeWidthStr as _;
@@ -8,6 +10,61 @@ use super::board_hook::cursor_entries;
 
 const PULL: &str = "https://git.example.org/team/payments/pull/42";
 const REF: &str = "team/01a1498a-18af-7aca-88bf-3c1e02664c46";
+
+#[test]
+fn sigma_matches_at_word_boundaries_and_within_words_without_changing_the_excerpt() {
+    let sandbox = crate::sandbox();
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let body = format!("{} ΟΣΑ", "İ".repeat(200));
+    let post = cli.expect_json(["board", "post", "qa", &body, "--as", "amy", "--offline"]);
+    let tid = json_id(&post);
+    cli.expect_json(["board", "reply", &tid, "ος", "--as", "amy", "--offline"]);
+    for needle in ["ΟΣ", "οσ", "ος"] {
+        let hits = cli.expect_json(["board", "search", needle, "--local"]);
+        assert_eq!(hits["total"], Json::from(2i64));
+        let rows = hits["matches"].as_array().unwrap();
+        let root = rows.iter().find(|row| row["uid"] == post["uid"]).unwrap();
+        assert!(root["excerpt"].as_str().unwrap().ends_with(" ΟΣΑ"));
+        assert!(rows.iter().any(|row| row["excerpt"] == Json::from("ος")));
+    }
+}
+
+#[test]
+fn issue_search_checks_all_filters_before_trying_to_open_a_tracker() {
+    let sandbox = crate::sandbox();
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    for args in [
+        &["--issue", ""][..],
+        &["--issue", " \t"],
+        &["--issue", "app-1", "--kind", ""],
+        &["--issue", "app-1", "--board", "!!"],
+        &["--issue", "app-1", "--limit", "9223372036854775808000"],
+    ] {
+        cli.cmd(
+            ["board", "search", "--local"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .run_json()
+        .assert_exit(1)
+        .assert_error_code("VALIDATION");
+    }
+    let prefix = ["board", "search", "--issue", "app-1", "--board"];
+    cli.cmd(
+        prefix
+            .into_iter()
+            .map(OsStr::new)
+            .chain([OsStr::from_bytes(b"\xff")]),
+    )
+    .run_json()
+    .assert_exit(1)
+    .assert_error_code("VALIDATION");
+    cli.cmd(prefix.into_iter().chain(["ops", "--all-boards"]))
+        .run_json()
+        .assert_exit(2)
+        .assert_error_code("USAGE");
+}
 
 #[test]
 fn search_finds_later_lines_and_decoded_labels_with_safe_excerpts_without_reading_the_inbox() {
@@ -248,6 +305,60 @@ fn identical_journals_are_ranked_by_message_time_then_uid_then_alias_with_one_gl
     assert_eq!(projected["count"], Json::from(1i64));
     assert_eq!(projected["matches"][0]["uid"], rows[0]["uid"]);
     assert_eq!(projected["matches"][0].as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn unlimited_projection_keeps_the_requested_columns_in_order_and_preserves_metadata() {
+    let sandbox = crate::sandbox();
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let kind = "k".repeat(16_384);
+    let root = cli.expect_json([
+        "board",
+        "post",
+        "qa",
+        "Match",
+        "--kind",
+        &kind,
+        "--as",
+        "amy",
+        "--offline",
+    ]);
+    let tid = json_id(&root);
+    for _ in 0..5 {
+        cli.expect_json(["board", "reply", &tid, "Match", "--as", "bob", "--offline"]);
+    }
+    let query = ["board", "search", "match", "--local", "--limit", "0"];
+    let full = cli.expect_json(query);
+    let schema = cli.expect_json(["schema", "board", "search"]);
+    let fields = schema["commands"][0]["project_target"]["fields"]
+        .as_array()
+        .unwrap();
+    let projected = cli.expect_json(query.into_iter().chain(["--fields", "uid,author"]));
+    for field in ["count", "total", "has_more", "stale", "board"] {
+        assert_eq!(projected[field], full[field]);
+    }
+    let rows = projected["matches"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    for (i, entry) in rows.iter().enumerate() {
+        let original = &full["matches"][i];
+        assert!(
+            fields
+                .iter()
+                .all(|field| original.get(field.as_str().unwrap()).is_some())
+        );
+        assert_eq!(original["kind"].as_str(), Some(kind.as_str()));
+        let keys: Vec<_> = entry
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["uid", "author"]);
+        for key in keys {
+            assert_eq!(entry[key], original[key]);
+        }
+    }
 }
 
 #[test]

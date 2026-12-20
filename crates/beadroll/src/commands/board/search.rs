@@ -11,11 +11,11 @@ use super::links::link_value;
 use super::preview::{kind_tone, match_excerpt};
 use super::{
     BoardCommandOutput, BoardContext, BoardSelect, ListScope, PullFallbackNotice, PullMode,
-    ReadSnapshot, display_message_id, display_thread_id, pull_for_read, record_skipped_board,
-    select_boards, u64_value,
+    ReadSnapshot, display_message_id, display_thread_id, fields, pull_for_read,
+    record_skipped_board, select_boards, u64_value,
 };
 use crate::commands::queries::match_range_in_source;
-use crate::commands::{Failure, Line, Tone, counted};
+use crate::commands::{Failure, Line, OutputMode, Tone, counted};
 
 pub(crate) struct SearchArgs {
     pub(crate) text: Option<String>,
@@ -34,8 +34,18 @@ struct Match<'a> {
     end: usize,
 }
 
+// Greek sigma lowercases differently at the end of a word. Use one spelling
+// for literal substring matches without changing any source character offsets.
+fn normalize_sigma(text: &str) -> Cow<'_, str> {
+    if !text.is_ascii() && text.contains(['Σ', 'ς']) {
+        Cow::Owned(text.replace(['Σ', 'ς'], "σ"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 fn find<'a>(text: Cow<'a, str>, needle: &str) -> Option<Match<'a>> {
-    let (start, end, _) = match_range_in_source(&text, needle)?;
+    let (start, end, _) = match_range_in_source(&normalize_sigma(&text), needle)?;
     Some(Match { text, start, end })
 }
 
@@ -74,10 +84,16 @@ fn find_message<'a>(
 
 type Rank<'a> = (Reverse<u64>, Reverse<EventId>, &'a str);
 
-#[derive(Default)]
+enum Row {
+    Human([Line; 2]),
+    Json(Value),
+}
+
 struct Matches<'a> {
+    output: OutputMode,
+    columns: &'a [&'a str],
     total: usize,
-    rows: BTreeMap<Rank<'a>, (Value, [Line; 2])>,
+    rows: BTreeMap<Rank<'a>, Row>,
 }
 
 impl<'a> Matches<'a> {
@@ -126,9 +142,8 @@ impl<'a> Matches<'a> {
                 }
                 self.rows.pop_last();
             }
-            let excerpt = match_excerpt(&found.text, found.start, found.end);
-            self.rows
-                .insert(rank, render_match(alias, snap, thread, msg, excerpt));
+            let row = render_match(alias, snap, thread, msg, &found, self.output, self.columns);
+            self.rows.insert(rank, row);
         }
         Ok(())
     }
@@ -139,55 +154,79 @@ fn render_match(
     snap: &ReadSnapshot,
     thread: &BoardThread,
     msg: &BoardMessage,
-    excerpt: String,
-) -> (Value, [Line; 2]) {
+    found: &Match<'_>,
+    output: OutputMode,
+    columns: &[&str],
+) -> Row {
     let prefix = &snap.binding.prefix;
-    let thread_id = display_thread_id(&snap.projection, prefix, thread.uid);
-    let id = display_message_id(&snap.projection, prefix, msg.uid);
-    let at = event_time(msg.at_ms);
-    let status = thread.status().as_str();
-    let mut header = Line::from(format!("[{alias}] ")).with(Tone::Id, &thread_id);
-    if !msg.is_root() {
-        header.push(Tone::Id, format!("  {id}"));
+    let thread_id = || display_thread_id(&snap.projection, prefix, thread.uid);
+    let id = || display_message_id(&snap.projection, prefix, msg.uid);
+    let excerpt = || match_excerpt(&found.text, found.start, found.end);
+    if output == OutputMode::Human {
+        let mut header = Line::from(format!("[{alias}] ")).with(Tone::Id, thread_id());
+        if !msg.is_root() {
+            header.push(Tone::Id, format!("  {}", id()));
+        }
+        header = header
+            .with(Tone::Strong, format!("  {}", thread.channel))
+            .with(
+                kind_tone(thread.kind()),
+                format!("  [{} · {}]", thread.kind(), thread.status().as_str()),
+            )
+            .with(Tone::Who, format!("  {}", msg.actor.name))
+            .with(Tone::Dim, format!("  {}", event_time(msg.at_ms)));
+        return Row::Human([header, Line::from("  ").with(Tone::Verbatim, excerpt())]);
     }
-    header = header
-        .with(Tone::Strong, format!("  {}", thread.channel))
-        .with(
-            kind_tone(thread.kind()),
-            format!("  [{} · {status}]", thread.kind()),
-        )
-        .with(Tone::Who, format!("  {}", msg.actor.name))
-        .with(Tone::Dim, format!("  {at}"));
-    let line = Line::from("  ").with(Tone::Verbatim, &excerpt);
-    let fields = Fields::new()
-        .with("board", alias)
-        .with("workspace", snap.binding.workspace.as_str())
-        .with("ref_name", snap.binding.ref_name.as_str())
-        .with("id", id)
-        .with("uid", msg.uid)
-        .with("thread_id", thread_id)
-        .with("thread_uid", thread.uid)
-        .with("is_root", msg.is_root())
-        .with("channel", thread.channel.as_str())
-        .with("kind", thread.kind())
-        .with("status", status)
-        .with("author", msg.actor.name.as_str())
-        .with("at_ms", u64_value(msg.at_ms))
-        .with("at", at)
-        .with("excerpt", excerpt)
-        .with("stale", snap.freshness.is_stale());
-    (fields.into_value(), [header, line])
+
+    let mut fields = Fields::new();
+    for &name in columns {
+        let value: Value = match name {
+            "board" => alias.into(),
+            "workspace" => snap.binding.workspace.as_str().into(),
+            "ref_name" => snap.binding.ref_name.as_str().into(),
+            "id" => id().into(),
+            "uid" => msg.uid.into(),
+            "thread_id" => thread_id().into(),
+            "thread_uid" => thread.uid.into(),
+            "is_root" => msg.is_root().into(),
+            "channel" => thread.channel.as_str().into(),
+            "kind" => thread.kind().into(),
+            "status" => thread.status().as_str().into(),
+            "author" => msg.actor.name.as_str().into(),
+            "at_ms" => u64_value(msg.at_ms),
+            "at" => event_time(msg.at_ms).into(),
+            "excerpt" => excerpt().into(),
+            "stale" => snap.freshness.is_stale().into(),
+            _ => continue,
+        };
+        fields.set(name, value);
+    }
+    Row::Json(fields.into_value())
 }
 
-pub(crate) fn search(ctx: &BoardContext, args: SearchArgs) -> Result<BoardCommandOutput, Failure> {
+pub(crate) fn search(
+    ctx: &BoardContext,
+    args: SearchArgs,
+    output: OutputMode,
+    columns: Option<&[String]>,
+) -> Result<BoardCommandOutput, Failure> {
     let selected = select_boards(ctx, &args.select)?;
     let mut skipped = selected.skipped;
     let mut warnings = selected.warnings;
     let mut names = Vec::new();
     let mut first_err = None;
     let mut stale = false;
-    let needle = args.text.as_deref().map(str::to_lowercase);
-    let mut matches = Matches::default();
+    let needle = args
+        .text
+        .as_deref()
+        .map(|text| normalize_sigma(text).to_lowercase());
+    let columns = columns.map(|names| names.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut matches = Matches {
+        output,
+        columns: columns.as_deref().unwrap_or(fields::SEARCH.fields[0]),
+        total: 0,
+        rows: BTreeMap::new(),
+    };
     for board in &selected.boards {
         match pull_for_read(board, args.pull, PullFallbackNotice::Detailed) {
             Ok(snap) => {
@@ -214,17 +253,21 @@ pub(crate) fn search(ctx: &BoardContext, args: SearchArgs) -> Result<BoardComman
 
     let count = matches.rows.len();
     let mut lines = Vec::new();
-    if let Some(target) = &args.target {
+    if output == OutputMode::Human
+        && let Some(target) = &args.target
+    {
         lines.push(Line::from(format!("Linked {target}")));
     }
-    let mut rows = Vec::with_capacity(count);
-    for (row, message) in matches.rows.into_values() {
-        lines.extend(message);
-        rows.push(row);
+    let mut rows = Vec::new();
+    for row in matches.rows.into_values() {
+        match row {
+            Row::Human(message) => lines.extend(message),
+            Row::Json(value) => rows.push(value),
+        }
     }
-    if count == 0 {
+    if output == OutputMode::Human && count == 0 {
         lines.push(Line::from("No matching board messages."));
-    } else if count < matches.total {
+    } else if output == OutputMode::Human && count < matches.total {
         let hidden = counted(matches.total - count, "more message", "more messages");
         lines.push(Line::from(format!(
             "{hidden} not shown (--limit 0 shows all)"
