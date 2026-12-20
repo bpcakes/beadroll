@@ -4,23 +4,30 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, DEFAULT_BOARD_REF, encode_board_event};
+use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 use beadroll_test_support::{Gate, wait_until};
 use rustix::fs::AtFlags;
 
-use super::tests::{install_board, locked_projection, test_settings_with_failpoints};
+use super::tests::{
+    install_team_board_with_default, locked_projection, test_settings_with_failpoints,
+};
 use super::*;
 use crate::settings::Settings;
+use crate::testing::id_at;
 
-fn id_at(ms: u64, seq: u16) -> EventId {
-    let raw: u128 = (u128::from(ms) << 80)
-        | (0x7u128 << 76)
-        | (u128::from(seq & 0x0fff) << 64)
-        | (0b10u128 << 62)
-        | u128::from(seq.wrapping_add(1));
-    EventId::from_u128(raw)
+const TRACK_READS: &str = "journal.before-read@always=sleep(0)";
+const PAST: i64 = 1_700_000_000;
+
+fn projection_settings(
+    home: &Path,
+    build: Option<&str>,
+    failpoints: Option<&str>,
+) -> Arc<Settings> {
+    let mut settings = test_settings_with_failpoints(home, failpoints);
+    Arc::make_mut(&mut settings).build = build.map(str::to_owned);
+    settings
 }
 
 fn setup_store(
@@ -28,26 +35,29 @@ fn setup_store(
     build: Option<&str>,
     failpoints: Option<&str>,
 ) -> (Arc<Settings>, BoardStore) {
-    let base = test_settings_with_failpoints(tmp.path(), failpoints);
-    let mut owned = (*base).clone();
-    owned.build = build.map(str::to_owned);
-    let settings = Arc::new(owned);
-    let (_, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefault,
-    );
+    let settings = projection_settings(tmp.path(), build, failpoints);
+    let (_, store) = install_team_board_with_default(&settings, SetDefault::MakeDefault);
     (settings, *store)
 }
 
-fn write_segment(store: &BoardStore, replica: ReplicaId, name: &str, bytes: &[u8]) {
+fn write_segment(store: &BoardStore, replica: ReplicaId, bytes: &[u8]) -> PathBuf {
     let seg_dir = store.workspace().events_dir.join(replica.as_str());
     std::fs::create_dir_all(&seg_dir).unwrap();
-    std::fs::write(seg_dir.join(name), bytes).unwrap();
+    let path = seg_dir.join("000001.jsonl");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn set_times(path: &Path, seconds: i64) {
+    let time = rustix::fs::Timespec {
+        tv_sec: seconds,
+        tv_nsec: 0,
+    };
+    let times = rustix::fs::Timestamps {
+        last_access: time,
+        last_modification: time,
+    };
+    rustix::fs::utimensat(rustix::fs::CWD, path, &times, AtFlags::empty()).unwrap();
 }
 
 #[test]
@@ -60,38 +70,10 @@ fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_cont
     );
     let r = ReplicaId::parse("aaaaaaaa").unwrap();
     let t1 = id_at(10_000, 1);
-    let ev1 = BoardEvent {
-        id: t1,
-        replica: r,
-        deps: vec![],
-        actor: ActorMeta::named("alice"),
-        op: BoardOp::ThreadOpen {
-            channel: "general".to_owned(),
-            body: "first".to_owned(),
-            kind: "fyi".to_owned(),
-            awaiting: vec![],
-        },
-    };
-    let line1 = encode_board_event(&ev1).unwrap();
-    write_segment(&store, r, "000001.jsonl", &line1);
+    let seg_path = write_segment(&store, r, &open_line(t1, r, "first"));
 
     // Backdate segment mtime so the cache file written next is strictly newer (settled).
-    let seg_path = store
-        .workspace()
-        .events_dir
-        .join(r.as_str())
-        .join("000001.jsonl");
-    let past = rustix::fs::Timestamps {
-        last_access: rustix::fs::Timespec {
-            tv_sec: 1_700_000_000,
-            tv_nsec: 0,
-        },
-        last_modification: rustix::fs::Timespec {
-            tv_sec: 1_700_000_000,
-            tv_nsec: 0,
-        },
-    };
-    rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
+    set_times(&seg_path, PAST);
 
     // 1. Readonly path replays without creating board-projection or temp files.
     let ro = load_board_projection_readonly(&store).unwrap();
@@ -130,43 +112,11 @@ fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_cont
 #[test]
 fn board_projection_unsettled_cache_runs_content_sum_while_settled_trusts_file_key() {
     let tmp = tempfile::tempdir().unwrap();
-    let (settings, store) = setup_store(
-        &tmp,
-        Some("build-v1"),
-        Some("journal.before-read@always=sleep(0)"),
-    );
+    let (settings, store) = setup_store(&tmp, Some("build-v1"), Some(TRACK_READS));
     let r = ReplicaId::parse("aaaaaaaa").unwrap();
     let t1 = id_at(12_000, 1);
-    let line1 = encode_board_event(&BoardEvent {
-        id: t1,
-        replica: r,
-        deps: vec![],
-        actor: ActorMeta::named("alice"),
-        op: BoardOp::ThreadOpen {
-            channel: "general".to_owned(),
-            body: "first".to_owned(),
-            kind: "fyi".to_owned(),
-            awaiting: vec![],
-        },
-    })
-    .unwrap();
-    write_segment(&store, r, "000001.jsonl", &line1);
-    let seg_path = store
-        .workspace()
-        .events_dir
-        .join(r.as_str())
-        .join("000001.jsonl");
-    let past = rustix::fs::Timestamps {
-        last_access: rustix::fs::Timespec {
-            tv_sec: 1_700_000_000,
-            tv_nsec: 0,
-        },
-        last_modification: rustix::fs::Timespec {
-            tv_sec: 1_700_000_000,
-            tv_nsec: 0,
-        },
-    };
-    rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
+    let seg_path = write_segment(&store, r, &open_line(t1, r, "first"));
+    set_times(&seg_path, PAST);
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let locked = locked_projection(&lock);
     assert_eq!(settings.failpoints.hits("journal.before-read"), 1);
@@ -184,13 +134,7 @@ fn board_projection_unsettled_cache_runs_content_sum_while_settled_trusts_file_k
         &locked,
     );
     std::fs::write(board_projection_path(&store), &forged).unwrap();
-    rustix::fs::utimensat(
-        rustix::fs::CWD,
-        board_projection_path(&store),
-        &past,
-        AtFlags::empty(),
-    )
-    .unwrap();
+    set_times(&board_projection_path(&store), PAST);
     let replayed = load_board_projection_readonly(&store).unwrap();
     assert_eq!(replayed.message(t1).unwrap().body, "first");
     assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
@@ -199,23 +143,7 @@ fn board_projection_unsettled_cache_runs_content_sum_while_settled_trusts_file_k
     let settled_sec = std::os::unix::fs::MetadataExt::ctime(&seg_meta)
         .max(std::os::unix::fs::MetadataExt::mtime(&seg_meta))
         + 10;
-    let newer = rustix::fs::Timestamps {
-        last_access: rustix::fs::Timespec {
-            tv_sec: settled_sec,
-            tv_nsec: 0,
-        },
-        last_modification: rustix::fs::Timespec {
-            tv_sec: settled_sec,
-            tv_nsec: 0,
-        },
-    };
-    rustix::fs::utimensat(
-        rustix::fs::CWD,
-        board_projection_path(&store),
-        &newer,
-        AtFlags::empty(),
-    )
-    .unwrap();
+    set_times(&board_projection_path(&store), settled_sec);
     let hit_settled = load_board_projection_readonly(&store).unwrap();
     assert_eq!(hit_settled.message(t1).unwrap().body, "first");
     assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
@@ -224,45 +152,13 @@ fn board_projection_unsettled_cache_runs_content_sum_while_settled_trusts_file_k
 #[test]
 fn board_projection_recovers_from_corrupt_cache_and_invalidates_valid_cache_on_build_mismatch() {
     let tmp = tempfile::tempdir().unwrap();
-    let (settings_v1, store_v1) = setup_store(
-        &tmp,
-        Some("build-v1"),
-        Some("journal.before-read@always=sleep(0)"),
-    );
+    let (settings_v1, store_v1) = setup_store(&tmp, Some("build-v1"), Some(TRACK_READS));
     let r = ReplicaId::parse("aaaaaaaa").unwrap();
     let t1 = id_at(15_000, 1);
-    let line1 = encode_board_event(&BoardEvent {
-        id: t1,
-        replica: r,
-        deps: vec![],
-        actor: ActorMeta::named("alice"),
-        op: BoardOp::ThreadOpen {
-            channel: "general".to_owned(),
-            body: "hello".to_owned(),
-            kind: "fyi".to_owned(),
-            awaiting: vec![],
-        },
-    })
-    .unwrap();
-    write_segment(&store_v1, r, "000001.jsonl", &line1);
+    let seg_path = write_segment(&store_v1, r, &open_line(t1, r, "hello"));
 
     // Seed a VALID build-v1 cache and confirm build-v1 hits it cleanly.
-    let seg_path = store_v1
-        .workspace()
-        .events_dir
-        .join(r.as_str())
-        .join("000001.jsonl");
-    let past = rustix::fs::Timestamps {
-        last_access: rustix::fs::Timespec {
-            tv_sec: 1_700_000_000,
-            tv_nsec: 0,
-        },
-        last_modification: rustix::fs::Timespec {
-            tv_sec: 1_700_000_000,
-            tv_nsec: 0,
-        },
-    };
-    rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
+    set_times(&seg_path, PAST);
     {
         let lock_v1 = store_v1.lock_ws(Deadline::Never, None).unwrap();
         let _ = locked_projection(&lock_v1);
@@ -272,11 +168,7 @@ fn board_projection_recovers_from_corrupt_cache_and_invalidates_valid_cache_on_b
     }
 
     // Starting from that VALID build-v1 cache, build-v2 MUST miss and replay from the journal.
-    let base_v2 =
-        test_settings_with_failpoints(tmp.path(), Some("journal.before-read@always=sleep(0)"));
-    let mut owned_v2 = (*base_v2).clone();
-    owned_v2.build = Some("build-v2".to_owned());
-    let settings_v2 = Arc::new(owned_v2);
+    let settings_v2 = projection_settings(tmp.path(), Some("build-v2"), Some(TRACK_READS));
     let store_v2 = BoardStore::open(
         Arc::clone(&settings_v2),
         store_v1.dir_name(),
@@ -311,21 +203,9 @@ fn board_projection_strips_torn_tail_and_rejects_symlink_segments() {
     let (_settings, store) = setup_store(&tmp, Some("build-v1"), None);
     let r = ReplicaId::parse("aaaaaaaa").unwrap();
     let t1 = id_at(20_000, 1);
-    let mut data = encode_board_event(&BoardEvent {
-        id: t1,
-        replica: r,
-        deps: vec![],
-        actor: ActorMeta::named("alice"),
-        op: BoardOp::ThreadOpen {
-            channel: "general".to_owned(),
-            body: "clean".to_owned(),
-            kind: "fyi".to_owned(),
-            awaiting: vec![],
-        },
-    })
-    .unwrap();
+    let mut data = open_line(t1, r, "clean");
     data.extend_from_slice(br#"{"v":2,"truncated":true"#);
-    write_segment(&store, r, "000001.jsonl", &data);
+    write_segment(&store, r, &data);
 
     // Torn tail is stripped on replay and NOT cached until repaired.
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
@@ -358,20 +238,8 @@ fn board_projection_loads_many_replicas_with_bounded_file_descriptors() {
     for i in 0..300u32 {
         let replica = ReplicaId::parse(&format!("{i:08x}")).unwrap();
         let tid = id_at(30_000 + u64::from(i), (i & 0x0fff) as u16);
-        let line = encode_board_event(&BoardEvent {
-            id: tid,
-            replica,
-            deps: vec![],
-            actor: ActorMeta::named("alice"),
-            op: BoardOp::ThreadOpen {
-                channel: "general".to_owned(),
-                body: format!("thread {i}"),
-                kind: "fyi".to_owned(),
-                awaiting: vec![],
-            },
-        })
-        .unwrap();
-        write_segment(&store, replica, "000001.jsonl", &line);
+        let line = open_line(tid, replica, &format!("thread {i}"));
+        write_segment(&store, replica, &line);
     }
 
     let open_fd_count = || -> usize {
@@ -426,7 +294,7 @@ fn readonly_projection_retries_when_committed_rekey_or_segment_unlink_races() {
     let (_settings, store) = setup_store(&tmp, Some("build-v1"), Some(&fp_rekey));
     let rep = store.initial_binding().replica;
     let tid = id_at(40_000, 1);
-    write_segment(&store, rep, "000001.jsonl", &open_line(tid, rep, "live"));
+    let seg_old = write_segment(&store, rep, &open_line(tid, rep, "live"));
 
     // 1. Attempt 1 sees active `.rekey-<rep>`, backs off, and attempt 2 pauses at the gate while
     //    promotion removes `.rekey-<rep>`; readonly load must retry cleanly and succeed.
@@ -456,11 +324,6 @@ fn readonly_projection_retries_when_committed_rekey_or_segment_unlink_races() {
         &store.initial_binding().generation,
     )
     .unwrap();
-    let seg_old = store
-        .workspace()
-        .events_dir
-        .join(rep.as_str())
-        .join("000001.jsonl");
     let new_rep = ReplicaId::parse("12345678").unwrap();
     let tid_new = id_at(40_001, 2);
     let line_new = open_line(tid_new, new_rep, "rekeyed");
@@ -479,7 +342,7 @@ fn readonly_projection_retries_when_committed_rekey_or_segment_unlink_races() {
         let mut tlock = bg_store.lock_transport(Deadline::Never, None).unwrap();
         let mut wlock = bg_store.lock_ws(Deadline::Never, None).unwrap();
         std::fs::remove_file(&seg_old).unwrap();
-        write_segment(&bg_store, new_rep, "000001.jsonl", &line_new);
+        write_segment(&bg_store, new_rep, &line_new);
         let mut next = wlock.binding().clone();
         next.replica = new_rep;
         next.binding_epoch += 1;
