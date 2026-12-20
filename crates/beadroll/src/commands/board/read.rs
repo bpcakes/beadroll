@@ -315,7 +315,7 @@ fn limit_notice(remaining: usize, one: &str, many: &str) -> Line {
     Line::from(format!("{remaining} not shown (--limit 0 shows all)"))
 }
 
-fn render_single_thread(
+pub(super) fn render_single_thread(
     alias: &str,
     snap: &ReadSnapshot,
     uid: EventId,
@@ -468,7 +468,7 @@ fn render_message(
     } else {
         let view = MessageView::full(&msg.body).checking(resolver);
         if let Some(report) = choice {
-            choices::present(report, &mut fields, lines);
+            choices::present(report, &msg.body, &mut fields, lines);
         } else {
             view.push_lines("    ", lines);
         }

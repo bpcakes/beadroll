@@ -1,16 +1,19 @@
 use std::ffi::OsStr;
 
 use beadroll_core::board::{ActionableTag, BoardProjection, BoardThread, HandoffKind};
+use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
-use beadroll_store::{BoardIdentity, BoardRequestScope};
+use beadroll_git::redact_urls_in_text;
+use beadroll_store::{BoardIdentity, BoardIdentityMode, BoardRequestScope};
+use beadroll_sync::{BoardStateValidator, pull_board_with_lock_wait};
 
 use super::read::read_for_caller;
 use super::{
-    BoardContext, PullFallbackNotice, PullMode, ReadSnapshot, SelectedBoard, display_message_id,
-    u64_value,
+    BoardContext, Freshness, PullFallbackNotice, PullMode, READ_PULL_LOCK_TIMEOUT, ReadSnapshot,
+    SelectedBoard, derive_identity, display_message_id, u64_value,
 };
-use crate::commands::{Failure, Line, OutputMode, Tone};
+use crate::commands::{ExitKind, Failure, Line, OutputMode, Tone};
 
 pub(super) struct RequestViewer {
     pub(super) identity: BoardIdentity,
@@ -51,6 +54,70 @@ pub(super) fn read_for_viewer(
             output,
         },
     ))
+}
+
+pub(super) fn read_for_review(
+    ctx: &BoardContext,
+    board: &SelectedBoard,
+    as_handle: Option<&OsStr>,
+) -> Result<(ReadSnapshot, RequestViewer), Failure> {
+    let replica = board.store.read_verified_binding()?.replica;
+    let identity = derive_identity(ctx, board, replica, as_handle, BoardIdentityMode::Write)?;
+    let pulled = pull_board_with_lock_wait(
+        &board.store,
+        &mut BoardStateValidator::new(),
+        READ_PULL_LOCK_TIMEOUT,
+    )
+    .map_err(|error| review_failure(&board.alias, error))?;
+    if pulled.binding.replica != replica {
+        return Err(Failure::new(
+            Code::ExpectationMismatch,
+            "The board identity changed during refresh. Review the current request again.",
+        ));
+    }
+    let mut warnings = Vec::new();
+    if !pulled.forks.is_empty() {
+        warnings.push(Failure::new(
+            Code::JournalFork,
+            format!(
+                "Remote board {} forked {} replica segment(s). Local copies were archived.",
+                board.alias,
+                pulled.forks.len()
+            ),
+        ));
+    }
+    Ok((
+        ReadSnapshot {
+            binding: pulled.binding,
+            projection: pulled.state.into_board_projection(),
+            freshness: Freshness::Fresh,
+            warnings,
+        },
+        RequestViewer {
+            identity,
+            output: OutputMode::Human,
+            scope: None,
+        },
+    ))
+}
+
+fn review_failure(alias: &str, error: beadroll_sync::Error) -> Failure {
+    let mut failure = Failure::from(error);
+    if failure.exit_kind() == ExitKind::Interrupted {
+        return failure;
+    }
+    failure.message = format!(
+        "Could not refresh board {alias} for review ({}). {}",
+        failure.code.as_str(),
+        redact_urls_in_text(&failure.message),
+    );
+    failure.raw = None;
+    let hint = failure.hint().map(redact_urls_in_text).unwrap_or_else(|| {
+        format!(
+            "Run `bead board sync --board {alias}` and review the current request before replying."
+        )
+    });
+    failure.with_hint(hint)
 }
 
 impl RequestViewer {

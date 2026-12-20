@@ -1,8 +1,14 @@
+use super::MessageView;
 use crate::commands::{Line, Tone};
 use beadroll_core::board::choice::ChoiceReport;
 use beadroll_core::json::Fields;
 
-pub(super) fn present(report: &ChoiceReport, fields: &mut Fields, lines: &mut Vec<Line>) {
+pub(super) fn present(
+    report: &ChoiceReport,
+    body: &str,
+    fields: &mut Fields,
+    lines: &mut Vec<Line>,
+) {
     match report {
         ChoiceReport::Matched { question, option }
         | ChoiceReport::Conflict { question, option } => {
@@ -42,5 +48,8 @@ pub(super) fn present(report: &ChoiceReport, fields: &mut Fields, lines: &mut Ve
                 "    This choice does not match the question.",
             ));
         }
+    }
+    if matches!(report, ChoiceReport::Mismatch | ChoiceReport::Unavailable) {
+        MessageView::literal(body).push_lines("    ", lines);
     }
 }

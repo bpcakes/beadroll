@@ -6,7 +6,9 @@ use beadroll_core::board::{ActorMeta, BoardOp, BoardProjection};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Cancel, Deadline};
-use beadroll_store::{BoardBinding, BoardStore, Fired, append_board_events_locked, uuid7};
+use beadroll_store::{
+    BoardBinding, BoardRegistryLock, BoardStore, Fired, append_board_events_locked, uuid7,
+};
 
 #[cfg(test)]
 pub(super) use publish::publish_after_append_for_test;
@@ -73,6 +75,7 @@ impl BoardWriteWarning {
 #[derive(Debug)]
 pub struct BoardWriteOutcome<T> {
     pub value: T,
+    pub synced_choice: Option<beadroll_core::board::choice::ChoiceReport>,
     pub event_id: Option<EventId>,
     pub short_id: Option<String>,
     pub checkpoints: Vec<EventId>,
@@ -214,7 +217,15 @@ pub fn try_mutate_board<T, E: From<Error>>(
     let (seeded, pull_fallback_error) = pre_write_pull(store, mode, effective_deadline)?;
 
     git_env.check().map_err(Error::from)?;
+    // A guarded write must keep its selected handle and board through the append.
+    let registry = (mode == BoardWriteMode::RequirePull)
+        .then(|| {
+            BoardRegistryLock::acquire(&store.workspace().settings, effective_deadline, cancel)
+        })
+        .transpose()
+        .map_err(Error::from)?;
     let local_step = append_under_ws_lock(store, actor, effective_deadline, cancel, build)?;
+    drop(registry);
 
     let mut warnings: Vec<BoardWriteWarning> = Vec::new();
     let (output, appended) = match local_step {

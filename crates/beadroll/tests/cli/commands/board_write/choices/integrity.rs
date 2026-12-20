@@ -115,3 +115,139 @@ fn a_malformed_choice_marker_keeps_the_ordinary_reply_semantics() {
     assert!(state["messages"][1].get("choice_status").is_none());
     assert_eq!(state["messages"][1]["body"].as_str(), Some(body.as_str()));
 }
+
+#[test]
+fn the_registry_selection_is_locked_through_a_guarded_append() {
+    use rustix::fs::{FlockOperation, flock};
+
+    let (sandbox, machine) = crate::fresh_this_build_machine("choices");
+    let cli = init_board_env(&sandbox, sandbox.root(), "guard", "ops");
+    let tid = &question(&cli, "bob");
+    let token = &request(&cli, tid, "bob");
+    let cmd = cli.pinned(
+        &machine,
+        choose(tid, "bob", "ship", token)
+            .into_iter()
+            .chain(["--json"]),
+    );
+    let (run, blocked) = Gate::new(&sandbox, "locked").run_at("board.after-append", cmd, || {
+        let file = std::fs::File::open(cli.store_path(layout::BOARD_REGISTRY_LOCK)).unwrap();
+        flock(&file, FlockOperation::NonBlockingLockExclusive)
+    });
+    run.assert_ok();
+    assert_eq!(blocked, Err(rustix::io::Errno::AGAIN));
+    assert_eq!(
+        super::parse_json(&run.stdout).unwrap()["choice_status"].as_str(),
+        Some("matches_question")
+    );
+}
+
+#[test]
+fn a_question_withdrawn_during_publication_does_not_confirm_a_handoff() {
+    use rustix::fs::{FlockOperation, flock};
+
+    let (sandbox, machine) = crate::fresh_this_build_machine("choices");
+    let cli = init_board_env(&sandbox, sandbox.root(), "retry", "ops");
+    let tid = &question(&cli, "bob");
+    let reader = super::BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
+    let remote = sandbox.root().join("retry.git");
+    reader.expect_json([
+        "board",
+        "join",
+        path_text(&remote),
+        "--alias",
+        "ops",
+        "--default",
+    ]);
+    let token = &request(&reader, tid, "bob");
+    let cmd = reader.pinned(
+        &machine,
+        choose(tid, "bob", "ship", token)
+            .into_iter()
+            .chain(["--json"]),
+    );
+    let (run, ()) = Gate::new(&sandbox, "publishing").run_at("push.before", cmd, || {
+        let file = std::fs::File::open(reader.store_path(layout::BOARD_REGISTRY_LOCK)).unwrap();
+        flock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
+        cli.expect_json(["board", "retract", tid, "--as", "alice"]);
+    });
+    run.assert_ok();
+    let doc = super::parse_json(&run.stdout).unwrap();
+    assert_eq!(doc["publication"].as_str(), Some("confirmed"));
+    assert_eq!(doc["choice_status"].as_str(), Some("unavailable"));
+    assert!(doc.get("choice").is_none());
+    assert!(doc["await_answered"].as_array().unwrap().is_empty());
+    assert!(
+        run.stderr.contains("EXPECTATION_MISMATCH"),
+        "{}",
+        run.stderr
+    );
+    let state = thread(&reader, tid);
+    assert_eq!(state["total_messages"].as_i64(), Some(2));
+    assert_eq!(state["messages"][1]["uid"], doc["uid"]);
+}
+
+#[test]
+fn rekey_preserves_a_choice_on_a_reply_and_its_parent_chain() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("choices");
+    let cli = init_board_env(&sandbox, sandbox.root(), "offline", "ops");
+    let root = cli.expect_json([
+        "board",
+        "post",
+        "release",
+        "Plan",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    let tid = root["uid"].as_str().unwrap();
+    cli.expect_json([
+        "board",
+        "reply",
+        tid,
+        "Release preview?",
+        "--as",
+        "alice",
+        "--to",
+        tid,
+        "--ask",
+        "bob",
+        "--option",
+        "ship=Release",
+        "--option",
+        "hold=Wait",
+        "--offline",
+    ]);
+    let run = cli
+        .pinned(
+            &machine,
+            choose(tid, "bob", "ship", &request(&cli, tid, "bob")),
+        )
+        .failpoints("publish.result=error(IO)")
+        .run_json();
+    run.assert_ok();
+    assert_eq!(
+        super::parse_json(&run.stdout).unwrap()["publication"].as_str(),
+        Some("unconfirmed")
+    );
+    let before = thread(&cli, tid);
+    assert_eq!(
+        cli.expect_json(["board", "rekey"])["reemitted"].as_i64(),
+        Some(3)
+    );
+    cli.expect_json(["board", "sync"]);
+    let list = cli.expect_json(["board", "read", "release", "--local"]);
+    let after = thread(&cli, list["threads"][0]["uid"].as_str().unwrap());
+    let messages = &after["messages"];
+    assert_eq!(messages.as_array().unwrap().len(), 3);
+    for n in 0..3 {
+        assert_ne!(before["messages"][n]["uid"], messages[n]["uid"]);
+        assert_eq!(before["messages"][n]["body"], messages[n]["body"]);
+    }
+    assert_eq!(messages[1]["reply_to_uid"], messages[0]["uid"]);
+    assert_eq!(messages[2]["choice"]["question_uid"], messages[1]["uid"]);
+    assert_eq!(
+        messages[2]["choice_status"].as_str(),
+        Some("matches_question")
+    );
+}

@@ -239,16 +239,20 @@ pub(crate) fn run(
         BoardCommand::Post => {
             call.execute(|ctx| board::post(ctx, write_args::post(ns, ctx, output_mode)?))
         }
-        BoardCommand::Reply if ns.text("choose").is_some() => {
-            call.execute(|ctx| choice::choose(ns, ctx, output_mode))
+        BoardCommand::Reply => {
+            choice::validate_reply_flags(ns)?;
+            call.execute(|ctx| {
+                if ns.text("choose").is_some() {
+                    return choice::choose(ns, ctx, output_mode);
+                }
+                let expected = args::opt_text(ns, "expect_request", "--expect-request")?;
+                let args = write_args::reply(ns, ctx, output_mode)?;
+                match expected {
+                    Some(token) => board::reviewed_reply(ctx, &args, &token),
+                    None => board::reply(ctx, args),
+                }
+            })
         }
-        BoardCommand::Reply => call.execute(|ctx| {
-            let args = write_args::reply(ns, ctx, output_mode)?;
-            match args::opt_text(ns, "expect_request", "--expect-request")? {
-                Some(token) => board::reviewed_reply(ctx, &args, &token),
-                None => board::reply(ctx, args),
-            }
-        }),
         BoardCommand::Ask => call.execute(|ctx| board::update_awaiting(ctx, write_args::ask(ns)?)),
         BoardCommand::Escalate => {
             call.execute(|ctx| board::update_awaiting(ctx, write_args::escalate(ns)?))

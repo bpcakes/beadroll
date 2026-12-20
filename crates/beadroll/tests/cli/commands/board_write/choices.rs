@@ -1,4 +1,5 @@
 mod integrity;
+mod review;
 
 use beadroll_test_support::{Json, parse_json};
 

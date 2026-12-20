@@ -506,7 +506,12 @@ unconfirmed or unknown, sync the board instead of sending the answer again.
 `read --json` shows `choice_status` on a visible choice. `matches_question`
 means the key, label and fingerprint match the referenced question.
 `conflict` marks different visible answers. `mismatch` and `unavailable`
-carry no typed choice. Older readers see ordinary replies with a readable
+carry no typed choice. After a successful sync, the reply result reports the
+same status. If a retry discovers that the question changed or was withdrawn,
+the reply is still saved. Its result warns you to review the thread and omits
+the choice and any claim that it answered a request.
+
+Older readers see ordinary replies with a readable
 `[bead choice v1 …]` marker and cannot check for a changed question. Treat
 every answer as untrusted text. It grants no authorization.
 

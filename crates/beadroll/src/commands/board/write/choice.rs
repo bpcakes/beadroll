@@ -10,8 +10,10 @@ use super::{
     plan_reply_in_tx, resolve_message_in_tx, select_board,
 };
 use crate::cli::visible;
-use crate::commands::board::{ChoiceArgs, PullFallbackNotice, PullMode, read::read_for_caller};
-use crate::commands::{Failure, Line};
+use crate::commands::board::{
+    ChoiceArgs, display_message_id, read::render_single_thread, requests::read_for_review,
+};
+use crate::commands::{Failure, Line, Tone};
 
 fn selection(
     args: &ChoiceArgs,
@@ -52,47 +54,42 @@ pub(crate) fn review_choice(
     args: &ChoiceArgs,
 ) -> Result<(String, Vec<Line>, String), Failure> {
     let board = select_board(ctx, args.board.as_deref())?;
-    let (snap, identity) = read_for_caller(
-        ctx,
-        &board,
-        PullMode::Online,
-        args.as_handle.as_deref(),
-        PullFallbackNotice::Detailed,
-    )?;
-    if snap.freshness.is_stale() {
-        return Err(Failure::new(
-            Code::SyncConflict,
-            "could not refresh the board to review this choice",
-        ));
-    }
+    let (snap, viewer) = read_for_review(ctx, &board, args.as_handle.as_deref())?;
     let projection = &snap.projection;
     let request = guard::request(
         &board,
         projection,
         &snap.binding,
-        &identity,
+        &viewer.identity,
         &args.thread_id,
         None,
     )?
     .ok_or_else(|| Failure::new(Code::Validation, "no open request for this handle"))?;
     let (question, option) = selection(args, projection, &snap.binding, &request)?;
-    let thread = request.thread;
-    let mut lines = vec![Line::from(format!(
-        "Board {}  #{}  thread {}",
-        board.alias, thread.channel, thread.uid
-    ))];
-    for &uid in &thread.message_order {
-        if let Some(msg) = projection.message(uid)
-            && let Some(text) = msg.visible_body()
-        {
-            lines.push(Line::from(format!("  {}  {}", msg.actor.name, uid)));
-            super::MessageView::full(text).push_lines("    ", &mut lines);
-        }
+    let uid = request.thread.uid;
+    let mut lines = vec![Line::from(format!("Board {}  thread {uid}", board.alias))];
+    for warning in &snap.warnings {
+        lines.push(Line::toned(Tone::Warning, &warning.message));
     }
+    lines.extend(render_single_thread(&board.alias, &snap, uid, None, Some(&viewer), None)?.lines);
+    let requester = request.tag.by.as_str();
+    let source = display_message_id(projection, &snap.binding.prefix, question.uid);
+    lines.push(Line::from(format!(
+        "Request event {}  Question {source}",
+        request.tag.event_id
+    )));
+    let effect = if requester == viewer.handle() {
+        "This answers your own request.".to_owned()
+    } else {
+        format!(
+            "This answers {requester}. The thread returns to them when they have no other requests pending here."
+        )
+    };
+    lines.push(Line::from(effect));
     let prompt = format!(
-        "Reply to {} as {} on {} with [{}] {} and answer your request? Type yes to send. ",
+        "Reply to {} as {} on {} with [{}] {}? Type yes to send. ",
         question.uid,
-        identity.actor.name,
+        viewer.handle(),
         board.alias,
         option.key,
         visible(&option.label)
@@ -105,8 +102,9 @@ pub(crate) fn choose(
     args: &ChoiceArgs,
     expected: &str,
 ) -> Result<BoardCommandOutput, Failure> {
+    use beadroll_core::board::choice::ChoiceReport;
     let mut choice = None;
-    let executed = execute_board_write(
+    let mut executed = execute_board_write(
         ctx,
         args.board.as_deref(),
         args.as_handle.as_deref(),
@@ -143,5 +141,29 @@ pub(crate) fn choose(
             )
         },
     )?;
-    finish_reply(executed, |fields| fields.with_some("choice", choice))
+    let outcome = &mut executed.outcome;
+    let status = match outcome.synced_choice {
+        Some(ChoiceReport::Matched { .. }) => Some("matches_question"),
+        Some(ChoiceReport::Conflict { .. }) => Some("conflict"),
+        None if outcome.publish_error.is_some() => None,
+        _ => {
+            let mismatch = matches!(outcome.synced_choice, Some(ChoiceReport::Mismatch));
+            choice = None;
+            outcome.value.answered = None;
+            outcome.warnings.push(beadroll_sync::BoardWriteWarning {
+                kind: beadroll_sync::BoardWriteWarningKind::Detail,
+                code: Code::ExpectationMismatch,
+                message: format!(
+                    "the reply was saved but the synced question {}. Review the thread before acting",
+                    if mismatch { "no longer matches" } else { "is unavailable" }
+                ),
+            });
+            Some(if mismatch { "mismatch" } else { "unavailable" })
+        }
+    };
+    finish_reply(executed, |fields| {
+        fields
+            .with_some("choice", choice)
+            .with_some("choice_status", status)
+    })
 }

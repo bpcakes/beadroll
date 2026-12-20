@@ -102,9 +102,18 @@ pub(crate) fn reviewed_reply(
             if item.tag.handoff == HandoffKind::Explicit
                 && projection.has_question_history(item.thread)
             {
+                if projection.question_for(item.thread, &item.tag).is_some() {
+                    return Err(Failure::new(
+                        Code::Validation,
+                        "use --choose KEY to answer a structured question",
+                    ));
+                }
                 return Err(Failure::new(
                     Code::Validation,
-                    "use --choose KEY to answer a structured question",
+                    "this request does not identify a single visible question with options",
+                )
+                .with_hint(
+                    "Review the full thread. Use a separate thread for each question or add context with --keep-awaiting without --expect-request.",
                 ));
             }
             if let Some(target) = &args.reply_to

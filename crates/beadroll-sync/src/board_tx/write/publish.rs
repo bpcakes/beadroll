@@ -34,6 +34,7 @@ pub(super) fn finish_noop<T>(
 ) -> BoardWriteOutcome<T> {
     let mut outcome = BoardWriteOutcome {
         value: output,
+        synced_choice: None,
         event_id: None,
         short_id: None,
         checkpoints: Vec::new(),
@@ -88,6 +89,7 @@ fn unconfirmed_append_outcome<T>(
 ) -> BoardWriteOutcome<T> {
     BoardWriteOutcome {
         value: output,
+        synced_choice: None,
         event_id: Some(appended.event_id),
         short_id: appended.short_id,
         checkpoints: appended.checkpoints,
@@ -160,8 +162,19 @@ pub(super) fn publish_after_append<T>(
                 .projection()
                 .message_short_id(&ex.binding.prefix, appended.event_id)
                 .or(appended.short_id);
+            let projection = ex.state.projection();
+            let synced_choice = if mode == BoardWriteMode::RequirePull
+                && let Some(message) = projection.message(appended.event_id)
+                && message.reply_to.is_some()
+                && let Some(thread) = projection.thread(message.thread_uid)
+            {
+                projection.choices(thread).remove(&appended.event_id)
+            } else {
+                None
+            };
             BoardWriteOutcome {
                 value: output,
+                synced_choice,
                 event_id: Some(appended.event_id),
                 short_id: synced_short_id,
                 checkpoints: appended.checkpoints,
@@ -205,6 +218,7 @@ fn failed_publish_outcome<T>(
     // ID so callers fall back to the unambiguous full UUID rather than a potentially ambiguous ID.
     BoardWriteOutcome {
         value: output,
+        synced_choice: None,
         event_id: Some(appended.event_id),
         short_id: None,
         checkpoints: appended.checkpoints,
