@@ -1,3 +1,5 @@
+use beadroll_git::REPO_LOCATION_ENV;
+
 use super::*;
 
 fn settings(vars: &[(&str, &str)]) -> Result<Settings, Error> {

@@ -130,46 +130,63 @@ pub(crate) fn append_config<'a>(
     Ok(vars)
 }
 
+impl Env {
+    pub fn vars_without_repo_location(&self) -> BTreeMap<OsString, OsString> {
+        self.vars()
+            .iter()
+            .filter(|(name, _)| {
+                !REPO_LOCATION_ENV
+                    .iter()
+                    .any(|gone| OsStr::new(gone) == *name)
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+
+    pub(crate) fn sync_vars(&self, git_dir: &Path) -> BTreeMap<OsString, OsString> {
+        let mut vars = self.vars_without_repo_location();
+        vars.insert("GIT_DIR".into(), git_dir.as_os_str().to_owned());
+        for (name, value) in [
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("LC_ALL", "C"),
+            ("GIT_AUTHOR_NAME", "bead"),
+            ("GIT_AUTHOR_EMAIL", "bead@localhost"),
+            ("GIT_COMMITTER_NAME", "bead"),
+            ("GIT_COMMITTER_EMAIL", "bead@localhost"),
+        ] {
+            vars.insert(name.into(), value.into());
+        }
+        vars
+    }
+}
+
+pub(crate) fn set_default_ssh(vars: &mut BTreeMap<OsString, OsString>) {
+    if !vars.contains_key(OsStr::new("GIT_SSH_COMMAND"))
+        && !vars.contains_key(OsStr::new("GIT_SSH"))
+    {
+        vars.insert("GIT_SSH_COMMAND".into(), DEFAULT_SSH_COMMAND.into());
+    }
+}
+
+pub(crate) fn sync_config<'a>() -> impl Iterator<Item = (&'a OsStr, &'a OsStr)> {
+    SYNC_REPO_CONFIG
+        .into_iter()
+        .map(|(key, value)| (OsStr::new(key), OsStr::new(value)))
+}
+
 pub fn sync_env(
     checkout: &Env,
     git_dir: &Path,
     carried: &[(OsString, OsString)],
 ) -> Result<Env, Error> {
-    let mut env: BTreeMap<OsString, OsString> = checkout
-        .vars()
-        .iter()
-        .filter(|(name, _)| {
-            !REPO_LOCATION_ENV
-                .iter()
-                .any(|gone| OsStr::new(gone) == *name)
-        })
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    let mut set = |name: &str, value: &OsStr| {
-        env.insert(name.into(), value.to_owned());
-    };
-    set("GIT_DIR", git_dir.as_os_str());
-    for (name, value) in [
-        ("GIT_TERMINAL_PROMPT", "0"),
-        ("LC_ALL", "C"),
-        ("GIT_AUTHOR_NAME", "bead"),
-        ("GIT_AUTHOR_EMAIL", "bead@localhost"),
-        ("GIT_COMMITTER_NAME", "bead"),
-        ("GIT_COMMITTER_EMAIL", "bead@localhost"),
-    ] {
-        set(name, OsStr::new(value));
-    }
-    let has = |name: &str| env.contains_key(OsStr::new(name));
-    if !has("GIT_SSH_COMMAND")
-        && !has("GIT_SSH")
-        && carried.iter().all(|(key, _)| key != "core.sshcommand")
-    {
-        env.insert("GIT_SSH_COMMAND".into(), DEFAULT_SSH_COMMAND.into());
+    let mut env = checkout.sync_vars(git_dir);
+    if carried.iter().all(|(key, _)| key != "core.sshcommand") {
+        set_default_ssh(&mut env);
     }
     let entries = carried
         .iter()
         .map(|(k, v)| (k.as_os_str(), v.as_os_str()))
-        .chain(SYNC_REPO_CONFIG.map(|(k, v)| (OsStr::new(k), OsStr::new(v))));
+        .chain(sync_config());
     checkout.with_vars(append_config(env, entries)?)
 }
 
@@ -235,6 +252,8 @@ mod tests {
         let base = checkout(&[
             ("GIT_DIR", "/elsewhere"),
             ("GIT_WORK_TREE", "/w"),
+            ("GIT_CONFIG", "/custom/config"),
+            ("GIT_NO_REPLACE_OBJECTS", "0"),
             ("GIT_CONFIG_COUNT", "1"),
             ("GIT_CONFIG_KEY_0", "user.name"),
             ("GIT_CONFIG_VALUE_0", "x"),
@@ -247,6 +266,8 @@ mod tests {
         let env = sync_env(&base, Path::new("/s/sync.git"), &carried).unwrap();
         assert_eq!(get(&env, "GIT_DIR"), Some("/s/sync.git"));
         assert_eq!(get(&env, "GIT_WORK_TREE"), None);
+        assert_eq!(get(&env, "GIT_CONFIG"), Some("/custom/config"));
+        assert_eq!(get(&env, "GIT_NO_REPLACE_OBJECTS"), None);
         assert_eq!(get(&env, "HOME"), Some("/h"));
         assert_eq!(get(&env, "LC_ALL"), Some("C"));
         assert_eq!(get(&env, "GIT_CONFIG_KEY_1"), Some("credential.helper"));
