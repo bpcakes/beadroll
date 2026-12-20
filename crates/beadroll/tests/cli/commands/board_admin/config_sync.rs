@@ -6,7 +6,7 @@ use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
 
 use super::super::board_fixture::{BoardCli, pinned_board};
 use super::{append_local_thread_at, board_settings, make_bare_remote};
-use crate::fixtures::{assert_fallback_ran, refuse_kept_reader};
+use crate::fixtures::{assert_tree_read, refuse_kept_reader};
 
 #[test]
 fn board_config_guards_uncertain_push_noop_ssh_invalid_board_and_broken_ambient_store() {
@@ -347,11 +347,9 @@ fn board_join_reads_the_manifest_and_event_tree_when_git_refuses_the_batch_reade
         joined["workspace"].as_str().unwrap(),
         init["workspace"].as_str().unwrap()
     );
-    let reads = assert_fallback_ran(&log, "board join");
     let events = git(
         ["rev-parse", "refs/beads/board:events"],
         Some(sandbox.origin()),
     );
-    let expected = format!("cat-file tree {}", events.trim());
-    assert!(reads.lines().any(|line| line == expected), "{reads}");
+    assert_tree_read(&log, events.trim());
 }
