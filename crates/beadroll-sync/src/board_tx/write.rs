@@ -224,7 +224,18 @@ pub fn try_mutate_board<T, E: From<Error>>(
         })
         .transpose()
         .map_err(Error::from)?;
-    let local_step = append_under_ws_lock(store, actor, effective_deadline, cancel, build)?;
+    let required_pull = match mode {
+        BoardWriteMode::RequirePull => seeded.as_ref(),
+        BoardWriteMode::Online | BoardWriteMode::Offline => None,
+    };
+    let local_step = append_under_ws_lock(
+        store,
+        actor,
+        effective_deadline,
+        cancel,
+        required_pull,
+        build,
+    )?;
     drop(registry);
 
     let mut warnings: Vec<BoardWriteWarning> = Vec::new();
@@ -298,7 +309,16 @@ fn pre_write_pull(
     }
     let mut pull_validator = BoardStateValidator::new();
     match pull_board(store, &mut pull_validator, effective_deadline) {
-        Ok(pulled) => Ok((Some(pulled.seeded_tip()), None)),
+        Ok(pulled) => {
+            if mode == BoardWriteMode::RequirePull {
+                store
+                    .workspace()
+                    .settings
+                    .failpoints
+                    .hit("board.after-required-pull");
+            }
+            Ok((Some(pulled.seeded_tip()), None))
+        }
         Err(err) if mode == BoardWriteMode::Online && is_pre_write_pull_fallback_inner(&err) => {
             Ok((None, Some(err)))
         }
@@ -311,9 +331,14 @@ fn append_under_ws_lock<T, E: From<Error>>(
     actor: &ActorMeta,
     effective_deadline: Deadline,
     cancel: Option<&Cancel>,
+    required_pull: Option<&SeededTip>,
     build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, E>,
 ) -> Result<LocalAppendStep<T>, E> {
     with_board_lock_deferred(store, effective_deadline, cancel, |ws_lock, deferred| {
+        // A rebind can change the endpoint without changing the replica.
+        if let Some(seed) = required_pull {
+            seed.verify_binding(ws_lock.binding())?;
+        }
         let proj_guard = deferred.board_projection_locked(ws_lock)?;
         let Some(projection) = proj_guard.as_ref() else {
             return Err(

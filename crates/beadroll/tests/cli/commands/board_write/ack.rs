@@ -1,3 +1,5 @@
+mod guard;
+
 use beadroll_test_support::{Gate, Json, Sandbox, json_find, parse_json, path_text};
 
 use super::super::board_hook::cursor_entries;

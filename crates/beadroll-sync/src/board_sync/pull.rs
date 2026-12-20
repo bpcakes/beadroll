@@ -53,6 +53,10 @@ impl SeededTip {
         self.binding.as_ref() == binding
     }
 
+    pub(crate) fn verify_binding(&self, binding: &BoardBinding) -> Result<(), Error> {
+        verify_binding_unchanged(binding, &self.binding)
+    }
+
     pub(super) fn tip(&self) -> &Oid {
         &self.tip
     }
