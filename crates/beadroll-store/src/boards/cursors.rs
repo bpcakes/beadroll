@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -7,7 +6,7 @@ use beadroll_core::board::{
     BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, CursorError, DeliveryCaps,
 };
 use beadroll_git::IoError;
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::AtFlags;
 
 use super::io::{
     dir_entry_names_at, is_hex16, open_existing_subdir_nofollow,
@@ -16,7 +15,7 @@ use super::io::{
 };
 use super::{BoardStore, BoardWsLock};
 use crate::error::Error;
-use crate::fs::{abandoned, flush_dir};
+use crate::fs::{abandoned, flush_dir, open_regular_at};
 use crate::layout;
 
 pub const SESSION_CURSOR_MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
@@ -246,16 +245,8 @@ fn prune_in_pinned_dir(
 }
 
 fn read_last_prune_ms(dir_fd: &OwnedFd) -> Option<u64> {
-    let fd = rustix::fs::openat(
-        dir_fd,
-        LAST_PRUNE_FILE,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .ok()?;
-    let file = File::from(fd);
-    let meta = file.metadata().ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_PRUNE_STAMP_BYTES {
+    let (file, meta) = open_regular_at(dir_fd, LAST_PRUNE_FILE, "prune stamp").ok()?;
+    if meta.len() > MAX_PRUNE_STAMP_BYTES {
         return None;
     }
     let mut text = String::new();

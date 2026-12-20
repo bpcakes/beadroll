@@ -10,7 +10,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::open_or_create_subdir_at;
+use crate::fs::{open_for_read_at, open_or_create_subdir_at, open_regular_at};
 
 pub(super) fn open_existing_dir_if_present(dir: &Path) -> Result<Option<OwnedFd>, Error> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -65,15 +65,6 @@ pub(super) fn read_regular_json_at(
         &dir_path.join(file_name),
         max_bytes,
     )
-}
-
-fn open_for_read_at(dir_fd: impl AsFd, name: &OsStr) -> io::Result<File> {
-    Ok(File::from(rustix::fs::openat(
-        dir_fd,
-        name,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )?))
 }
 
 pub(super) fn read_bounded_regular_at(
@@ -153,14 +144,7 @@ pub(super) fn open_pinned_regular_at(
     dir_fd: &OwnedFd,
     file_name: impl AsRef<OsStr>,
 ) -> Result<File, io::Error> {
-    let file = open_for_read_at(dir_fd, file_name.as_ref())?;
-    let meta = file.metadata()?;
-    if !meta.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "file is not a regular file",
-        ));
-    }
+    let (file, _) = open_regular_at(dir_fd, file_name, "file")?;
     Ok(file)
 }
 

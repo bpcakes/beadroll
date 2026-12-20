@@ -155,7 +155,6 @@ fn repair_board_tail_rejects_symlinks_directories_and_fifos() {
 
     let subdir = dir.path().join("000004.jsonl");
     std::fs::create_dir(&subdir).unwrap();
-    assert!(repair_board_tail(&subdir, &clock, &no_faults).is_err());
 
     let fifo = dir.path().join("000005.jsonl");
     assert!(
@@ -165,7 +164,16 @@ fn repair_board_tail_rejects_symlinks_directories_and_fifos() {
             .unwrap()
             .success()
     );
-    assert!(repair_board_tail(&fifo, &clock, &no_faults).is_err());
+    for path in [&subdir, &fifo] {
+        let err = repair_board_tail(path, &clock, &no_faults).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "board journal segment is not a regular file: {}",
+                path.display()
+            )
+        );
+    }
 }
 
 #[test]

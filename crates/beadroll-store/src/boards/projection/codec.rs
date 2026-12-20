@@ -4,8 +4,8 @@ use std::path::Path;
 
 use beadroll_core::board::{BOARD_PROJECTION_ENCODING, BoardProjection};
 use beadroll_core::projection::{ContentSum, sum};
-use rustix::fs::{Mode, OFlags};
 
+use crate::fs::open_regular;
 use crate::memo::FileKey;
 use crate::projection::parts::{Fields, read_part, write_text};
 
@@ -42,17 +42,7 @@ impl StoredBoardCache {
 }
 
 pub(super) fn read_cache_file(path: &Path) -> Option<StoredBoardCache> {
-    let fd = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .ok()?;
-    let mut file = File::from(fd);
-    let meta = file.metadata().ok()?;
-    if !meta.file_type().is_file() {
-        return None;
-    }
+    let (mut file, meta) = open_regular(path, "board projection").ok()?;
     let size = meta.len();
     let written = FileKey::of_meta(&meta)?.written();
     let mut header = [0u8; HEADER_LEN];
