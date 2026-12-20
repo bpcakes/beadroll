@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::WorkTip;
+use super::{Tip, WorkTip};
 use crate::id::EventId;
 use crate::json::Value;
 use crate::state::{ClaimKind, Knowledge};
@@ -13,10 +13,49 @@ pub(crate) struct PlacedTip {
 
 impl PlacedTip {
     pub(crate) fn new(event: EventId, place: Option<&Arc<Value>>) -> Option<Self> {
-        Some(Self {
+        TipUpdate::record(event, place)?.replacement(None)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TipUpdate<'a> {
+    Record(EventId, &'a Arc<Value>),
+    AdvanceSameBranch(&'a str, &'a Arc<Value>),
+}
+
+impl<'a> TipUpdate<'a> {
+    pub(crate) fn record(event: EventId, place: Option<&'a Arc<Value>>) -> Option<Self> {
+        let place = place?;
+        WorkTip::of(place)?;
+        Some(Self::Record(event, place))
+    }
+
+    pub(crate) fn advance_same_branch(place: Option<&'a Arc<Value>>) -> Option<Self> {
+        let place = place?;
+        Some(Self::AdvanceSameBranch(Tip::of(place)?.branch, place))
+    }
+
+    fn replacement(self, current: Option<&PlacedTip>) -> Option<PlacedTip> {
+        let (event, place) = match self {
+            Self::Record(event, place) => (event, place),
+            Self::AdvanceSameBranch(branch, place) => {
+                let current = current?;
+                if Tip::of(&current.place)?.branch != branch {
+                    return None;
+                }
+                (current.event, place)
+            }
+        };
+        Some(PlacedTip {
             event,
-            place: valid_work_tip(place)?,
+            place: Arc::clone(place),
         })
+    }
+
+    fn apply(self, target: &mut Option<PlacedTip>) {
+        if let Some(tip) = self.replacement(target.as_ref()) {
+            *target = Some(tip);
+        }
     }
 }
 
@@ -36,24 +75,6 @@ pub(crate) struct IssueWork {
     pub(crate) confirmed_claim: Option<EventId>,
     pub(crate) confirmed_endings: Vec<EventId>,
     pub(crate) released: Vec<ReleasedWork>,
-}
-
-fn valid_work_tip(place: Option<&Arc<Value>>) -> Option<Arc<Value>> {
-    place
-        .filter(|place| WorkTip::of(place).is_some())
-        .map(Arc::clone)
-}
-
-fn advance_placed_same_branch(existing: &mut PlacedTip, place: Option<&Arc<Value>>) {
-    let Some(current) = WorkTip::of(&existing.place).and_then(|tip| tip.branch) else {
-        return;
-    };
-    let Some(next) = valid_work_tip(place) else {
-        return;
-    };
-    if WorkTip::of(&next).and_then(|tip| tip.branch) == Some(current) {
-        existing.place = next;
-    }
 }
 
 impl IssueWork {
@@ -86,16 +107,8 @@ impl IssueWork {
         self.released.clear();
     }
 
-    pub(crate) fn record_confirmed(&mut self, event: EventId, place: Option<&Arc<Value>>) {
-        if let Some(tip) = PlacedTip::new(event, place) {
-            self.confirmed = Some(tip);
-        }
-    }
-
-    pub(crate) fn advance_confirmed_same_branch(&mut self, place: Option<&Arc<Value>>) {
-        if let Some(existing) = &mut self.confirmed {
-            advance_placed_same_branch(existing, place);
-        }
+    pub(crate) fn update_confirmed(&mut self, update: TipUpdate<'_>) {
+        update.apply(&mut self.confirmed);
     }
 
     pub(crate) fn take_confirmed(&mut self) -> Option<PlacedTip> {
@@ -122,51 +135,30 @@ impl IssueWork {
         }
     }
 
-    pub(crate) fn record_provisional(
-        &mut self,
-        claim_id: EventId,
-        event: EventId,
-        place: Option<&Arc<Value>>,
-    ) {
-        let Some(tip) = PlacedTip::new(event, place) else {
-            return;
-        };
-        match self
-            .provisional
+    fn provisional_index(&self, claim_id: EventId) -> Result<usize, usize> {
+        self.provisional
             .binary_search_by_key(&claim_id, |(id, _)| *id)
-        {
+    }
+
+    pub(crate) fn update_provisional(&mut self, claim_id: EventId, update: TipUpdate<'_>) {
+        match self.provisional_index(claim_id) {
             Ok(at) => {
-                if let Some((_, existing)) = self.provisional.get_mut(at) {
+                if let Some((_, existing)) = self.provisional.get_mut(at)
+                    && let Some(tip) = update.replacement(Some(existing))
+                {
                     *existing = tip;
                 }
             }
-            Err(at) => self.provisional.insert(at, (claim_id, tip)),
-        }
-    }
-
-    pub(crate) fn advance_provisional_same_branch(
-        &mut self,
-        claim_id: EventId,
-        place: Option<&Arc<Value>>,
-    ) {
-        let Ok(at) = self
-            .provisional
-            .binary_search_by_key(&claim_id, |(id, _)| *id)
-        else {
-            return;
-        };
-        if let Some((_, existing)) = self.provisional.get_mut(at) {
-            advance_placed_same_branch(existing, place);
+            Err(at) => {
+                if let Some(tip) = update.replacement(None) {
+                    self.provisional.insert(at, (claim_id, tip));
+                }
+            }
         }
     }
 
     pub(crate) fn take_provisional(&mut self, claim_id: EventId) -> Option<PlacedTip> {
-        let Ok(at) = self
-            .provisional
-            .binary_search_by_key(&claim_id, |(id, _)| *id)
-        else {
-            return None;
-        };
+        let at = self.provisional_index(claim_id).ok()?;
         Some(self.provisional.remove(at).1)
     }
 
@@ -230,35 +222,15 @@ impl IssueWork {
         }
     }
 
-    pub(crate) fn record_released_if_owner(
+    pub(crate) fn update_released_if_owner(
         &mut self,
-        event: EventId,
         who: &str,
-        place: Option<&Arc<Value>>,
+        update: TipUpdate<'_>,
         mut seen: impl FnMut(EventId) -> bool,
     ) {
-        let Some(tip) = PlacedTip::new(event, place) else {
-            return;
-        };
         for released in &mut self.released {
             if *released.owner == *who && seen(released.event) {
-                released.tip = Some(tip.clone());
-            }
-        }
-    }
-
-    pub(crate) fn advance_released_same_branch(
-        &mut self,
-        who: &str,
-        place: Option<&Arc<Value>>,
-        mut seen: impl FnMut(EventId) -> bool,
-    ) {
-        for released in &mut self.released {
-            if *released.owner == *who
-                && seen(released.event)
-                && let Some(existing) = &mut released.tip
-            {
-                advance_placed_same_branch(existing, place);
+                update.apply(&mut released.tip);
             }
         }
     }
@@ -285,10 +257,7 @@ impl IssueWork {
     }
 
     pub(crate) fn provisional_place(&self, claim_id: EventId) -> Option<&Value> {
-        let at = self
-            .provisional
-            .binary_search_by_key(&claim_id, |(id, _)| *id)
-            .ok()?;
+        let at = self.provisional_index(claim_id).ok()?;
         self.provisional.get(at).map(|(_, tip)| tip.place.as_ref())
     }
 }

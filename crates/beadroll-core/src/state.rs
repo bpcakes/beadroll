@@ -53,7 +53,7 @@ pub(crate) use small::IdSet;
 pub use small::{IdMap, VecMap};
 pub use texts::{ContentSum, Stored, TextPlace, Texts, TextsGeneration, is_text};
 pub use tips::{ClaimLocation, Tip, WorkTip};
-pub(crate) use tips::{IssueWork, PlacedTip, ReleasedWork};
+pub(crate) use tips::{IssueWork, PlacedTip, ReleasedWork, TipUpdate};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integrity {

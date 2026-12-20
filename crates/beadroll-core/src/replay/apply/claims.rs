@@ -47,7 +47,9 @@ pub(super) fn claim(
     let who = c.who;
     if claiming.provisional() {
         if c.claim.is_some_and(Held::owns_work) {
-            issue.work.record_confirmed(c.eid, c.place);
+            if let Some(update) = c.record_tip() {
+                issue.work.update_confirmed(update);
+            }
         } else {
             remove_provisional_for_owner(issue, who);
             issue.provisional_claims.push(Provisional {
@@ -58,7 +60,9 @@ pub(super) fn claim(
                 thread: actor_name(c, "thread"),
                 where_: c.place.cloned(),
             });
-            issue.work.record_provisional(c.eid, c.eid, c.place);
+            if let Some(update) = c.record_tip() {
+                issue.work.update_provisional(c.eid, update);
+            }
             if c.claim.is_none() {
                 c.write_status(issue, "in_progress", None, &[]);
             }
@@ -112,8 +116,8 @@ pub(super) fn claim(
             event: c.eid,
         });
         return Ok(false);
-    } else {
-        issue.work.record_confirmed(c.eid, c.place);
+    } else if let Some(update) = c.record_tip() {
+        issue.work.update_confirmed(update);
     }
     Ok(true)
 }
@@ -145,8 +149,11 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
                 .confirmed
                 .as_ref()
                 .is_some_and(|tip| !c.k.saw_at(c.at, tip.event));
-        if held.mine && !keeps_unseen_tip {
-            issue.work.record_confirmed(c.eid, c.place);
+        if held.mine
+            && !keeps_unseen_tip
+            && let Some(update) = c.record_tip()
+        {
+            issue.work.update_confirmed(update);
         }
         let tip = issue.work.take_confirmed();
         end_claim(c, issue, ClaimEnding::Release, ending.reason.as_deref());
