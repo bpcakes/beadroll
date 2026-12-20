@@ -261,7 +261,10 @@ fn inbox_hint(
             let next = if plan.limited_by_count {
                 format!("Run `{rerun} --peek --limit 0` to remove the item limit.")
             } else {
-                "The 32 KiB body budget was reached. Remove --peek when ready to mark these items as read.".to_owned()
+                format!(
+                    "The 32 KiB body budget was reached. Run `{rerun} --limit {}` when ready to mark a batch as read.",
+                    plan.items.len()
+                )
             };
             format!("{remaining} (--peek did not advance your cursor). {next}")
         }

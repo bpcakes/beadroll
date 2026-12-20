@@ -185,6 +185,11 @@ fn assert_truncated_inbox_preview(cli: &BoardCli<'_>, tid: &str) {
     assert!(preview.stdout.contains("1 more unread item ("));
     assert!(preview.stdout.contains("32 KiB body budget"));
     assert!(!preview.stdout.contains("--limit 0"));
+    assert!(
+        preview
+            .stdout
+            .contains("`bead board inbox --all-boards --as georg --limit 1`")
+    );
     assert!(preview.stdout.contains(&format!(
         "[truncated; run `bead board read --thread {tid} --board beta --local`"
     )));
@@ -226,9 +231,16 @@ fn inbox_peek_only_recommends_a_higher_limit_if_the_next_body_fits() {
     preview.assert_ok();
     assert!(preview.stdout.contains("32 KiB body budget"));
     assert!(!preview.stdout.contains("--limit 0"));
+    let rerun = "bead board inbox --board team --as bob --local --limit 1";
+    assert!(preview.stdout.contains(&format!("`{rerun}`")));
     let unlimited = cli.expect_json(inbox.into_iter().chain(["--limit", "0"]));
     assert_eq!(unlimited["delivered"].as_i64(), Some(1));
     assert_eq!(unlimited["has_more"], Json::Bool(true));
+    let first = cli.expect_json(rerun.split_whitespace().skip(1));
+    assert_eq!(first["items"], unlimited["items"]);
+    assert_eq!(first["peek"], Json::Bool(false));
+    let next = cli.expect_json(inbox);
+    assert_eq!(next["items"][0]["body"].as_str(), Some("more"));
 }
 
 #[test]
