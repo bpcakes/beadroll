@@ -369,6 +369,25 @@ mod tests {
     }
 
     #[test]
+    fn absence_requires_diagnostics_specific_to_the_probe_and_no_other_errors() {
+        let revision =
+            b"trace: reading config\n  FATAL: ambiguous argument HEAD\nerror: missing object\n";
+        assert!(is_absent_ref_stderr(revision));
+        assert!(!is_absent_tree_stderr(revision));
+        let tree = b"Error: unable to read tree\nfatal: bad object HEAD\n";
+        assert!(is_absent_tree_stderr(tree));
+        assert!(!is_absent_ref_stderr(tree));
+        for stderr in [
+            b"trace: missing object\n".as_slice(),
+            b"fatal: bad object HEAD\nerror: unable to read config\n",
+            b"error: missing object\nfatal: bad object header\n",
+        ] {
+            assert!(!is_absent_tree_stderr(stderr));
+            assert!(!is_absent_ref_stderr(stderr));
+        }
+    }
+
+    #[test]
     fn committed_probe_classifiers_separate_absent_objects_from_operational_errors() {
         assert!(is_absent_tree_stderr(
             b"fatal: Not a valid object name HEAD\n"
