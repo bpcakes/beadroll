@@ -207,10 +207,12 @@ pub(crate) fn run(
         BoardCommand::Config => call.execute(|ctx| board::config(ctx, args::config(ns)?)),
         BoardCommand::List => call.execute(|ctx| board::list(ctx, args::list(ns))),
         BoardCommand::Leave => call.execute(|ctx| board::leave(ctx, args::leave(ns)?)),
-        BoardCommand::Sync => call.execute(|ctx| board::sync(ctx, args::sync(ns)?)),
+        BoardCommand::Sync => call.execute(|ctx| board::sync(ctx, args::parse_board_select(ns)?)),
         BoardCommand::Rekey => call.execute(|ctx| board::rekey(ctx, args::rekey(ns)?)),
         BoardCommand::Whoami => call.execute(|ctx| board::whoami(ctx, args::whoami(ns)?)),
-        BoardCommand::Doctor => call.execute(|ctx| board::doctor(ctx, args::doctor(ns)?)),
+        BoardCommand::Doctor => {
+            call.execute(|ctx| board::doctor(ctx, args::parse_board_select(ns)?))
+        }
         BoardCommand::Pending => call.execute(|ctx| board::pending(ctx, args::pending(ns)?)),
         BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
         BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),

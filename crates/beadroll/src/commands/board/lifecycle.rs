@@ -80,13 +80,10 @@ fn transition_status(
             .with(Tone::Plain, format!(" {verb} "))
             .with(Tone::Id, thread_short)
     } else {
-        Line::toned(
-            Tone::Dim,
-            format!(
-                "Thread {thread_short} is already {}",
-                target_status.as_str()
-            ),
-        )
+        Line::from(format!(
+            "Thread {thread_short} is already {}",
+            target_status.as_str()
+        ))
     };
     Ok(transition_reply(&executed, fields, line, args.reason))
 }
@@ -221,14 +218,13 @@ pub(crate) fn retract(
         (true, RetractState::Active) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Restored ")
             .with(Tone::Id, &planned.msg_short),
-        (false, RetractState::Retracted) => Line::toned(
-            Tone::Dim,
-            format!("Message {} is already retracted", planned.msg_short),
-        ),
-        (false, RetractState::Active) => Line::toned(
-            Tone::Dim,
-            format!("Message {} is already active", planned.msg_short),
-        ),
+        (false, RetractState::Retracted) => Line::from(format!(
+            "Message {} is already retracted",
+            planned.msg_short
+        )),
+        (false, RetractState::Active) => {
+            Line::from(format!("Message {} is already active", planned.msg_short))
+        }
     };
     Ok(transition_reply(&executed, fields, line, args.reason))
 }

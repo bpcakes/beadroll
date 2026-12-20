@@ -1,3 +1,4 @@
+mod report;
 mod ssh;
 
 use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_REF, TroubleKind};
@@ -6,8 +7,9 @@ use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, inspect_recovery_artifacts, load_board_snapshot_readonly,
 };
 
-use super::{BoardCommandOutput, BoardContext, DoctorArgs, safe_remote, select_board, u64_value};
-use crate::commands::{Failure, Line, Reply, Tone};
+use super::{BoardContext, SelectedBoard, safe_remote, u64_value};
+use crate::commands::{Failure, Tone, counted};
+pub(crate) use report::doctor;
 
 const FUTURE_STAMP_TOLERANCE_MS: u64 = 5 * 60 * 1_000;
 
@@ -96,8 +98,10 @@ impl CheckEntry {
     }
 }
 
-pub(crate) fn doctor(ctx: &BoardContext, args: DoctorArgs) -> Result<BoardCommandOutput, Failure> {
-    let selected = select_board(ctx, args.board.as_deref())?;
+fn inspect(
+    ctx: &BoardContext,
+    selected: &SelectedBoard,
+) -> Result<(BoardBinding, Vec<CheckEntry>), Failure> {
     let snapshot_result = match load_board_snapshot_readonly(&selected.store) {
         Ok(pair) => Ok(pair),
         Err(beadroll_store::Error::Cancelled) => {
@@ -123,52 +127,9 @@ pub(crate) fn doctor(ctx: &BoardContext, args: DoctorArgs) -> Result<BoardComman
         &mut checks,
     );
     ssh::check_ssh_config(ctx, &binding, &mut checks)?;
-    ssh::check_checkout_config(ctx, &selected.store, &binding, &mut checks)?;
+    ssh::check_checkout_config(ctx, selected, &binding, &mut checks)?;
 
-    let ok_count = checks
-        .iter()
-        .filter(|c| c.status == CheckStatus::Ok)
-        .count();
-    let warn_count = checks
-        .iter()
-        .filter(|c| c.status == CheckStatus::Warn)
-        .count();
-    let error_count = checks
-        .iter()
-        .filter(|c| c.status == CheckStatus::Error)
-        .count();
-    let healthy = error_count == 0;
-
-    let check_values: Vec<Value> = checks.iter().map(CheckEntry::to_value).collect();
-    let summary = Fields::new()
-        .with("ok", ok_count as i64)
-        .with("warn", warn_count as i64)
-        .with("error", error_count as i64)
-        .into_value();
-    let result = Fields::new()
-        .with("alias", selected.alias.as_str())
-        .with("workspace", binding.workspace.as_str())
-        .with("dir", selected.store.dir_name())
-        .with("healthy", healthy)
-        .with("checks", check_values)
-        .with("summary", summary)
-        .into_value();
-
-    let mut lines = vec![
-        Line::toned(Tone::Heading, format!("Board doctor: {}", selected.alias)).with(
-            Tone::Dim,
-            format!(" ({}, {})", binding.workspace, selected.store.dir_name()),
-        ),
-    ];
-    for check in &checks {
-        lines.push(
-            Line::toned(Tone::Plain, "  ")
-                .with(check.status.tone(), check.status.glyph())
-                .with(Tone::Strong, format!(" {}: ", check.name))
-                .with(Tone::Plain, &check.message),
-        );
-    }
-    Ok(BoardCommandOutput::ok(Reply::new(result, lines)))
+    Ok((binding, checks))
 }
 
 fn check_binding(alias: &str, binding: &BoardBinding) -> CheckEntry {
@@ -204,11 +165,9 @@ fn check_binding(alias: &str, binding: &BoardBinding) -> CheckEntry {
             .with("remote", safe_remote(binding))
             .with(
                 "ssh_command",
-                match &binding.ssh_command {
-                    Some(cmd) => Value::from(cmd.as_str()),
-                    None => Value::Null,
-                },
+                binding.ssh_command.as_ref().map(|_| "<redacted>"),
             )
+            .with("ssh_command_pinned", binding.ssh_command.is_some())
             .into_value(),
     )
 }
@@ -224,14 +183,18 @@ fn check_meta_and_artifacts(
             if meta.published_state.is_none() && meta.last_sync.is_none() {
                 checks.push(CheckEntry::warn(
                     "meta",
-                    "meta.json has no recorded sync state yet; run `bead board sync`",
+                    format!("No sync state recorded in meta.json. Run `bead board sync --board {alias}`."),
                 ));
             } else if meta
                 .published_state
                 .as_ref()
                 .is_some_and(|ps| ps.matches_binding(binding))
             {
-                let sync_note = meta.last_sync.as_deref().unwrap_or("never synced");
+                let sync_note = meta
+                    .last_sync
+                    .as_deref()
+                    .map(sync_time)
+                    .unwrap_or_else(|| "never synced".to_owned());
                 checks.push(CheckEntry::ok(
                     "meta",
                     format!("meta.json valid (last sync: {sync_note})"),
@@ -260,8 +223,8 @@ fn check_meta_and_artifacts(
                 CheckEntry::warn(
                     "artifacts",
                     format!(
-                        "{} recovery artifact(s) present: {}",
-                        artifacts.len(),
+                        "{} present: {}",
+                        counted(artifacts.len(), "recovery artifact", "recovery artifacts"),
                         artifacts.join(", ")
                     ),
                 )
@@ -275,6 +238,16 @@ fn check_meta_and_artifacts(
             ));
         }
     }
+}
+
+fn sync_time(stamp: &str) -> String {
+    if let Some(seconds) = stamp.strip_suffix('Z')
+        && seconds.len() == 19
+        && beadroll_core::time::parse_timestamp_nanos(stamp).is_some()
+    {
+        return format!("{seconds}.000Z");
+    }
+    stamp.to_owned()
 }
 
 fn check_projection_and_stamps(
@@ -316,17 +289,21 @@ fn check_projection_and_stamps(
         checks.push(CheckEntry::warn(
             "chain",
             format!(
-                "{} foreign replica(s) have chain breaks",
-                projection.chain_breaks().len()
+                "chain breaks on {}",
+                counted(
+                    projection.chain_breaks().len(),
+                    "foreign replica",
+                    "foreign replicas"
+                )
             ),
         ));
     } else {
         checks.push(CheckEntry::ok(
             "chain",
             format!(
-                "journal chain intact ({} placed event(s), {} thread(s))",
-                projection.ancestry().len(),
-                projection.threads().len()
+                "journal chain intact ({}, {})",
+                counted(projection.ancestry().len(), "placed event", "placed events"),
+                counted(projection.threads().len(), "thread", "threads")
             ),
         ));
     }
@@ -338,8 +315,8 @@ fn check_projection_and_stamps(
             CheckEntry::warn(
                 "pending",
                 format!(
-                    "{} event(s) waiting on missing dependencies",
-                    projection.pending().len()
+                    "{} waiting on missing dependencies",
+                    counted(projection.pending().len(), "event", "events")
                 ),
             )
             .with_details(
@@ -375,7 +352,8 @@ fn check_diagnostics(
             CheckEntry::warn(
                 "diagnostics",
                 format!(
-                    "replay recorded {invalid} invalid, {quarantined} quarantined, {flaws} flaw diagnostic(s)"
+                    "replay recorded {invalid} invalid, {quarantined} quarantined, {}",
+                    counted(flaws, "flaw", "flaws")
                 ),
             )
             .with_details(
@@ -413,7 +391,8 @@ fn check_future_stamps(
             CheckEntry::warn(
                 "future_stamps",
                 format!(
-                    "{future_count} placed event(s) stamped more than 5 minutes in the future (max skew: {max_skew_secs}s)"
+                    "{} stamped more than 5 minutes in the future (max skew: {max_skew_secs}s)",
+                    counted(future_count, "placed event", "placed events")
                 ),
             )
             .with_details(

@@ -35,6 +35,26 @@ pub enum ForceMode {
 pub struct LeaveOutcome {
     pub dir: String,
     pub alias: Option<String>,
+    pub default_cleared: bool,
+    pub remaining: Vec<String>,
+}
+
+impl LeaveOutcome {
+    fn for_removal(dir: String, alias: Option<String>, registry: &BoardRegistry) -> Self {
+        let default_cleared = alias.is_some() && alias == registry.default;
+        let remaining = registry
+            .boards
+            .keys()
+            .filter(|name| Some(*name) != alias.as_ref())
+            .cloned()
+            .collect();
+        Self {
+            dir,
+            alias,
+            default_cleared,
+            remaining,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -102,14 +122,12 @@ pub fn leave_alias(
             "board alias {alias:?} is not joined"
         )));
     };
-    if registry.default.as_deref() == Some(alias) {
+    let outcome = LeaveOutcome::for_removal(removed.dir, Some(alias.to_owned()), &registry);
+    if outcome.default_cleared {
         registry.default = None;
     }
     reg_lock.save(&registry, &settings.failpoints)?;
-    Ok(LeaveOutcome {
-        dir: removed.dir,
-        alias: Some(alias.to_owned()),
-    })
+    Ok(outcome)
 }
 
 fn resolve_forget_target(
@@ -282,6 +300,7 @@ pub fn forget_board(
     let mut registry = reg_lock.load()?;
     let (dir_name, expected_generation, alias) =
         resolve_forget_target(reg_lock.boards_dir(), &registry, target)?;
+    let outcome = LeaveOutcome::for_removal(dir_name.clone(), alias.clone(), &registry);
     let store_dir = reg_lock.boards_dir().join(&dir_name);
 
     // If a prior crash left a dangling alias after store_dir disappeared, clean up registry.json.
@@ -291,14 +310,11 @@ pub fn forget_board(
     ) {
         if let Some(ref alias_name) = alias {
             registry.boards.remove(alias_name);
-            if registry.default.as_deref() == Some(alias_name.as_str()) {
+            if outcome.default_cleared {
                 registry.default = None;
             }
             reg_lock.save(&registry, &settings.failpoints)?;
-            return Ok(LeaveOutcome {
-                dir: dir_name,
-                alias,
-            });
+            return Ok(outcome);
         }
         return Err(Error::NotJoined(format!(
             "board store {dir_name:?} no longer exists"
@@ -363,8 +379,5 @@ pub fn forget_board(
     if std::fs::remove_dir_all(&retired_dir).is_ok() {
         let _ = flush_parent(&retired_dir, &settings.failpoints);
     }
-    Ok(LeaveOutcome {
-        dir: dir_name,
-        alias,
-    })
+    Ok(outcome)
 }

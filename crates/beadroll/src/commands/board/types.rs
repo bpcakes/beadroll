@@ -154,11 +154,6 @@ pub(crate) struct LeaveArgs {
 }
 
 #[derive(Debug)]
-pub(crate) struct SyncArgs {
-    pub(crate) board: Option<String>,
-}
-
-#[derive(Debug)]
 pub(crate) struct RekeyArgs {
     pub(crate) board: Option<String>,
     pub(crate) force: ForceMode,
@@ -168,11 +163,6 @@ pub(crate) struct RekeyArgs {
 pub(crate) struct WhoamiArgs {
     pub(crate) board: Option<String>,
     pub(crate) as_handle: Option<OsString>,
-}
-
-#[derive(Debug)]
-pub(crate) struct DoctorArgs {
-    pub(crate) board: Option<String>,
 }
 
 #[derive(Debug)]
