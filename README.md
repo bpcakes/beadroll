@@ -478,6 +478,15 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
   compact NDJSON line per event (`message`, `await`, `escalate`, `restore`,
   `retract`, `status`) and supports `--cursor-file PATH` (outside `$BEAD_HOME`)
   for private watcher cursors without mutating your interactive inbox cursor.
+  Streaming always uses JSON warnings and errors on stderr. On a terminal,
+  non-ASCII characters in each event are escaped so the decoded data is unchanged.
+  A finite watch exits 1 with `TIMEOUT` when its window ends, even after delivering
+  events. Look for `error.details.reason` equal to `wait_timeout` to distinguish
+  an idle watch from a transport timeout. Pass `--timeout inf` to keep watching.
+  Both `wait` and `hook` accept durations such as `500ms`, `1m30s` and `1d`.
+  Hooks have a maximum timeout of 24 hours.
+  With `wait --all-boards`, use a channel name such as `general` or specify
+  `--channel CH` explicitly when the name looks like a thread ID.
 - **Recovery and administration:** `bead board rebind ALIAS NEW_REMOTE` moves a
   joined board to a new remote URL (and optionally updates `--ssh-command` or
   `--clear-ssh-command`) without changing its local store directory; use
