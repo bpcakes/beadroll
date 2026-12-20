@@ -16,54 +16,54 @@ pub(super) enum ProbePolicy {
     PropagateErrors,
 }
 
-pub(crate) fn is_diagnostic_line(line: &str) -> bool {
-    let lower = line.trim_start().to_ascii_lowercase();
-    lower.starts_with("error:") || lower.starts_with("fatal:")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MissingEvidence {
+    None,
+    SawMissingMarker,
+}
+
+fn diagnostic_lines(text: &str) -> impl Iterator<Item = String> {
+    text.lines()
+        .map(|line| line.trim_start().to_ascii_lowercase())
+        .filter(|line| line.starts_with("error:") || line.starts_with("fatal:"))
 }
 
 pub(crate) fn is_corruption_stderr(stderr: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(stderr);
-    text.lines().any(|line| {
-        if !is_diagnostic_line(line) {
-            return false;
-        }
-        let lower = line.trim_start().to_ascii_lowercase();
-        lower.contains("corrupt")
-            || lower.contains("inflate")
-            || lower.contains("checksum")
-            || lower.contains("packfile")
-            || lower.contains("sha1 mismatch")
-            || lower.contains("sha256 mismatch")
-            || lower.contains("hash mismatch")
-            || lower.contains("wrong type")
-            || lower.contains("not a commit")
-            || lower.contains("unknown object type")
-            || lower.contains("object file")
-            || lower.contains("object directory")
-            || lower.contains("bad object header")
-            || lower.contains("unable to unpack")
-            || lower.contains("garbage at end of loose object")
-            || lower.contains("bad packed object")
-            || lower.contains("pack has bad object")
-            || lower.contains("failed to read delta base")
-            || lower.contains("cannot read existing object info")
-            || lower.contains("unable to mmap")
-            || lower.contains("invalid object")
-            || lower.contains("bogus commit object")
-            || lower.contains("bad tree pointer")
-            || lower.contains("bad parents in commit")
-            || lower.contains("permission denied")
-            || lower.contains("i/o error")
-            || lower.contains("input/output error")
-            || lower.contains("operation not permitted")
-    })
+    diagnostic_lines(&String::from_utf8_lossy(stderr)).any(|line| is_corruption_line(&line))
 }
 
-fn is_missing_object_line(line: &str) -> bool {
-    if !is_diagnostic_line(line) {
-        return false;
-    }
-    let lower = line.trim_start().to_ascii_lowercase();
+fn is_corruption_line(lower: &str) -> bool {
+    lower.contains("corrupt")
+        || lower.contains("inflate")
+        || lower.contains("checksum")
+        || lower.contains("packfile")
+        || lower.contains("sha1 mismatch")
+        || lower.contains("sha256 mismatch")
+        || lower.contains("hash mismatch")
+        || lower.contains("wrong type")
+        || lower.contains("not a commit")
+        || lower.contains("unknown object type")
+        || lower.contains("object file")
+        || lower.contains("object directory")
+        || lower.contains("bad object header")
+        || lower.contains("unable to unpack")
+        || lower.contains("garbage at end of loose object")
+        || lower.contains("bad packed object")
+        || lower.contains("pack has bad object")
+        || lower.contains("failed to read delta base")
+        || lower.contains("cannot read existing object info")
+        || lower.contains("unable to mmap")
+        || lower.contains("invalid object")
+        || lower.contains("bogus commit object")
+        || lower.contains("bad tree pointer")
+        || lower.contains("bad parents in commit")
+        || lower.contains("permission denied")
+        || lower.contains("i/o error")
+        || lower.contains("input/output error")
+        || lower.contains("operation not permitted")
+}
+
+fn is_missing_object_line(lower: &str) -> bool {
     lower.contains("failed to traverse parents of commit")
         || lower.contains("could not read ")
         || lower.contains("cannot read commit object ")
@@ -74,64 +74,51 @@ fn is_missing_object_line(line: &str) -> bool {
         || lower.contains("failed to fetch")
 }
 
-pub(crate) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
-    if is_corruption_stderr(stderr) {
-        return false;
-    }
-    let text = String::from_utf8_lossy(stderr);
-    let mut saw_missing = false;
-    for line in text.lines() {
-        if !is_diagnostic_line(line) {
-            continue;
-        }
-        if is_missing_object_line(line) {
-            saw_missing = true;
-        } else {
+fn only_missing_diagnostics(
+    stderr: &[u8],
+    evidence: MissingEvidence,
+    expected: impl Fn(&str) -> bool,
+) -> bool {
+    let mut saw_missing = evidence == MissingEvidence::SawMissingMarker;
+    for line in diagnostic_lines(&String::from_utf8_lossy(stderr)) {
+        if is_corruption_line(&line) || !expected(&line) {
             return false;
         }
+        saw_missing = true;
     }
     saw_missing
 }
 
-pub(crate) fn all_diagnostics_are_missing_object(stderr: &[u8]) -> bool {
-    if is_corruption_stderr(stderr) {
-        return false;
-    }
-    let text = String::from_utf8_lossy(stderr);
-    text.lines()
-        .filter(|line| is_diagnostic_line(line))
-        .all(is_missing_object_line)
+pub(super) fn is_missing_object_failure(stderr: &[u8], evidence: MissingEvidence) -> bool {
+    only_missing_diagnostics(stderr, evidence, is_missing_object_line)
+}
+
+fn is_missing_object_stderr(stderr: &[u8]) -> bool {
+    is_missing_object_failure(stderr, MissingEvidence::None)
+}
+
+pub(crate) fn is_absent_stderr(stderr: &[u8], messages: &[&str]) -> bool {
+    only_missing_diagnostics(stderr, MissingEvidence::None, |line| {
+        line.contains("bad object")
+            || messages.iter().any(|message| line.contains(message))
+            || is_missing_object_line(line)
+    })
 }
 
 pub(crate) fn is_missing_oid_stderr(stderr: &[u8], oid: &Oid) -> bool {
-    if is_corruption_stderr(stderr) {
-        return false;
-    }
-    let text = String::from_utf8_lossy(stderr);
     let hex = oid.as_str();
     let bad_object = format!("bad object {hex}");
     let could_not_read = format!("could not read {hex}");
     let cannot_read = format!("cannot read commit object {hex}");
-    let mut saw_missing = false;
-    for line in text.lines() {
-        if !is_diagnostic_line(line) {
-            continue;
-        }
-        let lower = line.trim_start().to_ascii_lowercase();
-        let matches = lower.contains(&bad_object)
-            || lower.contains(&could_not_read)
-            || lower.contains(&cannot_read)
-            || (lower.contains(hex)
-                && (lower.contains("promisor remote")
-                    || lower.contains("lazy fetch")
-                    || lower.contains("failed to fetch")));
-        if matches {
-            saw_missing = true;
-        } else {
-            return false;
-        }
-    }
-    saw_missing
+    only_missing_diagnostics(stderr, MissingEvidence::None, |line| {
+        line.contains(&bad_object)
+            || line.contains(&could_not_read)
+            || line.contains(&cannot_read)
+            || (line.contains(hex)
+                && (line.contains("promisor remote")
+                    || line.contains("lazy fetch")
+                    || line.contains("failed to fetch")))
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,9 +451,14 @@ mod tests {
         assert!(!is_missing_object_stderr(
             b"error: object directory /missing/objects does not exist\nerror: Could not read 0123456789012345678901234567890123456789\n"
         ));
-        assert!(!all_diagnostics_are_missing_object(
-            b"fatal: out of memory\n"
+        assert!(!is_missing_object_failure(
+            b"fatal: out of memory\n",
+            MissingEvidence::SawMissingMarker,
         ));
-        assert!(all_diagnostics_are_missing_object(b""));
+        assert!(is_missing_object_failure(
+            b"",
+            MissingEvidence::SawMissingMarker
+        ));
+        assert!(!is_missing_object_stderr(b""));
     }
 }

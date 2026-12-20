@@ -6,9 +6,7 @@ use beadroll_git::{
 };
 
 use crate::error::Error;
-use crate::landed::plumbing::{
-    is_corruption_stderr, is_diagnostic_line, is_missing_object_stderr, is_missing_oid_stderr,
-};
+use crate::landed::plumbing::{is_absent_stderr, is_corruption_stderr, is_missing_oid_stderr};
 use crate::place::with_c_locale;
 use crate::settings::Settings;
 
@@ -272,53 +270,21 @@ fn object_present_locally(git: &Env, oid: &Oid) -> Result<bool, Error> {
 }
 
 fn is_absent_tree_stderr(stderr: &[u8]) -> bool {
-    if is_corruption_stderr(stderr) {
-        return false;
-    }
-    let text = String::from_utf8_lossy(stderr);
-    let mut saw_absent = false;
-    for line in text.lines() {
-        if !is_diagnostic_line(line) {
-            continue;
-        }
-        let lower = line.trim_start().to_ascii_lowercase();
-        let expected = lower.contains("not a valid object name")
-            || lower.contains("not a tree object")
-            || lower.contains("unable to read tree")
-            || lower.contains("bad object")
-            || is_missing_object_stderr(line.as_bytes());
-        if expected {
-            saw_absent = true;
-        } else {
-            return false;
-        }
-    }
-    saw_absent
+    is_absent_stderr(
+        stderr,
+        &[
+            "not a valid object name",
+            "not a tree object",
+            "unable to read tree",
+        ],
+    )
 }
 
 fn is_absent_ref_stderr(stderr: &[u8]) -> bool {
-    if is_corruption_stderr(stderr) {
-        return false;
-    }
-    let text = String::from_utf8_lossy(stderr);
-    let mut saw_absent = false;
-    for line in text.lines() {
-        if !is_diagnostic_line(line) {
-            continue;
-        }
-        let lower = line.trim_start().to_ascii_lowercase();
-        let expected = lower.contains("bad revision")
-            || lower.contains("unknown revision")
-            || lower.contains("ambiguous argument")
-            || lower.contains("bad object")
-            || is_missing_object_stderr(line.as_bytes());
-        if expected {
-            saw_absent = true;
-        } else {
-            return false;
-        }
-    }
-    saw_absent
+    is_absent_stderr(
+        stderr,
+        &["bad revision", "unknown revision", "ambiguous argument"],
+    )
 }
 
 fn parse_ls_tree_blob(stdout: &[u8]) -> Option<Oid> {
@@ -366,6 +332,25 @@ mod tests {
         assert!(parse_promisor_config_null(
             b"extensions.partialclone\norigin\0"
         ));
+    }
+
+    #[test]
+    fn absence_requires_diagnostics_specific_to_the_probe_and_no_other_errors() {
+        let revision =
+            b"trace: reading config\n  FATAL: ambiguous argument HEAD\nerror: missing object\n";
+        assert!(is_absent_ref_stderr(revision));
+        assert!(!is_absent_tree_stderr(revision));
+        let tree = b"Error: unable to read tree\nfatal: bad object HEAD\n";
+        assert!(is_absent_tree_stderr(tree));
+        assert!(!is_absent_ref_stderr(tree));
+        for stderr in [
+            b"trace: missing object\n".as_slice(),
+            b"fatal: bad object HEAD\nerror: unable to read config\n",
+            b"error: missing object\nfatal: bad object header\n",
+        ] {
+            assert!(!is_absent_tree_stderr(stderr));
+            assert!(!is_absent_ref_stderr(stderr));
+        }
     }
 
     #[test]

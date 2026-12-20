@@ -4,8 +4,7 @@ use std::ffi::OsStr;
 use beadroll_git::{Env, Oid, Output};
 
 use super::plumbing::{
-    WalkCompleteness, all_diagnostics_are_missing_object, is_corruption_stderr,
-    is_missing_object_stderr,
+    MissingEvidence, WalkCompleteness, is_corruption_stderr, is_missing_object_failure,
 };
 use super::{DefaultBranch, FIRST_PARENT_WINDOW, NO_FETCH_PRINT};
 use crate::error::Error;
@@ -45,12 +44,6 @@ pub struct FirstParentHistory {
     pub commits: Vec<CommitMessage>,
     pub completeness: HistoryCompleteness,
     pub bound: HistoryBound,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MissingEvidence {
-    None,
-    SawMissingMarker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,10 +131,7 @@ fn is_shallow_checked(git: &Env) -> Result<bool, Error> {
 }
 
 fn is_missing_failure(out: &Output, parsed: &ParsedMessages) -> bool {
-    !out.killed()
-        && all_diagnostics_are_missing_object(&out.stderr)
-        && (parsed.missing == MissingEvidence::SawMissingMarker
-            || is_missing_object_stderr(&out.stderr))
+    !out.killed() && is_missing_object_failure(&out.stderr, parsed.missing)
 }
 
 fn walk_tips(git: &Env, tips: &[Oid]) -> Result<ParsedMessages, Error> {

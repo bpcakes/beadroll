@@ -1,7 +1,10 @@
 mod edge_cases;
 
+use std::path::{Path, PathBuf};
+
 use beadroll_test_support::{
-    Json, Machine, Sandbox, converge, git, json, json_find, json_ids, path_text,
+    Invocation, Json, Machine, Sandbox, converge, git, json, json_find, json_ids, loose_object,
+    path_text,
 };
 
 use super::fixtures::{commit_at, empty_commit, record};
@@ -181,20 +184,25 @@ fn short_matching_does_not_reinterpret_a_full_key_branch_as_another_issue() {
     assert_eq!(doc["issues"][0]["match_kind"].as_str(), Some("full_key"));
 }
 
-#[test]
-fn renumbered_keys_are_flagged_as_ambiguous_across_competing_issues() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+fn colliding_children(sandbox: &Sandbox) -> (Machine, Machine, String, String) {
+    let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex", "--offline"]);
     let parent = a.create_with("Parent", &["--offline"]);
     a.sync();
-    let b = Machine::new(&sandbox, "b").synced();
+    let b = Machine::new(sandbox, "b").synced();
     let child_a = a.create_with("Child A", &["--parent", &parent, "--offline"]);
     let child_b = b.create_with("Child B", &["--parent", &parent, "--offline"]);
     assert_eq!(child_a, child_b);
+    (a, b, parent, child_a)
+}
+
+#[test]
+fn renumbered_keys_are_flagged_as_ambiguous_across_competing_issues() {
+    let sandbox = crate::sandbox();
+    let (a, b, parent, child_key) = colliding_children(&sandbox);
     converge(&[&a, &b]);
 
-    empty_commit(a.checkout(), &format!("Fix {child_a}"));
+    empty_commit(a.checkout(), &format!("Fix {child_key}"));
     let doc = a.expect_json(["landed"]);
     assert_eq!(doc["count"].as_i64(), Some(2));
     assert_eq!(
@@ -202,7 +210,7 @@ fn renumbered_keys_are_flagged_as_ambiguous_across_competing_issues() {
         [format!("{parent}.1"), format!("{parent}.2")]
     );
     for row in doc["issues"].as_array().unwrap() {
-        assert_eq!(row["matched_key"].as_str(), Some(child_a.as_str()));
+        assert_eq!(row["matched_key"].as_str(), Some(child_key.as_str()));
         assert_eq!(row["ambiguous"], Json::Bool(true));
     }
     let human = a.run(["landed"]);
@@ -324,6 +332,35 @@ fn shallow_history_reports_only_locally_available_messages() {
     assert_eq!(json_ids(&doc["issues"]), ["ex-cd34"]);
 }
 
+fn checkout_object(machine: &Machine, oid: &str) -> PathBuf {
+    loose_object(&machine.checkout().join(".git"), oid)
+}
+
+fn corrupt_object(path: &Path, bytes: &[u8]) {
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        perms.set_mode(0o600);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn promisor_landed(machine: &Machine) -> Invocation<'_> {
+    machine
+        .cmd(["landed"])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
+        .env("GIT_CONFIG_VALUE_0", "true")
+}
+
+fn assert_no_remote_commands(trace: &str) {
+    for command in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
+        assert!(!trace.contains(command), "{trace}");
+    }
+}
+
 #[test]
 fn a_missing_parent_or_tree_in_a_promisor_repository_never_triggers_a_fetch() {
     let (sandbox, a) = with_keys(&["ex-ab12"]);
@@ -331,22 +368,12 @@ fn a_missing_parent_or_tree_in_a_promisor_repository_never_triggers_a_fetch() {
     let parent = a.git(&["rev-parse", "HEAD"]);
     empty_commit(a.checkout(), "Reference ex-ab12");
     let tree = a.git(&["rev-parse", "HEAD^{tree}"]);
-    let object_path = |oid: &str| {
-        a.checkout()
-            .join(".git/objects")
-            .join(&oid[..2])
-            .join(&oid[2..])
-    };
-    let parent_obj = object_path(&parent);
-    let tree_obj = object_path(&tree);
+    let parent_obj = checkout_object(&a, &parent);
+    let tree_obj = checkout_object(&a, &tree);
     std::fs::remove_file(&parent_obj).unwrap();
     std::fs::remove_file(&tree_obj).unwrap();
     let trace = sandbox.root().join("landed-trace");
-    let doc = a
-        .cmd(["landed"])
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
-        .env("GIT_CONFIG_VALUE_0", "true")
+    let doc = promisor_landed(&a)
         .env("GIT_NO_LAZY_FETCH", "0")
         .env("GIT_TRACE", &trace)
         .expect_json();
@@ -355,9 +382,7 @@ fn a_missing_parent_or_tree_in_a_promisor_repository_never_triggers_a_fetch() {
     assert_eq!(json_ids(&doc["issues"]), ["ex-ab12"]);
     let trace = std::fs::read_to_string(trace).unwrap();
     assert!(trace.contains("--missing=print"), "{trace}");
-    for command in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
-        assert!(!trace.contains(command), "{trace}");
-    }
+    assert_no_remote_commands(&trace);
     assert!(!parent_obj.exists());
     assert!(!tree_obj.exists());
 }
@@ -368,18 +393,6 @@ fn corrupt_git_history_fails_with_git_error_instead_of_empty_success() {
     empty_commit(a.checkout(), "First ex-ab12");
     let parent = a.git(&["rev-parse", "HEAD"]);
     empty_commit(a.checkout(), "Second");
-    let parent_obj = a
-        .checkout()
-        .join(".git/objects")
-        .join(&parent[..2])
-        .join(&parent[2..]);
-    let mut perms = std::fs::metadata(&parent_obj).unwrap().permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        perms.set_mode(0o600);
-        std::fs::set_permissions(&parent_obj, perms).unwrap();
-    }
-    std::fs::write(&parent_obj, b"corrupt-object-bytes").unwrap();
+    corrupt_object(&checkout_object(&a, &parent), b"corrupt-object-bytes");
     a.run_json(["landed"]).assert_error_code("GIT_ERROR");
 }
