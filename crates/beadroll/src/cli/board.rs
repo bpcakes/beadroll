@@ -195,16 +195,16 @@ pub(crate) fn run(
         BoardCommand::Join => call.execute(|ctx| board::join(ctx, args::join(ns)?)),
         BoardCommand::Rebind => call.execute(|ctx| board::rebind(ctx, args::rebind(ns)?)),
         BoardCommand::Config => call.execute(|ctx| board::config(ctx, args::config(ns)?)),
-        BoardCommand::List => call.query(|ctx| board::list(ctx, args::list(ns))),
+        BoardCommand::List => call.execute(|ctx| board::list(ctx, args::list(ns))),
         BoardCommand::Leave => call.execute(|ctx| board::leave(ctx, args::leave(ns)?)),
         BoardCommand::Sync => call.execute(|ctx| board::sync(ctx, args::sync(ns)?)),
         BoardCommand::Rekey => call.execute(|ctx| board::rekey(ctx, args::rekey(ns)?)),
         BoardCommand::Whoami => call.execute(|ctx| board::whoami(ctx, args::whoami(ns)?)),
         BoardCommand::Doctor => call.execute(|ctx| board::doctor(ctx, args::doctor(ns)?)),
-        BoardCommand::Pending => call.query(|ctx| board::pending(ctx, args::pending(ns)?)),
+        BoardCommand::Pending => call.execute(|ctx| board::pending(ctx, args::pending(ns)?)),
         BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
-        BoardCommand::Inbox => call.query(|ctx| board::inbox(ctx, args::inbox(ns)?)),
-        BoardCommand::Channels => call.query(|ctx| board::channels(ctx, args::channels(ns)?)),
+        BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),
+        BoardCommand::Channels => call.execute(|ctx| board::channels(ctx, args::channels(ns)?)),
         BoardCommand::Read => {
             call.execute(|ctx| board::read(ctx, args::read(ns)?, ns.texts("fields")))
         }
@@ -253,29 +253,20 @@ struct BoardInvocation<'a> {
 }
 
 impl BoardInvocation<'_> {
-    fn query(
-        self,
-        action: impl FnOnce(&BoardContext) -> Result<board::BoardCommandOutput, Failure>,
-    ) -> Result<Option<Printed>, Failure> {
-        let Some(spec) = self.ns.spec.project_target else {
-            return self.execute(action);
-        };
-        let fields = parse_fields(self.ns.texts("fields"), spec.fields)?;
-        self.execute(|ctx| {
-            let mut output = action(ctx)?;
-            if let Outcome::Structured(reply) = output.outcome {
-                output.outcome = reply.projected(fields, spec.target).into();
-            }
-            Ok(output)
-        })
-    }
-
     fn execute(
         self,
         action: impl FnOnce(&BoardContext) -> Result<board::BoardCommandOutput, Failure>,
     ) -> Result<Option<Printed>, Failure> {
         let (prepared, _signals) = prepare(self.settings, self.run_lifetime)?;
         self.ns.validate_bounds()?;
+        // Read resolves its own projection after distinguishing a channel from a thread.
+        let projection = match self.ns.spec.project_target {
+            Some(spec) if spec.variants.is_empty() => {
+                parse_fields(self.ns.texts("fields"), spec.fields)?
+                    .map(|fields| (fields, spec.target))
+            }
+            _ => None,
+        };
         let ctx = BoardContext::new(
             prepared.original,
             prepared.detached,
@@ -283,7 +274,12 @@ impl BoardInvocation<'_> {
             self.globals.actor,
             std::os::unix::process::parent_id(),
         );
-        let output = action(&ctx)?;
+        let mut output = action(&ctx)?;
+        if let Some((fields, target)) = projection
+            && let Outcome::Structured(reply) = output.outcome
+        {
+            output.outcome = reply.projected(Some(fields), target).into();
+        }
         let limits = cancellable_output(self.ns).then(|| {
             ctx.detached
                 .git

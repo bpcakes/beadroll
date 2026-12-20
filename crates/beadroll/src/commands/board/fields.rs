@@ -94,6 +94,7 @@ const COMMON: &[&str] = &[
     "kind",
     "root_retracted",
     "awaiting",
+    "awaiting_you",
 ];
 const SUMMARY: &[&str] = &["replies", "latest_at_ms", "latest_at", "author", "body"];
 const DETAIL: &[&str] = &["messages", "total_messages", "has_more", "status_reason"];

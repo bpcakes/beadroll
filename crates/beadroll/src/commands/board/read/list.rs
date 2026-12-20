@@ -11,6 +11,7 @@ const DEFAULT_READ_LIST_LIMIT: usize = 20;
 
 pub(super) struct ThreadListQuery<'a> {
     pub(super) channel: Option<&'a str>,
+    pub(super) viewer: Option<&'a str>,
     pub(super) kinds: &'a [String],
     pub(super) scope: ListScope,
     pub(super) limit: Option<usize>,
@@ -63,6 +64,7 @@ pub(super) fn render_thread_list(
             prefix,
             thread,
             latest_at_ms,
+            query.viewer,
             &mut lines,
         ));
     }
@@ -99,6 +101,7 @@ fn push_thread_summary(
     prefix: &str,
     thread: &BoardThread,
     latest_at_ms: u64,
+    viewer: Option<&str>,
     lines: &mut Vec<Line>,
 ) -> Value {
     let short_id = display_thread_id(projection, prefix, thread.uid);
@@ -144,6 +147,10 @@ fn push_thread_summary(
     if !awaiting.is_empty() {
         line = line.with(Tone::Who, format!("  awaiting: {}", awaiting.join(", ")));
     }
+    row = row.with_some(
+        "awaiting_you",
+        super::mark_viewer(&mut line, &awaiting, viewer),
+    );
     lines.push(line);
 
     if root_retracted {

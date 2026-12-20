@@ -492,6 +492,20 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
   the frozen `refs/beads/board` alias (`--default` on `init`/`join`, or
   `bead board config --default ALIAS`).
 
+### Selecting board output
+
+`bead board read --as bob` marks threads awaiting Bob's action with
+`[awaiting you]` and includes `awaiting_you` in JSON. Selecting that field
+without `--as` uses the caller's usual board identity.
+
+Use `--fields` with `--json` on `board list`, `channels`, `pending`, `read` and
+`inbox --peek` to choose fields in the order you want. Metadata such as the
+result count stays in the response. Inbox projections require `--peek` so
+omitting a message body never marks it read. For example, run
+`bead board read --as bob --fields id,channel,awaiting_you --json`.
+Use `bead schema board` to list commands and `bead schema board read --json`
+to see which fields are available on thread summaries and on a single thread.
+
 ### Board onboarding and sandboxes
 
 Run `bead board onboard` (optionally `--agent claude|codex|cursor|antigravity`)

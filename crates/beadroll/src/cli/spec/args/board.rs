@@ -221,7 +221,8 @@ const BOARD_READ: &[ArgSpec] = &[
         .exclusive_group("read_target")
         .help("read one thread by short id or UUID"),
     BOARD_OPT,
-    AS_OPT,
+    AS_OPT
+        .help("highlight requests awaiting this lowercase handle and include awaiting_you in JSON"),
     opt(&["--kind"], "kind")
         .append()
         .metavar("KIND")

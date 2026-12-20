@@ -155,6 +155,50 @@ fn read_projects_summaries_or_thread_details_after_resolving_the_target() {
 }
 
 #[test]
+fn read_marks_requests_awaiting_the_selected_handle_until_answered() {
+    let sandbox = crate::sandbox();
+    let (cli, tid) = query_board(&sandbox);
+    for (target, key) in [("general", "threads"), (tid.as_str(), "thread")] {
+        let read = ["board", "read", target, "--local", "--actor", "alice"];
+        let item = |doc: Json| {
+            if key == "threads" {
+                doc[key][0].clone()
+            } else {
+                doc[key].clone()
+            }
+        };
+        assert!(!keys(&item(cli.expect_json(read))).contains(&"awaiting_you"));
+        for (handle, expected) in [("bob", true), ("alice", false)] {
+            let args = read.into_iter().chain(["--as", handle]);
+            let human = cli.run(args.clone());
+            assert_eq!(
+                human.assert_ok().stdout.contains("[awaiting you]"),
+                expected
+            );
+            let row = item(cli.expect_json(args));
+            assert_eq!(row["awaiting_you"], Json::Bool(expected));
+            assert_eq!(row["awaiting"][0].as_str(), Some("bob"));
+        }
+        let projected = item(cli.expect_json([
+            "board",
+            "read",
+            target,
+            "--local",
+            "--actor",
+            "bob",
+            "--fields",
+            "awaiting_you,id",
+        ]));
+        assert_eq!(keys(&projected), ["awaiting_you", "id"]);
+        assert_eq!(projected["awaiting_you"], Json::Bool(true));
+    }
+
+    cli.expect_json(["board", "reply", &tid, "Ready", "--as", "bob", "--offline"]);
+    let answered = cli.expect_json(["board", "read", &tid, "--local", "--as", "bob"]);
+    assert_eq!(answered["thread"]["awaiting_you"], Json::Bool(false));
+}
+
+#[test]
 fn board_list_projects_both_joined_and_retained_store_rows() {
     let sandbox = crate::sandbox();
     let (cli, _) = query_board(&sandbox);
