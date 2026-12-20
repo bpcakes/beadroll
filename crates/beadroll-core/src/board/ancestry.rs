@@ -90,6 +90,11 @@ pub struct BoardAncestry {
     pub(crate) placed_frontier: Vec<EventId>,
 }
 
+pub(crate) struct LayeredHints {
+    dep_chains: Vec<BoardChainId>,
+    same_base_patches: Vec<(usize, u16)>,
+}
+
 impl BoardAncestry {
     pub fn len(&self) -> usize {
         self.events.len()
@@ -243,6 +248,49 @@ impl BoardAncestry {
             }
             raise_clock(&mut scratch.clock, dep.chain, dep.pos);
         }
+    }
+
+    pub(crate) fn gather_layered_patch(
+        &self,
+        deps: &[EventId],
+        anchor_id: EventId,
+        base_ref: (BoardSetId, usize),
+        base: BaseView<'_>,
+        scratch: &mut ClockScratch,
+        mut hints: Option<&mut LayeredHints>,
+    ) -> Option<()> {
+        scratch.patch.clear();
+        for &dep_id in deps {
+            let Some(dep) = self.events.get(&dep_id) else {
+                continue;
+            };
+            if let Some(hints) = &mut hints {
+                hints.dep_chains.push(dep.chain);
+            }
+            if dep_id != anchor_id && self.reaches(anchor_id, dep_id) {
+                continue;
+            }
+            let view = self.clock_view(dep);
+            if (dep.clock_set, dep.clock_start) == base_ref {
+                if dep.patch_len > 0 {
+                    if let Some(hints) = &mut hints {
+                        hints
+                            .same_base_patches
+                            .push((dep.patch_start, dep.patch_len));
+                    }
+                    merge_iter(&mut scratch.patch, view.patch_entries(), &mut scratch.spare);
+                    if scratch.patch.len() > MAX_PATCH_LEN + 1 {
+                        return None;
+                    }
+                }
+            } else {
+                for (chain, pos) in view.entries() {
+                    scratch.raise_above_base(base, chain, pos)?;
+                }
+            }
+            scratch.raise_above_base(base, dep.chain, dep.pos)?;
+        }
+        Some(())
     }
 
     pub(crate) fn expected_frontier(&self) -> Vec<EventId> {

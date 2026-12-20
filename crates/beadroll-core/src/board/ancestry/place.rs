@@ -1,9 +1,9 @@
 use super::super::digest::{StandInFlag, compute_ancestry_digest};
 use super::clock::{
     CachedJoin, ChainBook, ClockScratch, MAX_PATCH_LEN, PATCH_MIN_BASE_LEN, hash_clock_slice,
-    merge_iter, normalize_overlay, raise_clock, reached_in_clock, reached_layered,
+    merge_iter, normalize_overlay, reached_in_clock, reached_layered,
 };
-use super::{BoardAncestry, BoardChainId, BoardSetId, PlacedEvent, PlacedKind};
+use super::{BoardAncestry, BoardChainId, BoardSetId, LayeredHints, PlacedEvent, PlacedKind};
 use crate::id::{EventId, ReplicaId};
 
 const POSITIONS_GROWTH: usize = 1 << 12;
@@ -102,43 +102,18 @@ impl BoardAncestry {
         let (best_id, b_set, b_start, b_len) = self.pick_best_base_dep(deps)?;
         let base = self.base_view(b_set, b_start);
 
-        scratch.patch.clear();
-        let mut dep_chains = Vec::with_capacity(deps.len());
-        let mut same_base_patches = Vec::new();
-        for &dep_id in deps {
-            let Some(dep) = self.events.get(&dep_id) else {
-                continue;
-            };
-            dep_chains.push(dep.chain);
-            if dep_id != best_id && self.reaches(best_id, dep_id) {
-                continue;
-            }
-            let view = self.clock_view(dep);
-            if (dep.clock_set, dep.clock_start) == (b_set, b_start) {
-                if dep.patch_len > 0 {
-                    same_base_patches.push((dep.patch_start, dep.patch_len));
-                    merge_iter(&mut scratch.patch, view.patch_entries(), &mut scratch.spare);
-                    if scratch.patch.len() > MAX_PATCH_LEN + 1 {
-                        return None;
-                    }
-                }
-            } else {
-                for (c, p) in view.entries() {
-                    if base.reached(c).is_none_or(|bp| p > bp) {
-                        raise_clock(&mut scratch.patch, c, p);
-                        if scratch.patch.len() > MAX_PATCH_LEN + 1 {
-                            return None;
-                        }
-                    }
-                }
-            }
-            if base.reached(dep.chain).is_none_or(|bp| dep.pos > bp) {
-                raise_clock(&mut scratch.patch, dep.chain, dep.pos);
-                if scratch.patch.len() > MAX_PATCH_LEN + 1 {
-                    return None;
-                }
-            }
-        }
+        let mut hints = LayeredHints {
+            dep_chains: Vec::with_capacity(deps.len()),
+            same_base_patches: Vec::new(),
+        };
+        self.gather_layered_patch(
+            deps,
+            best_id,
+            (b_set, b_start),
+            base,
+            scratch,
+            Some(&mut hints),
+        )?;
 
         normalize_overlay(base, &mut scratch.patch);
         let max_before_strip = MAX_PATCH_LEN + 1;
@@ -152,7 +127,7 @@ impl BoardAncestry {
         let (chain, pos) = self.assign_chain(
             Some((b_set, b_start)),
             &scratch.patch,
-            &dep_chains,
+            &hints.dep_chains,
             replica,
             &mut scratch.chains,
         );
@@ -160,7 +135,8 @@ impl BoardAncestry {
             scratch.patch.remove(idx);
         }
         if scratch.patch.len() <= MAX_PATCH_LEN && scratch.patch.len().saturating_mul(8) <= b_len {
-            let (patch_start, patch_len) = self.store_patch(&scratch.patch, &same_base_patches);
+            let (patch_start, patch_len) =
+                self.store_patch(&scratch.patch, &hints.same_base_patches);
             if let Some(raw_patch) = unstripped
                 && raw_patch.len() <= MAX_PATCH_LEN
                 && raw_patch.len().saturating_mul(8) <= b_len
