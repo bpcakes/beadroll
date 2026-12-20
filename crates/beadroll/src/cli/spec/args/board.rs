@@ -187,14 +187,24 @@ const BOARD_HOOK: &[ArgSpec] = &[
         .help("total wall-clock budget up to 24h (e.g. 500ms, 8s, 1m30s)"),
 ];
 
+const PENDING_KIND: ArgSpec = opt(&["--kind"], "kind")
+    .append()
+    .metavar("KIND")
+    .help("filter pending threads by kind (repeat or use commas)");
+
+const BOARD_TRIAGE: &[ArgSpec] = &[
+    BOARD_OPT_MULTI,
+    ALL_BOARDS_FLAG,
+    AS_OPT,
+    PENDING_KIND,
+    LOCAL_FLAG.help("review cached requests without contacting the remote or posting replies"),
+];
+
 const BOARD_PENDING: &[ArgSpec] = &[
     BOARD_OPT_MULTI,
     ALL_BOARDS_FLAG,
     AS_OPT,
-    opt(&["--kind"], "kind")
-        .append()
-        .metavar("KIND")
-        .help("filter pending threads by kind (repeat or use commas)"),
+    PENDING_KIND,
     flag(&["--snoozed"], "snoozed")
         .help("show only your locally snoozed requests and when they wake"),
     FIELDS.help("keep JSON fields per item (repeat or use commas). Select requests for handoffs, source message UIDs and review tokens"),
@@ -309,7 +319,7 @@ const fn sub(id: BoardCommand, help: &'static str, args: &'static [ArgSpec]) -> 
     command(CommandId::BoardSub(id), help, args)
 }
 
-pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 29] = [
+pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 30] = [
     sub(
         BoardCommand::Init,
         "initialize a new board on a Git remote",
@@ -383,6 +393,15 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 29] = [
     )
     .project_target(fields::PENDING)
     .aliases(&["queue"]),
+    sub(
+        BoardCommand::Triage,
+        "review pending requests in full and confirm replies in a terminal",
+        BOARD_TRIAGE,
+    )
+    .json_help("use bead board pending --json and bead board read --thread ID --json for scripts")
+    .epilog(&[crate::cli::layout::Block::Text(
+        "Choose a numbered option or reply to an ordinary request. Review the thread, skip, refresh or quit at any time. Only an explicit yes sends a public reply. Your inbox stays unread.",
+    )]),
     sub(
         BoardCommand::Snooze,
         "defer a pending thread on this machine without answering it or marking it read",

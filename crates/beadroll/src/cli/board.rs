@@ -2,6 +2,7 @@ mod args;
 mod choice;
 mod duration;
 mod links;
+mod triage;
 mod wait_args;
 mod write_args;
 
@@ -219,6 +220,9 @@ pub(crate) fn run(
         BoardCommand::Pending => call.execute_projected(|ctx, columns| {
             board::pending(ctx, args::pending(ns)?, output_mode, columns)
         }),
+        BoardCommand::Triage => {
+            call.execute(|ctx| triage::run(ctx, args::pending(ns)?, output_mode, colors))
+        }
         BoardCommand::Snooze => call.execute(|ctx| board::snooze(ctx, args::snooze(ns)?)),
         BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
         BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),

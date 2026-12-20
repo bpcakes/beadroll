@@ -28,6 +28,11 @@ const COMMANDS: &[Row<'static>] = &[
     ),
     row(
         "",
+        "bead board triage",
+        "review full requests and confirm replies",
+    ),
+    row(
+        "",
         "bead board snooze ID --for 1h",
         "defer a local reminder or use --clear to wake it",
     ),

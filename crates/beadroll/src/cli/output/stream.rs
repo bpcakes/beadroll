@@ -376,7 +376,7 @@ struct StdoutSink {
     warnings: BoundedStderr,
 }
 
-pub(super) fn write_batch(limits: &Env, text: String) -> Result<StreamWrite, Failure> {
+pub(crate) fn write_batch(limits: &Env, text: String) -> Result<StreamWrite, Failure> {
     write_stdout(&mut None, limits, text.into_bytes())
 }
 

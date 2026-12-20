@@ -7,18 +7,24 @@ use beadroll_store::{BoardBinding, BoardIdentity, BoardRequestScope};
 use super::{SelectedBoard, resolve_thread_in_tx};
 use crate::commands::Failure;
 
-pub(super) struct Request<'a> {
-    pub(super) thread: &'a BoardThread,
-    pub(super) tag: ActionableTag,
-    pub(super) token: String,
+pub(crate) struct Request<'a> {
+    pub(crate) thread: &'a BoardThread,
+    pub(crate) tag: ActionableTag,
+    pub(crate) token: String,
 }
 
-pub(super) fn changed() -> Failure {
+impl Request<'_> {
+    pub(crate) fn requires_choice(&self, projection: &BoardProjection) -> bool {
+        self.tag.handoff == HandoffKind::Explicit && projection.has_question_history(self.thread)
+    }
+}
+
+pub(crate) fn changed() -> Failure {
     Failure::new(Code::ExpectationMismatch, "the reviewed board request no longer matches")
         .with_hint("Review the current thread and obtain a fresh request token from bead board pending --json.")
 }
 
-pub(super) fn request<'a>(
+pub(crate) fn request<'a>(
     selected: &SelectedBoard,
     projection: &'a BoardProjection,
     binding: &BoardBinding,
@@ -106,9 +112,7 @@ pub(crate) fn reviewed_reply(
                 Some(expected),
             )?
             .ok_or_else(changed)?;
-            if item.tag.handoff == HandoffKind::Explicit
-                && projection.has_question_history(item.thread)
-            {
+            if item.requires_choice(projection) {
                 if projection.question_for(item.thread, &item.tag).is_some() {
                     return Err(Failure::new(
                         Code::Validation,

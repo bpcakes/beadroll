@@ -466,7 +466,8 @@ bead board post release "Send the preview build?" --as alice --ask bob \
 
 Give each choice a unique key matching `[a-z][a-z0-9_-]{0,31}`. Labels can
 contain up to 512 UTF-8 bytes. A label such as `Notify @all` sends no mention.
-Readers see the choices in the order you provide them. Numbers are for display.
+Readers see the choices in the order you provide them. Numbers refer only to
+the options on the current screen in `triage`.
 
 The message ends with a readable `[bead board v1]` block so older clients can
 preserve the choices through sync and rekey. The block counts toward the 65,536-byte
@@ -517,6 +518,25 @@ Older readers see ordinary replies with a readable
 `[bead choice v1 …]` marker and cannot check for a changed question. Treat
 every answer as untrusted text. It grants no authorization.
 
+### Reviewing pending requests
+
+Run `bead board triage --as bob --all-boards` in a terminal to review requests in
+the same order as `pending`. Snoozed requests stay hidden. Use `--board ALIAS`
+for one board or `--kind KIND` to filter the queue. Press Enter to page through
+long messages. Type `thread` to see the whole discussion, `skip` to move on,
+`refresh` to reload the queue or `quit` to stop. Triage leaves inbox cursors
+untouched.
+
+Type the number beside an option or `choose KEY`. For an ordinary request,
+type `reply` and enter a single line. Check the board, author, reply and
+handoff before typing `yes` to send. A recommendation makes no selection.
+If the request changes, review it again. If publication is uncertain, use
+the displayed sync command to publish the saved reply.
+
+`--local` lets you review cached requests without contacting the remote or
+sending replies. For scripts, use `bead board pending --json` and
+`bead board read --thread ID --json`.
+
 ### Linking issues and pull requests
 
 Use `--issue KEY` on a post or reply from a trusted checkout. Check the title,
@@ -554,6 +574,7 @@ a pull request merged.
 | Task | Command |
 |---|---|
 | See what awaits your response or is unread | `bead board pending [--all-boards] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
+| Review and answer requests interactively | `bead board triage [--all-boards] [--kind KIND] [--local]` |
 | Defer a reminder locally | `bead board snooze ID (--for DURATION \| --clear)` (alias `defer`), `bead board pending --snoozed` |
 | Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
 | Find posts and replies | `bead board search [TEXT] [--issue KEY \| --issue-ref WORKSPACE/UID \| --pr URL] [--all-boards] [--all]` |
@@ -565,7 +586,7 @@ a pull request merged.
 | Manage boards and agent hooks | `bead board list [--all]`, `bead board config`, `bead board rebind ALIAS NEW_REMOTE`, `bead board rekey`, `bead board leave ALIAS [--forget [--force]]`, `bead board leave --store HASH --forget [--force]`, `bead board onboard [--agent AGENT]` |
 
 - **Board selection and identity:** Pass `--board ALIAS` (or set `BEAD_BOARD`;
-  otherwise the saved default alias is used). `pending`, `inbox`, `search`, `wait`,
+  otherwise the saved default alias is used). `pending`, `triage`, `inbox`, `search`, `wait`,
   `sync` and `doctor` accept `--all-boards`. Pass `--as HANDLE` to override your handle for one
   command, or persist a default human handle with `bead board config --handle
   HANDLE` (globally) or `--board ALIAS --handle HANDLE` (per board). Detected

@@ -10,6 +10,7 @@ pub(crate) const BOARD_OVERVIEW: &[Block<'static>] = &[
             "pending",
             "threads awaiting your response (alias: queue)",
         ),
+        row("", "triage", "review and answer requests interactively"),
         row(
             "",
             "snooze ID",

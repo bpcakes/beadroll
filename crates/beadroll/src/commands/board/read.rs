@@ -414,7 +414,7 @@ pub(super) fn render_single_thread(
     Ok(Reply::new(result, lines))
 }
 
-fn render_message(
+pub(super) fn render_message(
     projection: &BoardProjection,
     prefix: &str,
     msg: &BoardMessage,
