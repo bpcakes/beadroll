@@ -13,7 +13,7 @@ use crate::actor::{detect_actor, nearest_harness_in_env, run_ps_in_env};
 use crate::error::Error;
 use crate::settings::Settings;
 
-fn settings_with(cwd: &Path, home: &Path, vars: &[(&str, &str)]) -> Settings {
+fn settings_with(home: &Path, vars: &[(&str, &str)]) -> Settings {
     let mut map = BTreeMap::from([
         (
             OsString::from("PATH"),
@@ -27,7 +27,7 @@ fn settings_with(cwd: &Path, home: &Path, vars: &[(&str, &str)]) -> Settings {
     }
     Settings::from_process(
         map,
-        Some(cwd.to_path_buf()),
+        Some(home.to_path_buf()),
         home.as_os_str().to_owned(),
         home.to_path_buf(),
         &|_| None,
@@ -49,11 +49,43 @@ fn default_opts(replica: ReplicaId) -> BoardActorOptions<'static> {
     }
 }
 
+fn identity(settings: &Settings, opts: BoardActorOptions<'_>) -> Result<BoardIdentity, Error> {
+    derive_board_actor(settings, opts, Deadline::Never, None, &|_| Ok(None))
+}
+
+#[test]
+fn nested_harnesses_keep_the_selected_agent_and_session_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = settings_with(
+        tmp.path(),
+        &[
+            ("CLAUDE_CODE_SESSION_ID", "claude-thread"),
+            ("CODEX_THREAD_ID", "codex-thread"),
+        ],
+    );
+    let mut opts = default_opts(ReplicaId::parse("deadbeef").unwrap());
+    opts.explicit_project = Some("beadroll");
+    for (nearest, agent, thread) in [
+        (Some("claude"), "claude", "claude-thread"),
+        (Some("cursor"), "codex", "codex-thread"),
+        (None, "codex", "codex-thread"),
+    ] {
+        let id =
+            derive_board_actor(&settings, opts, Deadline::Never, None, &|_| Ok(nearest)).unwrap();
+        assert_eq!(id.actor.agent.as_deref(), Some(agent));
+        assert_eq!(id.actor.thread.as_deref(), Some(thread));
+        assert_eq!(
+            id.caller.key(),
+            format!("session:{agent}:{thread}:{agent}-beadroll")
+        );
+    }
+}
+
 #[test]
 fn bead_agent_human_rejected_strictly_on_boards_while_format1_detect_actor_unchanged() {
     let tmp = tempfile::tempdir().unwrap();
     let replica = ReplicaId::parse("12345678").unwrap();
-    let s = settings_with(tmp.path(), tmp.path(), &[("BEAD_AGENT", "human")]);
+    let s = settings_with(tmp.path(), &[("BEAD_AGENT", "human")]);
 
     // Format 1 detect_actor remains untouched.
     let f1 = detect_actor(&s, None, &|| None);
@@ -68,30 +100,18 @@ fn bead_agent_human_rejected_strictly_on_boards_while_format1_detect_actor_uncha
         let mut opts = default_opts(replica);
         opts.mode = mode;
         opts.as_handle = Some(OsStr::new("georg"));
-        let err = derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).unwrap_err();
+        let err = identity(&s, opts).unwrap_err();
         assert!(matches!(err, Error::Config(_)), "{err:?}");
         assert!(!err.to_string().contains("--as"), "{err}");
     }
 
     // Mixed-case BEAD_AGENT is slugified on reads but rejected on writes.
-    let mixed_agent = settings_with(tmp.path(), tmp.path(), &[("BEAD_AGENT", "Codex")]);
+    let mixed_agent = settings_with(tmp.path(), &[("BEAD_AGENT", "Codex")]);
     let mut read_opts = default_opts(replica);
     read_opts.mode = BoardIdentityMode::Read;
-    let read_id = derive_board_actor(&mixed_agent, read_opts, Deadline::Never, None, &|_| {
-        Ok(None)
-    })
-    .unwrap();
+    let read_id = identity(&mixed_agent, read_opts).unwrap();
     assert_eq!(read_id.actor.agent.as_deref(), Some("codex"));
-    assert!(
-        derive_board_actor(
-            &mixed_agent,
-            default_opts(replica),
-            Deadline::Never,
-            None,
-            &|_| Ok(None)
-        )
-        .is_err()
-    );
+    assert!(identity(&mixed_agent, default_opts(replica)).is_err());
 }
 
 #[test]
@@ -101,7 +121,6 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
 
     // Precedence: --as > --actor > BEAD_ACTOR.
     let s = settings_with(
-        tmp.path(),
         tmp.path(),
         &[("BEAD_ACTOR", "env_user"), ("USER", "oslogin")],
     );
@@ -117,79 +136,54 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
     assert_eq!(id.caller.key(), "handle:as_user");
 
     opts.as_handle = None;
-    let id = derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
+    let id = identity(&s, opts).unwrap();
     assert_eq!(id.actor.name, "flag_user");
 
     // Empty explicit --as "" or --actor "" MUST fail instead of falling through to BEAD_ACTOR.
     opts.as_handle = Some(OsStr::new(""));
-    assert!(derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).is_err());
+    assert!(identity(&s, opts).is_err());
     opts.as_handle = None;
     opts.actor_flag = Some(OsStr::new(""));
-    assert!(derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).is_err());
+    assert!(identity(&s, opts).is_err());
 
     // Mixed-case Format 1 BEAD_ACTOR: rejected on Write with --as hint, slugified on Read.
-    let mixed = settings_with(tmp.path(), tmp.path(), &[("BEAD_ACTOR", "Georg Seibt")]);
-    let write_err = derive_board_actor(
-        &mixed,
-        default_opts(replica),
-        Deadline::Never,
-        None,
-        &|_| Ok(None),
-    )
-    .unwrap_err();
+    let mixed = settings_with(tmp.path(), &[("BEAD_ACTOR", "Georg Seibt")]);
+    let write_err = identity(&mixed, default_opts(replica)).unwrap_err();
     assert!(write_err.to_string().contains("--as"), "{write_err}");
 
     let mut read_opts = default_opts(replica);
     read_opts.mode = BoardIdentityMode::Read;
-    let read_id =
-        derive_board_actor(&mixed, read_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
+    let read_id = identity(&mixed, read_opts).unwrap();
     assert_eq!(read_id.actor.name, "georg-seibt");
 
     // Reserved "all" rejected on both read and write.
-    let all_env = settings_with(tmp.path(), tmp.path(), &[("BEAD_ACTOR", "all")]);
-    assert!(derive_board_actor(&all_env, read_opts, Deadline::Never, None, &|_| Ok(None)).is_err());
-    assert!(
-        derive_board_actor(
-            &all_env,
-            default_opts(replica),
-            Deadline::Never,
-            None,
-            &|_| Ok(None)
-        )
-        .is_err()
-    );
+    let all_env = settings_with(tmp.path(), &[("BEAD_ACTOR", "all")]);
+    assert!(identity(&all_env, read_opts).is_err());
+    assert!(identity(&all_env, default_opts(replica)).is_err());
 
     // Human defaults: per-board handle > machine handle > slugified os_login.
-    let human_env = settings_with(tmp.path(), tmp.path(), &[("USER", "Georg_Local")]);
+    let human_env = settings_with(tmp.path(), &[("USER", "Georg_Local")]);
     let mut h_opts = default_opts(replica);
     h_opts.board_handle = Some("board_boss");
     h_opts.machine_handle = Some("machine_boss");
-    let h1 = derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
+    let h1 = identity(&human_env, h_opts).unwrap();
     assert_eq!(h1.actor.name, "board_boss");
 
     h_opts.board_handle = None;
-    let h2 = derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
+    let h2 = identity(&human_env, h_opts).unwrap();
     assert_eq!(h2.actor.name, "machine_boss");
 
     h_opts.machine_handle = None;
-    let h3 = derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
+    let h3 = identity(&human_env, h_opts).unwrap();
     assert_eq!(h3.actor.name, "georg_local");
 
     // Headless human writers rejected without explicit override or BEAD_AGENT; headless reads allowed.
     let mut headless_write = h_opts;
     headless_write.terminal = TerminalPresence::Headless;
-    assert!(
-        derive_board_actor(&human_env, headless_write, Deadline::Never, None, &|_| Ok(
-            None
-        ))
-        .is_err()
-    );
+    assert!(identity(&human_env, headless_write).is_err());
     let mut headless_read = headless_write;
     headless_read.mode = BoardIdentityMode::Read;
-    let hr = derive_board_actor(&human_env, headless_read, Deadline::Never, None, &|_| {
-        Ok(None)
-    })
-    .unwrap();
+    let hr = identity(&human_env, headless_read).unwrap();
     assert_eq!(hr.actor.name, "georg_local");
 }
 
@@ -201,7 +195,6 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
     // Ephemeral Claude session with registry handles configured MUST NOT use georg.
     let claude_env = settings_with(
         tmp.path(),
-        tmp.path(),
         &[
             ("CLAUDE_CODE_SESSION_ID", "sess-42"),
             ("BEAD_PROJECT", "BeadRoll"),
@@ -212,23 +205,22 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
     opts.board_handle = Some("georg");
     opts.machine_handle = Some("georg");
     opts.terminal = TerminalPresence::Headless;
-    let id = derive_board_actor(&claude_env, opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
+    let id = identity(&claude_env, opts).unwrap();
     assert_eq!(id.actor.name, "claude-beadroll");
     assert_eq!(id.actor.agent.as_deref(), Some("claude"));
     assert_eq!(id.actor.thread.as_deref(), Some("sess-42"));
     assert_eq!(id.caller.key(), "session:claude:sess-42:claude-beadroll");
 
     // Outside checkout -> falls back to <agent>-<store_replica>.
-    let no_proj_env = settings_with(tmp.path(), tmp.path(), &[("CLAUDECODE", "1")]);
+    let no_proj_env = settings_with(tmp.path(), &[("CLAUDECODE", "1")]);
     let detached = no_proj_env.detached().unwrap();
-    let id_outside =
-        derive_board_actor(&detached, opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
+    let id_outside = identity(&detached, opts).unwrap();
     assert_eq!(id_outside.actor.name, "claude-deadbeef");
     assert_eq!(id_outside.caller.key(), "handle:claude-deadbeef");
 
     // Undetected harness in a pty: HarnessProbe::Allow probes nearest_harness so it doesn't use georg;
     // HarnessProbe::Skip (hook) skips probing.
-    let pty_env = settings_with(tmp.path(), tmp.path(), &[("USER", "georg")]);
+    let pty_env = settings_with(tmp.path(), &[("USER", "georg")]);
     let pty_detached = pty_env.detached().unwrap();
     let mut allow_opts = default_opts(replica);
     allow_opts.machine_handle = Some("georg");
@@ -288,7 +280,6 @@ fn agent_project_discovery_honors_secondary_cancel_and_surfaces_timeout() {
         ),
     );
     let mut slow_git_settings = settings_with(
-        tmp.path(),
         tmp.path(),
         &[("PATH", git_bin.to_str().unwrap()), ("CLAUDECODE", "1")],
     );
