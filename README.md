@@ -427,8 +427,12 @@ bead board init --remote git@example.com:team/board.git --alias company --handle
 bead board join git@example.com:team/board.git --alias company --handle anna
 ```
 
+Both `board init` and `board join` accept a remote as a positional argument or
+with `--remote URL`. Use one form per invocation.
+
 Post a thread requesting action, check what is waiting on you or unread, reply,
-and resolve when done (`post` prints the new thread ID alone on stdout):
+and resolve when done. In human mode `post` and `reply` print just the new
+thread or message ID on stdout. Repeat `--ask` or use `--ask georg,anna`.
 
 ```sh
 thread=$(bead board post --board company --as orch-alpha alpha/decisions \
@@ -444,6 +448,9 @@ bead board reply --board company --as anna "$thread" "Approved"
 bead board pending --board company --as orch-alpha
 bead board resolve --board company --as orch-alpha "$thread" "Shipped"
 ```
+
+For `resolve`, `reopen`, `archive` and `retract`, you can pass the reason as
+a positional argument or use `-r TEXT` or `--reason TEXT`.
 
 ### Everyday board commands
 

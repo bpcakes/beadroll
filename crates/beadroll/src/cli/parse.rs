@@ -23,8 +23,8 @@ use prefixes::{
 use super::layout::lay_out_lines;
 use super::paint::{Color, render_all};
 use super::spec::{
-    Action, ArgSpec, ArgValue, BareAction, COMMANDS, CommandSpec, DESCRIPTION, Nargs, Required,
-    find_in,
+    Action, ArgSpec, ArgValue, BareAction, COMMANDS, CommandId, CommandSpec, DESCRIPTION, Nargs,
+    Required, find_in,
 };
 use crate::commands::Failure;
 
@@ -206,7 +206,14 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matchi
     let longs = (matching == Matching::ExactGlobals).then(|| command_longs(spec));
     let mut command = settings(Command::new(spec.id.as_str()), width, matching)
         .about(spec.help)
-        .args(spec.args.iter().map(|arg| argument(arg, longs.as_deref())));
+        .args(
+            spec.args
+                .iter()
+                .map(|arg| argument(spec.id, arg, longs.as_deref())),
+        );
+    if let Some(usage) = spec.usage {
+        command = command.override_usage(usage);
+    }
     if !spec.aliases.is_empty() {
         command = command.visible_aliases(spec.aliases.to_vec());
     }
@@ -246,7 +253,11 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matchi
     command
 }
 
-fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> Arg {
+fn argument(
+    command: CommandId,
+    spec: &ArgSpec,
+    all_longs: Option<&[(LongOwner, &'static str)]>,
+) -> Arg {
     let positional = spec.is_positional();
     let mut arg = Arg::new(spec.dest);
     let longs: Vec<&'static str> = spec
@@ -278,7 +289,12 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
         arg = arg.short(*first).visible_short_aliases(others.to_vec());
     }
     if let Some(help) = spec.help {
-        arg = arg.help(help);
+        arg = match (command, spec.default) {
+            (CommandId::BoardSub(_), Some(default)) => {
+                arg.help(format!("{help} [default: {default}]"))
+            }
+            _ => arg.help(help),
+        };
     }
     if let Some(required) = spec.requires {
         arg = arg.requires(required);
@@ -314,6 +330,8 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
     }
     if spec.allows_hyphen_values() {
         arg = arg.allow_hyphen_values(true);
+    } else if spec.is_int() {
+        arg = arg.allow_negative_numbers(true);
     }
     match spec.value {
         ArgValue::Flag => arg,

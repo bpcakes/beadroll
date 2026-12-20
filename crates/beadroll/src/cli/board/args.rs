@@ -89,6 +89,14 @@ fn ssh_update(ns: &Namespace) -> Result<SshCommandUpdate, Failure> {
     }
 }
 
+fn remote(ns: &Namespace, positional: &str, option: &str) -> Result<String, Failure> {
+    if ns.text(option).is_some() {
+        required_text(ns, option, "--remote URL")
+    } else {
+        required_text(ns, positional, "REMOTE")
+    }
+}
+
 pub(super) fn init(ns: &Namespace) -> Result<InitArgs, Failure> {
     let object_format = match opt_text(ns, "object_format", "--object-format")? {
         None => None,
@@ -104,7 +112,7 @@ pub(super) fn init(ns: &Namespace) -> Result<InitArgs, Failure> {
         },
     };
     Ok(InitArgs {
-        remote: required_text(ns, "remote", "--remote URL")?,
+        remote: remote(ns, "remote_arg", "remote")?,
         alias: opt_text(ns, "alias", "--alias")?,
         prefix: opt_text(ns, "prefix", "--prefix")?
             .unwrap_or_else(|| DEFAULT_BOARD_PREFIX.to_owned()),
@@ -119,7 +127,7 @@ pub(super) fn init(ns: &Namespace) -> Result<InitArgs, Failure> {
 
 pub(super) fn join(ns: &Namespace) -> Result<JoinArgs, Failure> {
     Ok(JoinArgs {
-        remote: required_text(ns, "remote", "REMOTE")?,
+        remote: remote(ns, "remote", "remote_opt")?,
         alias: opt_text(ns, "alias", "--alias")?,
         ref_name: opt_text(ns, "ref_name", "--ref")?
             .unwrap_or_else(|| DEFAULT_BOARD_REF.to_owned()),

@@ -44,15 +44,11 @@ fn run_in(commands: &'static [CommandSpec], command_tokens: &[OsString]) -> Resu
                 ));
             }
         };
-    let json_help = match selected.as_slice() {
-        [(_, spec)] => spec.json_help,
-        _ => None,
-    };
     let globals: Vec<Value> = GLOBAL
         .iter()
         .map(|global| {
-            let help = match (global.name, json_help) {
-                ("json", Some(usage)) => usage,
+            let help = match selected.as_slice() {
+                [(_, spec)] => spec.global_help(global.name).unwrap_or(global.help),
                 _ => global.help,
             };
             Fields::new()

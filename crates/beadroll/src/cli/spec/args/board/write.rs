@@ -1,12 +1,12 @@
-use super::super::super::{ArgSpec, Nargs, flag, opt, positional};
-use super::{AS_OPT, BOARD_OPT};
+use super::super::super::{ArgSpec, Nargs, flag, positional};
+use super::{AS_OPT, BOARD_OPT, opt};
 
 const OFFLINE_FLAG: ArgSpec = flag(&["--offline"], "offline")
     .help("append locally without contacting the remote; sync later with `bead board sync`");
 const ASK_OPT: ArgSpec = opt(&["--ask"], "ask")
     .append()
     .metavar("HANDLE")
-    .help("request a response from HANDLE (repeat for multiple handles; never \"all\")");
+    .help("request a response from HANDLE (repeat --ask or use commas, never \"all\")");
 const BODY_TEXT: ArgSpec = positional("text", Nargs::Optional)
     .metavar("TEXT")
     .exclusive_group("body_source")
@@ -20,7 +20,13 @@ const THREAD_ID: ArgSpec = positional("thread_id", Nargs::One)
     .help("target thread short id or UUID");
 const OPTIONAL_REASON: ArgSpec = positional("reason", Nargs::Optional)
     .metavar("REASON")
+    .exclusive_group("reason_source")
     .help("optional reason (max 1024 bytes)");
+const REASON_OPT: ArgSpec = opt(&["-r", "--reason"], "reason_opt")
+    .metavar("REASON")
+    .once()
+    .exclusive_group("reason_source")
+    .help("supply the reason in place of positional REASON");
 
 pub(super) const BOARD_POST: &[ArgSpec] = &[
     positional("channel", Nargs::One)
@@ -33,7 +39,6 @@ pub(super) const BOARD_POST: &[ArgSpec] = &[
     opt(&["--kind"], "kind")
         .default_text(beadroll_core::board::DEFAULT_THREAD_KIND)
         .metavar("KIND")
-        .no_hyphen_values()
         .help("thread kind (blocker, approval, decision, question, fyi, or custom)"),
     ASK_OPT,
     OFFLINE_FLAG,
@@ -63,7 +68,7 @@ pub(super) const BOARD_ASK: &[ArgSpec] = &[
     positional("handles", Nargs::OneOrMore)
         .metavar("HANDLE")
         .exclusive_group("ask_action")
-        .help("handles to await (replaces other handles, preserves co-requester tags)"),
+        .help("handles to await, separated by spaces or commas (preserves co-requester tags)"),
     flag(&["--clear"], "clear")
         .exclusive_group("ask_action")
         .help("clear all observed awaiting tags on this thread"),
@@ -77,21 +82,27 @@ pub(super) const BOARD_ESCALATE: &[ArgSpec] = &[
     opt(&["--kind"], "kind")
         .default_text("blocker")
         .metavar("KIND")
-        .no_hyphen_values()
-        .help("new thread kind (default: blocker)"),
+        .help("new thread kind"),
     BOARD_OPT,
     AS_OPT,
     OFFLINE_FLAG,
 ];
 
-pub(super) const BOARD_STATUS_TRANSITION: &[ArgSpec] =
-    &[THREAD_ID, OPTIONAL_REASON, BOARD_OPT, AS_OPT, OFFLINE_FLAG];
+pub(super) const BOARD_STATUS_TRANSITION: &[ArgSpec] = &[
+    THREAD_ID,
+    OPTIONAL_REASON,
+    REASON_OPT,
+    BOARD_OPT,
+    AS_OPT,
+    OFFLINE_FLAG,
+];
 
 pub(super) const BOARD_RETRACT: &[ArgSpec] = &[
     positional("message_id", Nargs::One)
         .metavar("MSG_ID")
         .help("root thread id or reply message id (m-...) or UUID"),
     OPTIONAL_REASON,
+    REASON_OPT,
     BOARD_OPT,
     AS_OPT,
     flag(&["--undo"], "undo").help("restore a previously retracted message"),

@@ -16,6 +16,131 @@ fn init_board_env<'s>(sandbox: &'s Sandbox, root: &Path, name: &str, alias: &str
 }
 
 #[test]
+fn comma_separated_requests_share_validation_and_deduplication_with_repeated_handles() {
+    let sandbox = crate::sandbox();
+    let cli = init_board_env(&sandbox, sandbox.root(), "requests", "team");
+    let post = cli.expect_json([
+        "board",
+        "post",
+        "ops",
+        "Ready?",
+        "--as",
+        "alice",
+        "--ask",
+        "bob,carol",
+        "--ask",
+        "bob",
+        "--offline",
+    ]);
+    let tid = post["id"].as_str().unwrap();
+    assert_eq!(
+        post["awaiting"].as_array().unwrap(),
+        &[Json::from("bob"), Json::from("carol")]
+    );
+    let reply = cli.expect_json([
+        "board",
+        "reply",
+        tid,
+        "Review",
+        "--as",
+        "bob",
+        "--ask",
+        "dana,eli",
+        "--offline",
+    ]);
+    assert_eq!(
+        reply["await_added"].as_array().unwrap(),
+        &[Json::from("dana"), Json::from("eli")]
+    );
+    let ask = cli.expect_json([
+        "board",
+        "ask",
+        tid,
+        "dana,bob",
+        "bob",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    assert_eq!(
+        ask["awaiting"].as_array().unwrap(),
+        &[Json::from("bob"), Json::from("dana")]
+    );
+    for bad in ["bob,", ",carol", "bob,,carol", "bob,all", "bob,Alex"] {
+        cli.run([
+            "board",
+            "post",
+            "ops",
+            "Bad",
+            "--as",
+            "alice",
+            "--ask",
+            bad,
+            "--offline",
+            "--json",
+        ])
+        .assert_exit(1)
+        .assert_error_code("VALIDATION");
+    }
+    let read = cli.expect_json(["board", "read", "ops", "--local"]);
+    assert_eq!(read["total"].as_i64(), Some(1));
+}
+
+#[test]
+fn reason_options_are_saved_on_status_changes_and_retractions() {
+    let sandbox = crate::sandbox();
+    let cli = init_board_env(&sandbox, sandbox.root(), "reasons", "team");
+    let post = cli.expect_json([
+        "board",
+        "post",
+        "ops",
+        "Review",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    let tid = post["id"].as_str().unwrap();
+    cli.run([
+        "board",
+        "resolve",
+        tid,
+        "-r",
+        &"x".repeat(1025),
+        "--as",
+        "alice",
+        "--offline",
+        "--json",
+    ])
+    .assert_exit(1)
+    .assert_error_code("VALIDATION");
+    for (command, flag, reason) in [
+        ("resolve", "-r", "Shipped"),
+        ("reopen", "--reason", "Needs more work"),
+        ("archive", "-r", "Stale"),
+        ("retract", "--reason", "Wrong channel"),
+    ] {
+        let changed = cli.expect_json([
+            "board",
+            command,
+            tid,
+            flag,
+            reason,
+            "--as",
+            "alice",
+            "--offline",
+        ]);
+        assert_eq!(changed["reason"].as_str(), Some(reason));
+        let read = cli.expect_json(["board", "read", tid, "--local"]);
+        let saved = if command == "retract" {
+            &read["thread"]["messages"][0]["retract_reason"]
+        } else {
+            &read["thread"]["status_reason"]
+        };
+        assert_eq!(saved.as_str(), Some(reason));
+    }
+}
+
+#[test]
 fn board_post_supports_first_line_alone_file_stdin_and_rejects_invalid_inputs() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-post-inputs");

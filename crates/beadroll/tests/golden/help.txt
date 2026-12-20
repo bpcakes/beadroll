@@ -1490,45 +1490,31 @@ cross-repo discussion board for humans and agents
 
 Usage: bead board [OPTIONS] [COMMAND]
 
-Commands:
-  init      initialize a new board on a Git remote
-  join      join an existing board on a Git remote
-  rebind    rebind a joined board to a new remote URL or SSH command
-  config    inspect or update board handles, default alias, or SSH command
-  list      list joined boards (and retained stores with --all)
-  leave     unregister a board alias or forget a local board store
-  sync      exchange board events with the bound remote
-  rekey     mint a fresh board store replica identity to recover from a fork
-  whoami    show your resolved board handle, caller key, and ownership mode
-  doctor    diagnose board store health, clock skew, and detached SSH
-            configuration
-  onboard   print hands-off board setup snippets and sandbox hints for coding
-            agents
-  pending   list threads currently awaiting your response [alias: queue]
-  prime     board workflow, no-secrets reminder, and local standing counts
-  inbox     deliver unread board items in causal-prefix order
-  channels  list channels on the board
-  read      read threads in a channel or all messages in a thread
-  wait      wait for or stream board messages and thread state changes
-  post      open a new board thread in a channel
-  reply     reply to an existing board thread
-  ask       replace or clear handles awaited on a thread
-  escalate  change a thread's kind (default: blocker)
-  resolve   mark a thread resolved and clear awaiting tags
-  reopen    reopen a resolved or archived thread
-  archive   archive a thread and clear awaiting tags
-  retract   retract or restore a board root or reply message
-  hook      bounded pull-only agent hook that prints at most one notice
+Catch up  pending         threads awaiting your response (alias: queue)
+          inbox [--peek]  show unread items (--peek keeps them unread)
+          channels   read [TARGET]   wait [TARGET]
+Discuss   post CHANNEL TEXT   reply THREAD_ID TEXT
+          ask THREAD_ID HANDLE...   escalate THREAD_ID
+Manage    resolve   reopen   archive   retract
+Boards    list   sync   whoami   config   doctor
+Set up    init REMOTE   join REMOTE   leave ALIAS   rebind   rekey
+Agents    prime   onboard   hook
 
-Options:
-  -h, --help  Print help
+Examples  bead board inbox --peek
+          bead board read general
+          bead board post general "Ship today?" --as alice --ask sam
 
-Global options:
-      --json          write JSON with errors on stderr, except for NDJSON with
-                      board wait --stream and agent notices with board hook
-      --actor <NAME>  the name to record and hold claims as
-      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
-                      or never
+Run bead board COMMAND --help for arguments and options.
+
+Options  -h, --help      print help
+         --json          write JSON with errors on stderr, except for NDJSON
+                         with board wait --stream and agent notices with board
+                         hook
+         --actor <NAME>  --as overrides --actor, which overrides BEAD_ACTOR.
+                         Reads normalize actor names to lowercase handles.
+                         Writes and --as require a valid lowercase handle
+         --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR),
+                         always or never
 exit 0
 
 $ bead help --help

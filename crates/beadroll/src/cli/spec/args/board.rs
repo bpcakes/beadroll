@@ -1,7 +1,7 @@
 mod write;
 
 use super::super::{
-    ArgSpec, BoardCommand, CommandId, CommandSpec, Nargs, command, flag, opt, positional,
+    ArgSpec, BoardCommand, CommandId, CommandSpec, Nargs, command, flag, positional,
 };
 use write::{
     BOARD_ASK, BOARD_ESCALATE, BOARD_POST, BOARD_REPLY, BOARD_RETRACT, BOARD_STATUS_TRANSITION,
@@ -10,71 +10,82 @@ use write::{
 const OBJECT_FORMATS: &[&str] = &["sha1", "sha256"];
 const BOARD_AGENTS: &[&str] = &["claude", "codex", "cursor", "antigravity"];
 
+const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
+    super::super::opt(flags, dest).no_hyphen_values()
+}
+
 pub(super) const BOARD_OPT: ArgSpec = opt(&["--board"], "board")
     .metavar("ALIAS")
     .help("board alias (overrides BEAD_BOARD and default)");
-const BOARD_OPT_MULTI: ArgSpec = opt(&["--board"], "board")
-    .metavar("ALIAS")
-    .exclusive_group("board_select")
-    .help("board alias (overrides BEAD_BOARD and default)");
+const BOARD_OPT_MULTI: ArgSpec = BOARD_OPT.exclusive_group("board_select");
 const ALL_BOARDS_FLAG: ArgSpec = flag(&["--all-boards"], "all_boards")
     .exclusive_group("board_select")
     .help("query across all joined boards");
 pub(super) const AS_OPT: ArgSpec = opt(&["--as"], "as_handle")
     .metavar("HANDLE")
-    .help("override your board handle for this invocation");
+    .help("use this lowercase handle instead of --actor or BEAD_ACTOR");
 const LOCAL_FLAG: ArgSpec =
     flag(&["--local"], "local").help("read local cached state without contacting the remote");
 const FORCE_FLAG: ArgSpec = flag(&["--force"], "force")
     .help("override safety checks (reconciliation, unpublished segments, or artifacts)");
 
-const BOARD_INIT: &[ArgSpec] = &[
-    opt(&["--remote"], "remote")
+const fn remote_argument(dest: &'static str) -> ArgSpec {
+    positional(dest, Nargs::One)
+        .metavar("REMOTE")
+        .exclusive_group("remote_source")
+        .help("Git remote URL or local repository path")
+}
+
+const fn remote_option(dest: &'static str) -> ArgSpec {
+    opt(&["--remote"], dest)
         .metavar("URL")
-        .required()
-        .help("Git remote URL or local bare repository path for the board"),
-    opt(&["--alias"], "alias")
-        .metavar("ALIAS")
-        .help("local alias for this board (default: derived from remote name)"),
+        .once()
+        .exclusive_group("remote_source")
+        .help("supply the URL or path in place of REMOTE")
+}
+
+const ALIAS_OPT: ArgSpec = opt(&["--alias"], "alias")
+    .metavar("ALIAS")
+    .help("local alias for this board (default: derived from remote name)");
+const REF_OPT: ArgSpec = opt(&["--ref"], "ref_name")
+    .metavar("REF")
+    .default_text(beadroll_core::board::DEFAULT_BOARD_REF)
+    .help("Git ref storing the board journal");
+const HANDLE_OPT: ArgSpec = opt(&["--handle"], "handle")
+    .metavar("HANDLE")
+    .help("per-board default handle for human writes");
+const SSH_OPT: ArgSpec = opt(&["--ssh-command"], "ssh_command")
+    .metavar("CMD")
+    .help("custom GIT_SSH_COMMAND pinned for this board");
+const DEFAULT_FLAG: ArgSpec = flag(&["--default"], "default").help("make this board the default");
+
+// Keep the remote schema key on each command's original spelling.
+const BOARD_INIT: &[ArgSpec] = &[
+    remote_argument("remote_arg"),
+    remote_option("remote"),
+    ALIAS_OPT,
     opt(&["--prefix"], "prefix")
         .metavar("PREFIX")
         .default_text(beadroll_core::board::DEFAULT_BOARD_PREFIX)
         .help("thread short-id prefix"),
-    opt(&["--ref"], "ref_name")
-        .metavar("REF")
-        .default_text(beadroll_core::board::DEFAULT_BOARD_REF)
-        .help("Git ref storing the board journal"),
+    REF_OPT,
     opt(&["--object-format"], "object_format")
         .choices(OBJECT_FORMATS)
         .metavar("FORMAT")
         .help("Git object format when initializing an empty remote (sha1 or sha256)"),
-    opt(&["--handle"], "handle")
-        .metavar("HANDLE")
-        .help("per-board default handle for human writes"),
-    opt(&["--ssh-command"], "ssh_command")
-        .metavar("CMD")
-        .help("custom GIT_SSH_COMMAND pinned for this board"),
-    flag(&["--default"], "default").help("make this board the default"),
+    HANDLE_OPT,
+    SSH_OPT,
+    DEFAULT_FLAG,
 ];
 
 const BOARD_JOIN: &[ArgSpec] = &[
-    positional("remote", Nargs::One)
-        .metavar("REMOTE")
-        .help("Git remote URL or local repository path"),
-    opt(&["--alias"], "alias")
-        .metavar("ALIAS")
-        .help("local alias for this board (default: derived from remote name)"),
-    opt(&["--ref"], "ref_name")
-        .metavar("REF")
-        .default_text(beadroll_core::board::DEFAULT_BOARD_REF)
-        .help("Git ref storing the board journal"),
-    opt(&["--handle"], "handle")
-        .metavar("HANDLE")
-        .help("per-board default handle for human writes"),
-    opt(&["--ssh-command"], "ssh_command")
-        .metavar("CMD")
-        .help("custom GIT_SSH_COMMAND pinned for this board"),
-    flag(&["--default"], "default").help("make this board the default"),
+    remote_argument("remote"),
+    remote_option("remote_opt"),
+    ALIAS_OPT,
+    REF_OPT,
+    HANDLE_OPT,
+    SSH_OPT,
+    DEFAULT_FLAG,
     FORCE_FLAG,
 ];
 
@@ -221,7 +232,10 @@ const BOARD_READ: &[ArgSpec] = &[
     opt(&["--limit"], "limit")
         .non_negative_int(None)
         .metavar("N")
-        .help("maximum threads or messages to show (0 for unlimited)"),
+        .help(
+            "show the newest N threads (default 20) or the first N messages in a thread, \
+             oldest first (default unlimited). Use 0 for unlimited",
+        ),
     LOCAL_FLAG,
 ];
 
@@ -271,12 +285,14 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BoardCommand::Init,
         "initialize a new board on a Git remote",
         BOARD_INIT,
-    ),
+    )
+    .required_groups(&["remote_source"]),
     sub(
         BoardCommand::Join,
         "join an existing board on a Git remote",
         BOARD_JOIN,
-    ),
+    )
+    .required_groups(&["remote_source"]),
     sub(
         BoardCommand::Rebind,
         "rebind a joined board to a new remote URL or SSH command",
@@ -360,25 +376,28 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
     ),
     sub(
         BoardCommand::Post,
-        "open a new board thread in a channel",
+        "open a thread in a channel and print only the thread ID unless --json is given",
         BOARD_POST,
     )
+    .usage("bead board post [OPTIONS] <CHANNEL> <TEXT|--file <FILE>>")
     .required_groups(&["body_source"]),
     sub(
         BoardCommand::Reply,
-        "reply to an existing board thread",
+        "reply to a thread and print only the reply ID unless --json is given",
         BOARD_REPLY,
     )
+    .usage("bead board reply [OPTIONS] <THREAD_ID> <TEXT|--file <FILE>>")
     .required_groups(&["body_source"]),
     sub(
         BoardCommand::Ask,
         "replace or clear handles awaited on a thread",
         BOARD_ASK,
     )
+    .usage("bead board ask [OPTIONS] <THREAD_ID> <HANDLE|--clear>")
     .required_groups(&["ask_action"]),
     sub(
         BoardCommand::Escalate,
-        "change a thread's kind (default: blocker)",
+        "change a thread's kind",
         BOARD_ESCALATE,
     ),
     sub(
