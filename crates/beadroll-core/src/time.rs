@@ -276,8 +276,12 @@ mod tests {
         assert_eq!(utc_stamp_signed(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_stamp_signed(-1), "1969-12-31T23:59:59Z");
         assert_eq!(utc_stamp_signed(-86_400), "1969-12-31T00:00:00Z");
-        assert!(!utc_stamp_signed(i64::MIN).is_empty());
-        assert!(!utc_stamp_signed(i64::MAX).is_empty());
+        assert_eq!(utc_stamp_signed(-86_401), "1969-12-30T23:59:59Z");
+        assert_eq!(utc_stamp_signed(-62_167_219_200), "0000-01-01T00:00:00Z");
+        assert_eq!(utc_stamp_signed(-62_167_219_201), "-001-12-31T23:59:59Z");
+        assert_eq!(utc_stamp_signed(i64::MIN), "-292277022657-01-27T08:29:52Z");
+        assert_eq!(utc_stamp_signed(i64::MAX), "292277026596-12-04T15:30:07Z");
+        assert_eq!(utc_stamp(u64::MAX), "584554051223-11-09T07:00:15Z");
     }
 
     #[test]
