@@ -1,19 +1,16 @@
 use std::path::Path;
 
-use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, MAX_DEPTH, Object, Value};
 use beadroll_core::projection::{project, project_with};
-use beadroll_core::replay::replay;
-use beadroll_core::state::{Issue, State};
-use beadroll_test_support::events::{Event, creation, ordered_id as id, titled, writer_id};
+use beadroll_test_support::events::{creation, ordered_id as id, titled, writer_id};
 
 use super::{WORKER_STACK_BYTES, last_workers, prepare, prepare_up_to, reset_workers};
 use crate::journal::{append_events, load_journal};
-use crate::projection::{projection, read_texts, texts_path};
+use crate::projection::tests::{HERE, answers, event, hydrated_projection, replayed};
+use crate::projection::{projection, texts_path};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
-const HERE: &str = "0000aa01";
 const PARALLEL_THRESHOLD: usize = 10_240;
 
 fn workspace(home: &Path, workers: usize) -> Workspace {
@@ -23,16 +20,6 @@ fn workspace(home: &Path, workers: usize) -> Workspace {
     let ws = crate::testing::workspace(settings, "store");
     std::fs::create_dir_all(ws.events_dir.join(HERE)).unwrap();
     ws
-}
-
-fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {
-    let deps: Vec<String> = deps.iter().map(|dep| id(*dep)).collect();
-    Event::new(&id(n), op)
-        .replica(HERE)
-        .deps(&deps)
-        .issue(&id(issue))
-        .data(Value::from(data))
-        .json()
 }
 
 fn nested_value(depth: usize) -> Value {
@@ -95,20 +82,6 @@ fn large_events(count: usize) -> Vec<Value> {
     events
 }
 
-fn summary(state: &State) -> String {
-    let issues: Vec<String> = (state.issues_by_key().iter())
-        .map(|issue| format!("{issue:?}"))
-        .collect();
-    format!("{issues:?} {:?} {:?}", state.integrity(), state.renames())
-}
-
-fn hydrated(ws: &Workspace) -> State {
-    let mut state = projection(ws).unwrap().into_state();
-    let uids: Vec<EventId> = state.issues().map(Issue::uid).collect();
-    assert!(read_texts(ws, &mut state, uids));
-    state
-}
-
 #[test]
 fn cold_rebuild_with_workers_matches_serial_projection_cache_and_extension() {
     let events = large_events(PARALLEL_THRESHOLD + 64);
@@ -138,12 +111,9 @@ fn cold_rebuild_with_workers_matches_serial_projection_cache_and_extension() {
 
     // Reload from the saved cache without triggering another cold rebuild.
     reset_workers();
-    let reloaded = hydrated(&parallel_ws);
+    let reloaded = hydrated_projection(&parallel_ws);
     assert_eq!(last_workers(), 0);
-    assert_eq!(
-        summary(&reloaded),
-        summary(&replay(load_journal(&parallel_ws).unwrap()).unwrap())
-    );
+    assert_eq!(answers(&reloaded), replayed(&parallel_ws));
 
     // Extend the cached projection incrementally and verify against serial replay.
     let next = (events.len() as u128) + 1;
@@ -159,12 +129,9 @@ fn cold_rebuild_with_workers_matches_serial_projection_cache_and_extension() {
     ];
     append_events(&parallel_ws, writer_id(HERE), &tail).unwrap();
     reset_workers();
-    let extended = hydrated(&parallel_ws);
+    let extended = hydrated_projection(&parallel_ws);
     assert_eq!(last_workers(), 0);
-    assert_eq!(
-        summary(&extended),
-        summary(&replay(load_journal(&parallel_ws).unwrap()).unwrap())
-    );
+    assert_eq!(answers(&extended), replayed(&parallel_ws));
 }
 
 #[test]

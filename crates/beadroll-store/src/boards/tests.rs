@@ -98,6 +98,13 @@ pub(super) fn try_install_board(
 }
 
 pub(super) fn install_team_board(settings: &Arc<Settings>) -> (BoardBinding, Box<BoardStore>) {
+    install_team_board_with_default(settings, SetDefault::MakeDefaultIfFirst)
+}
+
+pub(super) fn install_team_board_with_default(
+    settings: &Arc<Settings>,
+    set_default: SetDefault,
+) -> (BoardBinding, Box<BoardStore>) {
     install_board(
         settings,
         "board-0195a3f1abcd",
@@ -105,7 +112,7 @@ pub(super) fn install_team_board(settings: &Arc<Settings>) -> (BoardBinding, Box
         ObjectFormat::Sha1,
         &BoardMeta::default(),
         "team",
-        SetDefault::MakeDefaultIfFirst,
+        set_default,
     )
 }
 
@@ -144,20 +151,15 @@ fn binding_meta_and_uncertain_push_round_trip_u64_max_and_reject_bad_files() {
         "1111222233334444",
         ObjectFormat::Sha1,
     );
-    binding.binding_epoch = u64::MAX;
     binding.ssh_command = Some("ssh -i /keys/board".to_owned());
-    binding.write_existing(dir.path(), &fp).unwrap();
-    assert_eq!(
-        BoardBinding::read(dir.path()).unwrap(),
-        Some(binding.clone())
-    );
-
-    binding.binding_epoch = (i64::MAX as u64) + 1;
-    binding.write_existing(dir.path(), &fp).unwrap();
-    assert_eq!(
-        BoardBinding::read(dir.path()).unwrap(),
-        Some(binding.clone())
-    );
+    for epoch in [u64::MAX, (i64::MAX as u64) + 1] {
+        binding.binding_epoch = epoch;
+        binding.write_existing(dir.path(), &fp).unwrap();
+        assert_eq!(
+            BoardBinding::read(dir.path()).unwrap(),
+            Some(binding.clone())
+        );
+    }
 
     let mut bad = binding.clone();
     bad.ssh_command = Some("ssh\n-oProxyCommand=bad".to_owned());

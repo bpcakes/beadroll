@@ -2,38 +2,22 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
 use beadroll_core::board::{
-    ActorMeta, BoardCaller, BoardEvent, BoardOp, DEFAULT_BOARD_REF, InboxLimit, InboxOptions,
-    ThreadStatus, encode_board_event, plan_board_inbox,
+    ActorMeta, BoardCaller, BoardEvent, BoardOp, InboxLimit, InboxOptions, ThreadStatus,
+    encode_board_event, plan_board_inbox,
 };
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 
-use super::tests::{install_board, locked_projection, test_settings};
+use super::tests::{install_team_board_with_default, locked_projection, test_settings};
 use super::*;
 use crate::settings::Settings;
+use crate::testing::id_at;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 
-fn id_at(ms: u64, seq: u16) -> EventId {
-    let raw: u128 = (u128::from(ms) << 80)
-        | (0x7u128 << 76)
-        | (u128::from(seq & 0x0fff) << 64)
-        | (0b10u128 << 62)
-        | u128::from(seq.wrapping_add(1));
-    EventId::from_u128(raw)
-}
-
 fn setup_board_store(tmp: &tempfile::TempDir) -> (Arc<Settings>, BoardStore) {
     let settings = test_settings(tmp.path());
-    let (_, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha1,
-        &BoardMeta::default(),
-        "team",
-        SetDefault::MakeDefault,
-    );
+    let (_, store) = install_team_board_with_default(&settings, SetDefault::MakeDefault);
     (settings, *store)
 }
 

@@ -21,7 +21,7 @@ use crate::settings::Settings;
 use crate::view::view;
 use crate::workspace::Workspace;
 
-const HERE: &str = "0000aa01";
+pub(super) const HERE: &str = "0000aa01";
 
 fn store(home: &Path, build: Option<&str>) -> Workspace {
     failing(home, build, None)
@@ -47,7 +47,7 @@ fn populated_store() -> (tempfile::TempDir, Workspace) {
     (home, ws)
 }
 
-fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {
+pub(super) fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {
     let deps: Vec<String> = deps.iter().map(|dep| id(*dep)).collect();
     Event::new(&id(n), op)
         .replica(HERE)
@@ -103,18 +103,18 @@ fn append_title(ws: &Workspace, n: u128) {
     .unwrap();
 }
 
-fn answers(state: &State) -> String {
+pub(super) fn answers(state: &State) -> String {
     let issues: Vec<String> = (state.issues_by_key().iter())
         .map(|issue| format!("{issue:?}"))
         .collect();
     format!("{issues:?} {:?} {:?}", state.integrity(), state.renames())
 }
 
-fn replayed(ws: &Workspace) -> String {
+pub(super) fn replayed(ws: &Workspace) -> String {
     answers(&replay(load_journal(ws).unwrap()).unwrap())
 }
 
-fn hydrated_projection(ws: &Workspace) -> State {
+pub(super) fn hydrated_projection(ws: &Workspace) -> State {
     let mut projected = projection(ws).unwrap().into_state();
     let uids: Vec<EventId> = projected.issues().map(Issue::uid).collect();
     assert!(read_texts(ws, &mut projected, uids));
