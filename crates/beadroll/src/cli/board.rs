@@ -18,7 +18,7 @@ use super::report::warn;
 use super::spec::{BoardCommand, CommandId};
 use super::{Printed, RunLifetime, env, help, layout, rendered, with_tempdir};
 use crate::commands::board::{self, BoardContext};
-use crate::commands::{Failure, Outcome, OutputMode};
+use crate::commands::{Failure, Outcome, OutputMode, parse_fields};
 
 #[derive(Debug)]
 pub(crate) struct BoardCliContext {
@@ -195,17 +195,19 @@ pub(crate) fn run(
         BoardCommand::Join => call.execute(|ctx| board::join(ctx, args::join(ns)?)),
         BoardCommand::Rebind => call.execute(|ctx| board::rebind(ctx, args::rebind(ns)?)),
         BoardCommand::Config => call.execute(|ctx| board::config(ctx, args::config(ns)?)),
-        BoardCommand::List => call.execute(|ctx| board::list(ctx, args::list(ns))),
+        BoardCommand::List => call.query(|ctx| board::list(ctx, args::list(ns))),
         BoardCommand::Leave => call.execute(|ctx| board::leave(ctx, args::leave(ns)?)),
         BoardCommand::Sync => call.execute(|ctx| board::sync(ctx, args::sync(ns)?)),
         BoardCommand::Rekey => call.execute(|ctx| board::rekey(ctx, args::rekey(ns)?)),
         BoardCommand::Whoami => call.execute(|ctx| board::whoami(ctx, args::whoami(ns)?)),
         BoardCommand::Doctor => call.execute(|ctx| board::doctor(ctx, args::doctor(ns)?)),
-        BoardCommand::Pending => call.execute(|ctx| board::pending(ctx, args::pending(ns)?)),
+        BoardCommand::Pending => call.query(|ctx| board::pending(ctx, args::pending(ns)?)),
         BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
-        BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),
-        BoardCommand::Channels => call.execute(|ctx| board::channels(ctx, args::channels(ns)?)),
-        BoardCommand::Read => call.execute(|ctx| board::read(ctx, args::read(ns)?)),
+        BoardCommand::Inbox => call.query(|ctx| board::inbox(ctx, args::inbox(ns)?)),
+        BoardCommand::Channels => call.query(|ctx| board::channels(ctx, args::channels(ns)?)),
+        BoardCommand::Read => {
+            call.execute(|ctx| board::read(ctx, args::read(ns)?, ns.texts("fields")))
+        }
         BoardCommand::Wait => call.execute(|ctx| {
             let mut warn_emitter =
                 BoundedStderr::new(ctx.detached.git.clone(), output_mode, colors.stderr);
@@ -251,6 +253,23 @@ struct BoardInvocation<'a> {
 }
 
 impl BoardInvocation<'_> {
+    fn query(
+        self,
+        action: impl FnOnce(&BoardContext) -> Result<board::BoardCommandOutput, Failure>,
+    ) -> Result<Option<Printed>, Failure> {
+        let Some(spec) = self.ns.spec.project_target else {
+            return self.execute(action);
+        };
+        let fields = parse_fields(self.ns.texts("fields"), spec.fields)?;
+        self.execute(|ctx| {
+            let mut output = action(ctx)?;
+            if let Outcome::Structured(reply) = output.outcome {
+                output.outcome = reply.projected(fields, spec.target).into();
+            }
+            Ok(output)
+        })
+    }
+
     fn execute(
         self,
         action: impl FnOnce(&BoardContext) -> Result<board::BoardCommandOutput, Failure>,

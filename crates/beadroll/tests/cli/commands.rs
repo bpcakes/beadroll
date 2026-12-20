@@ -1,4 +1,5 @@
 mod board_admin;
+mod board_fields;
 mod board_fixture;
 mod board_hook;
 mod board_inbox;

@@ -1,6 +1,6 @@
 mod list;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::board::{
     BoardMessage, BoardProjection, BoardThread, IdLookupError, TargetError, TargetMatch,
@@ -14,7 +14,7 @@ use beadroll_store::{BoardIdentity, BoardIdentityMode};
 
 use super::{
     BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
-    ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id,
+    ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id, fields,
     pull_for_read, select_board,
 };
 use crate::cli::visible_multiline;
@@ -39,7 +39,12 @@ pub(super) fn read_for_caller(
     Ok((snap, identity))
 }
 
-pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOutput, Failure> {
+pub(crate) fn read(
+    ctx: &BoardContext,
+    args: ReadArgs,
+    raw_fields: &[OsString],
+) -> Result<BoardCommandOutput, Failure> {
+    let columns = fields::read_fields(&args.target, raw_fields)?;
     let selected = select_board(ctx, args.board.as_deref())?;
     let snap = pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed)?;
     if args.as_handle.is_some() {
@@ -53,14 +58,11 @@ pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOut
     }
     let prefix = snap.binding.prefix.as_str();
 
-    let reply = match args.target {
-        ReadTarget::Thread(raw) => {
-            let uid = annotate_stale_not_found(
-                resolve_thread_id_or_fail(&snap.projection, prefix, &raw),
-                &snap,
-            )?;
-            render_single_thread(&selected.alias, &snap, uid, args.limit)?
-        }
+    let target = match args.target {
+        ReadTarget::Thread(raw) => Some(TargetMatch::Thread(annotate_stale_not_found(
+            resolve_thread_id_or_fail(&snap.projection, prefix, &raw),
+            &snap,
+        )?)),
         ReadTarget::Channel(ch) => {
             if !is_valid_board_channel(&ch) {
                 return Err(Failure::new(
@@ -68,45 +70,41 @@ pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOut
                     format!("invalid channel name {ch:?}"),
                 ));
             }
-            render_thread_list(
-                &selected.alias,
-                &snap,
-                ThreadListQuery {
-                    channel: Some(&ch),
-                    kinds: &args.kinds,
-                    scope: args.scope,
-                    limit: args.limit,
-                },
-            )
+            Some(TargetMatch::Channel(ch))
         }
-        ReadTarget::Auto(raw) => match annotate_stale_not_found(
-            resolve_auto_target(&snap.projection, prefix, &raw),
-            &snap,
-        )? {
-            TargetMatch::Thread(uid) => {
-                render_single_thread(&selected.alias, &snap, uid, args.limit)?
-            }
-            TargetMatch::Channel(ch) => render_thread_list(
-                &selected.alias,
+        ReadTarget::Auto(raw) => {
+            let target = annotate_stale_not_found(
+                resolve_auto_target(&snap.projection, prefix, &raw),
                 &snap,
-                ThreadListQuery {
-                    channel: Some(&ch),
-                    kinds: &args.kinds,
-                    scope: args.scope,
-                    limit: args.limit,
-                },
-            ),
-        },
-        ReadTarget::All => render_thread_list(
+            )?;
+            if let Some(names) = &columns {
+                fields::check_resolved_fields(&target, names)?;
+            }
+            Some(target)
+        }
+        ReadTarget::All => None,
+    };
+    let list = |channel: Option<&str>| {
+        render_thread_list(
             &selected.alias,
             &snap,
             ThreadListQuery {
-                channel: None,
+                channel,
                 kinds: &args.kinds,
                 scope: args.scope,
                 limit: args.limit,
             },
-        ),
+        )
+    };
+    let reply = match target {
+        Some(TargetMatch::Thread(uid)) => {
+            render_single_thread(&selected.alias, &snap, uid, args.limit)?
+                .projected(columns, fields::THREAD.target)
+        }
+        Some(TargetMatch::Channel(channel)) => {
+            list(Some(&channel)).projected(columns, fields::READ.target)
+        }
+        None => list(None).projected(columns, fields::READ.target),
     };
     Ok(BoardCommandOutput::with_warnings(reply, snap.warnings))
 }
