@@ -1,21 +1,17 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_git::{
-    Deadline, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, ObjectFormat, Oid,
-    RootEntry,
+    Deadline, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, Oid, RootEntry,
 };
 use beadroll_store::{ForceMode, ForgetTarget, forget_board};
 use beadroll_test_support::{
     plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
 };
 
-use super::tests_support::{
-    TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
-};
+use super::tests_support::{TestDir, append_line};
 use super::*;
 use crate::error::Error;
 use crate::link::check_publish_tree_budget_with_extras;
@@ -23,13 +19,7 @@ use crate::link::check_publish_tree_budget_with_extras;
 #[test]
 fn oversized_corrupt_cached_subtree_self_heals_via_sync_git_rebuild() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, _) = dir.init_board();
     append_line(&init.store, r#"{"v":2,"id":"oversized-subtree-check"}"#);
     let ex = exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
@@ -57,13 +47,9 @@ fn oversized_corrupt_cached_subtree_self_heals_via_sync_git_rebuild() {
 #[test]
 fn authentic_oversized_non_tree_subtree_returns_remote_damaged_and_blocks_safe_forget() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
+    let settings = setup.settings;
     append_line(&init.store, r#"{"v":2,"id":"before-oversized-nontree"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
@@ -162,13 +148,9 @@ fn authentic_oversized_non_tree_subtree_returns_remote_damaged_and_blocks_safe_f
 #[test]
 fn authentic_oversized_blob_tip_returns_remote_damaged_and_blocks_safe_forget() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
+    let settings = setup.settings;
     append_line(&init.store, r#"{"v":2,"id":"before-oversized-blob-tip"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 

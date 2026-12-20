@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,11 +18,52 @@ use beadroll_store::{
 };
 use beadroll_test_support::git_command;
 
-use super::{BoardInitRequest, BoardJoinRequest};
+use super::{
+    BoardInitOutcome, BoardInitRequest, BoardJoinOutcome, BoardJoinRequest, init_board, join_board,
+};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct TestDir(PathBuf);
+
+pub(crate) struct BoardSetup {
+    pub(crate) remote: PathBuf,
+    pub(crate) checkout: PathBuf,
+    pub(crate) home: PathBuf,
+    pub(super) settings: Arc<Settings>,
+}
+
+impl BoardSetup {
+    fn new(remote: PathBuf, checkout: PathBuf, home: PathBuf) -> Self {
+        let settings = detached_settings(&home, &checkout, None);
+        Self {
+            remote,
+            checkout,
+            home,
+            settings,
+        }
+    }
+
+    pub(crate) fn init(&self) -> BoardInitOutcome {
+        init_board(
+            Arc::clone(&self.settings),
+            default_init_req(&self.remote, &self.checkout),
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn join(&self, settings: Arc<Settings>) -> BoardJoinOutcome {
+        join_board(settings, default_join_req(&self.remote, &self.checkout)).unwrap()
+    }
+
+    pub(crate) fn join_home(&self, home: &Path) -> BoardJoinOutcome {
+        self.join(detached_settings(home, &self.checkout, None))
+    }
+
+    pub(crate) fn with_failpoints(&self, failpoints: &str) -> Arc<Settings> {
+        detached_settings(&self.home, &self.checkout, Some(failpoints))
+    }
+}
 
 impl TestDir {
     pub(crate) fn new() -> Self {
@@ -38,6 +80,40 @@ impl TestDir {
 
     pub(crate) fn path(&self) -> &Path {
         &self.0
+    }
+
+    fn board_setup(&self, home_name: &str) -> BoardSetup {
+        let checkout = init_sha1_checkout(self.path());
+        let remote = init_remote(self.path(), "origin", ObjectFormat::Sha1);
+        BoardSetup::new(remote, checkout, self.path().join(home_name))
+    }
+
+    pub(super) fn init_board(&self) -> (BoardInitOutcome, BoardSetup) {
+        let setup = self.board_setup("home");
+        (setup.init(), setup)
+    }
+
+    pub(crate) fn peer_home(&self) -> PathBuf {
+        self.path().join("home-b")
+    }
+
+    pub(super) fn init_board_pair(&self) -> (BoardInitOutcome, BoardJoinOutcome, BoardSetup) {
+        let setup = self.board_setup("home-a");
+        let peer = detached_settings(&self.peer_home(), &setup.checkout, None);
+        let init = setup.init();
+        let joined = setup.join(peer);
+        (init, joined, setup)
+    }
+
+    pub(crate) fn tx_board_setup(&self, home_name: &str) -> BoardSetup {
+        let remote = init_remote(self.path(), "origin", ObjectFormat::Sha1);
+        let checkout = init_sha1_checkout(self.path());
+        BoardSetup::new(remote, checkout, self.path().join(home_name))
+    }
+
+    pub(crate) fn init_tx_board(&self) -> (BoardInitOutcome, BoardSetup) {
+        let setup = self.tx_board_setup("home");
+        (setup.init(), setup)
     }
 }
 
@@ -145,6 +221,11 @@ pub(crate) fn init_sha1_checkout(dir: &Path) -> PathBuf {
         .unwrap();
     assert!(out.success());
     checkout
+}
+
+pub(super) fn make_fifo(path: &Path) {
+    let status = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(status.success(), "mkfifo failed for {}", path.display());
 }
 
 pub(super) fn append_line(store: &BoardStore, line: &str) -> PathBuf {

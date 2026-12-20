@@ -5,7 +5,7 @@ use beadroll_core::board::{
 };
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json;
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 use beadroll_store::{append_board_events_locked, load_board_projection_readonly};
 
 use super::{
@@ -13,10 +13,7 @@ use super::{
     plan_ask_await_delta, plan_reply_await_delta, plan_thread_status,
 };
 use crate::Error;
-use crate::board_sync::init_board;
-use crate::board_sync::tests_support::{
-    TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout,
-};
+use crate::board_sync::tests_support::TestDir;
 
 fn minted_id(millis: u64, seq: u64) -> EventId {
     let raw = ((u128::from(millis) & ((1 << 48) - 1)) << 80)
@@ -180,10 +177,7 @@ fn checkpoint_exact_1024_frontier_without_own_predecessor_emits_one() {
 #[test]
 fn multi_checkpoint_compacts_over_2050_heads_and_refuses_oversized_domain_before_disk_write() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let settings = detached_settings(&dir.path().join("home"), &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, _) = dir.init_tx_board();
     let own = init.store.initial_binding().replica;
     let actor = ActorMeta::named("alice");
 
@@ -242,10 +236,7 @@ fn multi_checkpoint_compacts_over_2050_heads_and_refuses_oversized_domain_before
 #[test]
 fn own_predecessor_is_preserved_and_own_chain_break_or_unplaced_predecessor_refuses_append() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let settings = detached_settings(&dir.path().join("home"), &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, _) = dir.init_tx_board();
     let own = init.store.initial_binding().replica;
     let actor = ActorMeta::named("alice");
 

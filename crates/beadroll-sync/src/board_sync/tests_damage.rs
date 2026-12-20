@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::code::Code;
-use beadroll_git::{Cancel, Deadline, IoError, ObjectFormat};
+use beadroll_git::{Cancel, Deadline, IoError};
 use beadroll_store::{
     BoardMeta, BoardStore, ForceMode, ForgetTarget, Settings, UncertainPush, forget_board,
 };
@@ -16,10 +16,7 @@ use beadroll_test_support::{
 };
 
 use super::init::attach_created_board_hint;
-use super::tests_support::{
-    TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout,
-};
+use super::tests_support::{TestDir, append_line, detached_settings};
 use super::*;
 use crate::error::Error;
 
@@ -75,21 +72,16 @@ fn write_repack_stop_shim(root: &Path, ready_file: &Path) -> std::path::PathBuf 
 fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_published_state() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
     let pre_a = init.tip.clone();
     append_line(&init.store, r#"{"v":2,"id":"only-surviving-a"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
     let gate = Gate::from_path(root.join("rebind-fetched"));
     let fp = gate.at("fetch.fetched");
-    let settings_rebind = detached_settings(&home, &checkout, Some(&fp));
-    let remote_str = remote.to_str().unwrap().to_owned();
-    let cwd_bg = checkout;
+    let settings_rebind = setup.with_failpoints(&fp);
+    let remote_str = setup.remote.to_str().unwrap().to_owned();
+    let cwd_bg = setup.checkout;
     let done = Arc::new(AtomicBool::new(false));
     let done_bg = Arc::clone(&done);
 
@@ -111,7 +103,7 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
 
     gate.meet(&|| done.load(Ordering::SeqCst), || {
         plumbing_in(
-            &remote,
+            &setup.remote,
             &["update-ref", DEFAULT_BOARD_REF, pre_a.as_str()],
             None,
         );
@@ -126,7 +118,7 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
     assert!(published.segments.is_empty());
     assert!(
         forget_board(
-            &settings,
+            &setup.settings,
             ForgetTarget::Alias("company"),
             ForceMode::Safe,
             Deadline::Never,
@@ -141,13 +133,8 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
 fn keep_fetched_damage_decoy_commit_and_corrupt_oversized_manifest_rebuild_while_real_oversized_fails()
  {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     let sync_git = init.store.sync_git_dir();
 
@@ -239,23 +226,7 @@ fn keep_fetched_damage_decoy_commit_and_corrupt_oversized_manifest_rebuild_while
 fn post_push_cancel_and_unchanged_repack_preserve_contract() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home_a = root.join("home-a");
-    let home_b = root.join("home-b");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&home_b, &checkout, None);
-
-    let init = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, _, setup_a) = dir.init_board_pair();
 
     // 1. Cancellation arriving at push.after-ok must finish uncancelled local acknowledgement
     // and return BoardExchangeFailure with BoardPublication::Confirmed and interrupted() == true.
@@ -264,8 +235,8 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
     let gate = Gate::from_path(root.join("push-after-ok"));
     let fp = gate.at("push.after-ok");
     let settings_cancel = settings_with_overrides(
-        &home_a,
-        &checkout,
+        &setup_a.home,
+        &setup_a.checkout,
         Some(&fp),
         None,
         None,
@@ -303,7 +274,14 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
     );
 
     // 2. Unchanged exchange after remote tip advance triggers maintain_board repack.
-    let settings_b_repack = settings_with_overrides(&home_b, &checkout, None, Some(1), None, None);
+    let settings_b_repack = settings_with_overrides(
+        &dir.peer_home(),
+        &setup_a.checkout,
+        None,
+        Some(1),
+        None,
+        None,
+    );
     let store_b_repack = BoardStore::open_alias(settings_b_repack, "company").unwrap();
     let ex_unchanged = exchange_board(
         &store_b_repack,
@@ -320,23 +298,9 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
 fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home_a = root.join("home-a");
-    let home_b = root.join("home-b");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&home_b, &checkout, None);
-
-    let init = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, join_b, setup_a) = dir.init_board_pair();
+    let home_b = dir.peer_home();
+    let checkout = setup_a.checkout;
 
     // 1. Interrupted maintain_board during pull_board propagates interruption.
     append_line(&init.store, r#"{"v":2,"id":"trigger-pull-repack"}"#);
@@ -410,12 +374,8 @@ fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
 fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusal() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     // 1. Obtain SeededTip A at init.tip.
     let pulled = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     let seed_a = pulled.seeded_tip();
@@ -427,8 +387,8 @@ fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusa
     let gate = Gate::from_path(root.join("seeded-after-ok"));
     let fp = gate.at("push.after-ok");
     let cancel_settings = settings_with_overrides(
-        &home,
-        &checkout,
+        &setup.home,
+        &setup.checkout,
         Some(&fp),
         None,
         None,
@@ -476,7 +436,7 @@ fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusa
         ex_err.error
     );
     let forget_err = forget_board(
-        &settings,
+        &setup.settings,
         ForgetTarget::Alias("company"),
         ForceMode::Safe,
         Deadline::Never,

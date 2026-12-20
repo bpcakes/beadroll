@@ -8,8 +8,8 @@ use beadroll_store::{ForceMode, ForgetTarget, UncertainPush, forget_board};
 use beadroll_test_support::{plumbing_in, replace_loose_object, unpack_objects};
 
 use super::tests_support::{
-    TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, write_synthetic_uncertain,
+    TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
+    write_synthetic_uncertain,
 };
 use super::*;
 use crate::error::Error;
@@ -80,12 +80,8 @@ fn rollback_then_refused_exchange_blocks_safe_forget_and_relayed_hook_text_is_no
 #[test]
 fn null_lease_stays_stale_and_decoy_root_with_valid_non_blob_manifest_rebuilds() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let null_oid = Oid::parse(&"00".repeat(20)).unwrap();
     write_synthetic_uncertain(
         &init.store,
@@ -166,12 +162,8 @@ fn commit_replica_tree(
 #[test]
 fn disjoint_rotated_filenames_and_directory_at_segment_path_are_handled() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let foreign = ReplicaId::parse("feedface").unwrap();
     let fdir = init.store.dir().join("events").join(foreign.as_str());
     std::fs::create_dir_all(&fdir).unwrap();
@@ -264,24 +256,8 @@ fn commit_divergent_own_segment(remote: &Path, base_tip: &Oid, rep: ReplicaId, l
 #[test]
 fn own_fork_after_rollback_blocks_safe_forget_in_pull_and_exchange() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home_a = root.join("home-a");
-    let home_b = root.join("home-b");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&home_b, &checkout, None);
-
-    let init = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, join_b, setup_a) = dir.init_board_pair();
+    let remote = setup_a.remote;
     let pre_a = init.tip.clone();
     append_line(&init.store, r#"{"v":2,"id":"a-only-copy"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
@@ -311,7 +287,7 @@ fn own_fork_after_rollback_blocks_safe_forget_in_pull_and_exchange() {
     assert!(matches!(pull_err, Error::JournalFork(_)), "{pull_err}");
     assert!(
         forget_board(
-            &settings_a,
+            &setup_a.settings,
             ForgetTarget::Alias("company"),
             ForceMode::Safe,
             Deadline::Never,
@@ -346,7 +322,7 @@ fn own_fork_after_rollback_blocks_safe_forget_in_pull_and_exchange() {
     );
     assert!(
         forget_board(
-            &settings_b,
+            &join_b.store.workspace().settings,
             ForgetTarget::Alias("company"),
             ForceMode::Safe,
             Deadline::Never,
@@ -359,12 +335,8 @@ fn own_fork_after_rollback_blocks_safe_forget_in_pull_and_exchange() {
 #[test]
 fn noncanonical_events_leaves_and_missing_lower_segment_are_remote_damaged() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let pre_a = init.tip.clone();
     let manifest_oid = plumbing_in(
         &remote,

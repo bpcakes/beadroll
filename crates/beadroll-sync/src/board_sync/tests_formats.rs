@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
 use beadroll_git::{Deadline, ObjectFormat, Oid};
-use beadroll_test_support::{git_command, plumbing_in, replace_loose_object, unpack_objects};
+use beadroll_test_support::{
+    git_command, loose_object, plumbing_in, raw_tree_entry_literal, replace_loose_object,
+    unpack_objects,
+};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
@@ -168,12 +171,8 @@ fn plant_additive_remote_commit(
 #[test]
 fn additive_manifest_over_u64_and_unknown_top_level_tree_entries_are_preserved() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let tip0 = remote_tip(&remote, DEFAULT_BOARD_REF).unwrap();
     let (additive_commit, manifest_oid, extra_blob) =
         plant_additive_remote_commit(&remote, &init.binding.workspace, &tip0);
@@ -217,26 +216,11 @@ fn additive_manifest_over_u64_and_unknown_top_level_tree_entries_are_preserved()
     assert!(ls_root.stdout.windows(12).any(|w| w == b"raw-\xff-entry\0"));
 }
 
-fn loose_object_path(git_dir: &Path, oid: &str) -> std::path::PathBuf {
-    git_dir.join("objects").join(&oid[..2]).join(&oid[2..])
-}
-
-fn decode_hex(hex: &str) -> Vec<u8> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
-}
-
 #[test]
 fn missing_or_emptied_manifest_blob_and_root_tree_rebuild_instead_of_manifest_missing() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let tip = init.tip.as_str();
     let manifest_oid = plumbing_in(
         &remote,
@@ -249,19 +233,19 @@ fn missing_or_emptied_manifest_blob_and_root_tree_rebuild_instead_of_manifest_mi
 
     let sync_git = init.store.sync_git_dir();
     unpack_objects(&sync_git);
-    std::fs::remove_file(loose_object_path(&sync_git, manifest_oid)).unwrap();
+    std::fs::remove_file(loose_object(&sync_git, manifest_oid)).unwrap();
     let p1 = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert!(p1.rebuilt.is_some());
 
     unpack_objects(&sync_git);
-    let manifest_file = loose_object_path(&sync_git, manifest_oid);
+    let manifest_file = loose_object(&sync_git, manifest_oid);
     std::fs::remove_file(&manifest_file).unwrap();
     std::fs::write(&manifest_file, b"").unwrap();
     let p2 = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert!(p2.rebuilt.is_some());
 
     unpack_objects(&sync_git);
-    std::fs::remove_file(loose_object_path(&sync_git, root_tree)).unwrap();
+    std::fs::remove_file(loose_object(&sync_git, root_tree)).unwrap();
     let p3 = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert!(p3.rebuilt.is_some());
 }
@@ -269,12 +253,8 @@ fn missing_or_emptied_manifest_blob_and_root_tree_rebuild_instead_of_manifest_mi
 #[test]
 fn duplicate_manifest_root_entry_is_rejected_as_remote_damaged_before_merge() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let tip0 = init.tip.as_str();
     let events_oid = plumbing_in(&remote, &["rev-parse", &format!("{tip0}:events")], None);
     let good_oid = plumbing_in(
@@ -292,13 +272,12 @@ fn duplicate_manifest_root_entry_is_rejected_as_remote_damaged_before_merge() {
         Some(evil_manifest.as_bytes()),
     );
 
-    let mut raw_tree = Vec::new();
-    raw_tree.extend_from_slice(b"40000 events\0");
-    raw_tree.extend_from_slice(&decode_hex(events_oid.trim()));
-    raw_tree.extend_from_slice(b"100644 manifest.json\0");
-    raw_tree.extend_from_slice(&decode_hex(good_oid.trim()));
-    raw_tree.extend_from_slice(b"100644 manifest.json\0");
-    raw_tree.extend_from_slice(&decode_hex(evil_oid.trim()));
+    let raw_tree = [
+        raw_tree_entry_literal("40000", b"events", events_oid.trim()),
+        raw_tree_entry_literal("100644", b"manifest.json", good_oid.trim()),
+        raw_tree_entry_literal("100644", b"manifest.json", evil_oid.trim()),
+    ]
+    .concat();
     let bad_tree = plumbing_in(
         &remote,
         &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"],
