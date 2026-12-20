@@ -119,6 +119,7 @@ fn deliver_ranked(
     let mut items = Vec::new();
     let mut used_bytes = 0usize;
     let mut stopped_early = false;
+    let mut limited_by_count = false;
 
     for group in ranked {
         let RankedThread {
@@ -130,7 +131,14 @@ fn deliver_ranked(
         } = group;
         let mut delivered_in_thread: Vec<EventId> = Vec::new();
         for candidate in ordered_events {
+            if !items.is_empty()
+                && used_bytes.saturating_add(candidate.body_bytes) > options.body_budget_bytes
+            {
+                stopped_early = true;
+                break;
+            }
             if options.limit.reached(items.len()) {
+                limited_by_count = true;
                 stopped_early = true;
                 break;
             }
@@ -154,9 +162,6 @@ fn deliver_ranked(
                     stopped_early = total_unseen > items.len();
                     break;
                 }
-            } else if used_bytes.saturating_add(candidate.body_bytes) > options.body_budget_bytes {
-                stopped_early = true;
-                break;
             } else {
                 let body_bytes = candidate.body_bytes;
                 let Some(item) = materialize_item(board_alias, projection, thread, candidate, None)
@@ -184,6 +189,7 @@ fn deliver_ranked(
 
     InboxPlan {
         has_more: stopped_early || items.len() < total_unseen,
+        limited_by_count,
         items,
         total_unseen,
         deltas,

@@ -8,6 +8,7 @@ mod lifecycle;
 mod onboard;
 mod ops;
 mod overview;
+mod preview;
 mod queue;
 mod read;
 mod types;

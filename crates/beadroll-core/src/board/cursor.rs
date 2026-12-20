@@ -28,6 +28,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
 use sha2::{Digest as _, Sha256};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::ancestry::BoardAncestry;
 use super::awaiting::AwaitOpKind;
@@ -170,6 +171,7 @@ pub struct InboxPlan {
     pub items: Vec<InboxItem>,
     pub total_unseen: usize,
     pub has_more: bool,
+    pub limited_by_count: bool,
     pub deltas: BTreeMap<String, BoardInboxDelta>,
 }
 
@@ -364,15 +366,17 @@ impl BoardCursor {
     }
 }
 
-/// Truncate a UTF-8 body to at most `max_bytes` bytes on a valid char boundary.
+/// Return the longest prefix of whole graphemes within the byte budget.
 pub fn truncate_utf8_preview(body: &str, max_bytes: usize) -> (&str, bool) {
     if body.len() <= max_bytes {
         return (body, false);
     }
-    let mut end = max_bytes;
-    while end > 0 && !body.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = body
+        .grapheme_indices(true)
+        .map(|(start, _)| start)
+        .take_while(|&start| start <= max_bytes)
+        .last()
+        .unwrap_or(0);
     (&body[..end], true)
 }
 

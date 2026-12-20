@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use beadroll_core::board::{
     BoardCaller, BoardCursor, BoardInboxDelta, BoardInboxInput, INBOX_BODY_BUDGET_BYTES, InboxItem,
-    InboxItemKind, InboxOptions, InboxPlan, plan_multi_board_inbox,
+    InboxItemKind, InboxLimit, InboxOptions, InboxPlan, InboxPriority, plan_multi_board_inbox,
 };
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
@@ -12,14 +12,15 @@ use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, load_board_cursor_readonly};
 use beadroll_sync::commit_board_inbox;
 
+use super::preview::kind_tone;
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
-    ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id,
+    PullMode, ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id,
     record_skipped_board, select_boards, u64_value,
 };
 use crate::cli::visible_multiline;
-use crate::commands::{Delivered, ExitKind, Failure, Line, Tone};
+use crate::commands::{Delivered, ExitKind, Failure, Line, Tone, counted};
 
 const INBOX_COMMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -85,14 +86,19 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         },
     );
 
-    let (item_values, lines) = render_inbox_plan(&plan, &planned.boards, scope, args.advance);
+    let single_handle = planned.boards.first().map(|b| b.handle.as_str());
+    let explicit_handle = single_handle.filter(|_| {
+        args.as_handle.is_some()
+            || ctx.actor_flag.is_some()
+            || ctx.original.var("BEAD_ACTOR").is_some()
+    });
+    let (item_values, lines) =
+        render_inbox_plan(&plan, &planned.boards, scope, &args, explicit_handle);
     let board_names: Vec<String> = planned
         .boards
         .iter()
         .map(|b| b.selected.alias.clone())
         .collect();
-    let single_handle = planned.boards.first().map(|b| b.handle.as_str());
-
     let fields = Fields::new()
         .with("items", item_values)
         .with("delivered", plan.items.len() as i64)
@@ -197,7 +203,8 @@ fn render_inbox_plan(
     plan: &InboxPlan,
     planned: &[PlannedBoard],
     scope: BoardScope,
-    advance: InboxAdvance,
+    args: &InboxArgs,
+    explicit_handle: Option<&str>,
 ) -> (Vec<Value>, Vec<Line>) {
     let by_alias: BTreeMap<&str, &PlannedBoard> = planned
         .iter()
@@ -212,27 +219,67 @@ fn render_inbox_plan(
         item_values.push(render_inbox_item(item, board, scope, &mut lines));
     }
     if lines.is_empty() {
-        lines.push(Line::toned(Tone::Dim, "Inbox is clear."));
-    } else if plan.has_more {
-        let remaining = plan.total_unseen.saturating_sub(plan.items.len());
-        let rerun = match scope {
-            BoardScope::Multi => "bead board inbox --all-boards".to_owned(),
-            BoardScope::Single => match planned.first() {
-                Some(board) => format!("bead board inbox --board {}", board.selected.alias),
-                None => "bead board inbox".to_owned(),
-            },
-        };
-        let hint = match advance {
-            InboxAdvance::Commit => format!(
-                "{remaining} more unread item(s) (--limit or 32 KiB body budget reached; re-run `{rerun}`)"
-            ),
-            InboxAdvance::Peek => format!(
-                "{remaining} more unread item(s) (--peek did not advance your cursor; run `{rerun}` or raise --limit)"
-            ),
-        };
-        lines.push(Line::toned(Tone::Dim, hint));
+        lines.push(Line::from("Inbox is clear."));
+    } else if plan.has_more
+        && let Some(board) = planned.first()
+    {
+        lines.push(inbox_hint(
+            plan,
+            scope,
+            &board.selected.alias,
+            args,
+            explicit_handle,
+        ));
     }
     (item_values, lines)
+}
+
+fn inbox_hint(
+    plan: &InboxPlan,
+    scope: BoardScope,
+    alias: &str,
+    args: &InboxArgs,
+    explicit_handle: Option<&str>,
+) -> Line {
+    let remaining = counted(
+        plan.total_unseen.saturating_sub(plan.items.len()),
+        "more unread item",
+        "more unread items",
+    );
+    let mut rerun = match scope {
+        BoardScope::Multi => "bead board inbox --all-boards".to_owned(),
+        BoardScope::Single => format!("bead board inbox --board {alias}"),
+    };
+    if let Some(handle) = explicit_handle {
+        rerun.push_str(&format!(" --as {handle}"));
+    }
+    if args.pull == PullMode::Local {
+        rerun.push_str(" --local");
+    }
+    let hint = match args.advance {
+        InboxAdvance::Peek => {
+            let next = if plan.limited_by_count {
+                format!("Run `{rerun} --peek --limit 0` to remove the item limit.")
+            } else {
+                format!(
+                    "The 32 KiB body budget was reached. Run `{rerun} --limit {}` when ready to mark a batch as read.",
+                    plan.items.len()
+                )
+            };
+            format!("{remaining} (--peek did not advance your cursor). {next}")
+        }
+        InboxAdvance::Commit => {
+            if args.limit != InboxLimit::default() {
+                let limit = match args.limit {
+                    InboxLimit::Max(n) => n.get(),
+                    InboxLimit::Unlimited => 0,
+                };
+                rerun.push_str(&format!(" --limit {limit}"));
+            }
+            format!("{remaining} (--limit or 32 KiB body budget reached). Run `{rerun}` again.")
+        }
+    };
+    Line::from(hint)
 }
 
 fn commit_inbox_deltas(commits: Vec<PendingCommit>, now_ms: u64) -> Result<(), Failure> {
@@ -343,14 +390,22 @@ fn push_inbox_item_lines(
     scope: BoardScope,
     lines: &mut Vec<Line>,
 ) {
-    let mut header = Line::toned(Tone::Warning, format!("[{}]", item.priority.as_str()))
+    let tone = match item.priority {
+        InboxPriority::AwaitingYou => Tone::Warning,
+        InboxPriority::Mentioned | InboxPriority::RepliedToYou => Tone::Who,
+        InboxPriority::Participated | InboxPriority::ProjectChannel | InboxPriority::Elsewhere => {
+            Tone::Plain
+        }
+    };
+    let label = item.priority.as_str().replace('_', " ");
+    let mut header = Line::toned(tone, format!("[{label}]"))
         .with(Tone::Plain, " ")
         .with(Tone::Id, thread_id);
     if event_short_id != thread_id {
         header = header.with(Tone::Dim, format!(" ({event_short_id})"));
     }
     if scope == BoardScope::Multi {
-        header = header.with(Tone::Dim, format!(" [{}]", item.board_alias));
+        header = header.with(Tone::Plain, format!(" [{}]", item.board_alias));
     }
     header = header
         .with(Tone::Strong, format!("  {}", item.channel))
@@ -366,13 +421,10 @@ fn push_inbox_item_lines(
                 }
             }
             if item.truncated {
-                lines.push(Line::toned(
-                    Tone::Dim,
-                    format!(
-                        "  ... [truncated; run `bead board read --thread {thread_id} --board {}` for full message]",
-                        item.board_alias
-                    ),
-                ));
+                lines.push(Line::from(format!(
+                    "  ... [truncated; run `bead board read --thread {thread_id} --board {} --local` for full message]",
+                    item.board_alias
+                )));
             }
         }
         InboxItemKind::AwaitAdded { added_handles } => {
@@ -382,14 +434,17 @@ fn push_inbox_item_lines(
             ));
         }
         InboxItemKind::Escalated { kind } => {
-            lines.push(Line::toned(Tone::Warning, format!("  escalated to {kind}")));
+            lines.push(Line::toned(
+                kind_tone(kind),
+                format!("  escalated to {kind}"),
+            ));
         }
         InboxItemKind::AwaitAndEscalate {
             added_handles,
             kind,
         } => {
             lines.push(Line::toned(
-                Tone::Warning,
+                kind_tone(kind),
                 format!(
                     "  escalated to {kind}; now awaiting: {}",
                     added_handles.join(", ")

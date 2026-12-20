@@ -212,7 +212,7 @@ fn seed_read_fixture(cli: &BoardCli<'_>, replica: ReplicaId) -> (String, EventId
                 op: BoardOp::ThreadStatus {
                     thread_uid: t3_resolved,
                     status: ThreadStatus::Resolved,
-                    reason: Some("answered".to_owned()),
+                    reason: Some("answered\x1b\u{202e}".to_owned()),
                 },
             },
             BoardEvent {
@@ -357,6 +357,48 @@ fn assert_channels_and_disambiguation(cli: &BoardCli<'_>, t1_short: &str) {
     assert!(!by_thread.stdout.contains('\r') && !by_thread.stdout.contains('\u{202e}'));
 }
 
+fn assert_previews_and_thread_details(cli: &BoardCli<'_>, t1_short: &str, all: &Json) {
+    let row = json_find(&all["threads"], "id", t1_short);
+    assert!(row["body"].as_str().unwrap().contains("\nline2"));
+    let list = cli.run(["board", "read", "--local", "--all"]);
+    list.assert_ok();
+    assert!(list.stdout.contains(row["latest_at"].as_str().unwrap()));
+    assert!(list.stdout.contains("line1\\x09indented..."));
+    assert!(!list.stdout.contains("line2"));
+    assert!(!list.stdout.contains("DO_NOT_SHOW_RETRACTED_BODY"));
+    assert!(list.stdout.contains("  1 reply  awaiting"));
+    assert!(list.stdout.contains("0 replies"));
+
+    let limited = cli.run(["board", "read", "--local", "--limit", "1"]);
+    limited.assert_ok();
+    assert!(limited.stdout.contains("1 more thread not shown"));
+    let thread = cli.run([
+        "board", "read", "--local", "--thread", t1_short, "--limit", "1",
+    ]);
+    thread.assert_ok();
+    assert!(thread.stdout.contains("line1\tindented\n    line2"));
+    assert!(!thread.stdout.contains("Looks good"));
+    assert!(thread.stdout.contains("1 more message not shown"));
+
+    let resolved = json_find(&all["threads"], "channel", "resolved-only");
+    let args = [
+        "board",
+        "read",
+        "--thread",
+        resolved["id"].as_str().unwrap(),
+        "--local",
+    ];
+    let detail = cli.expect_json(args);
+    assert_eq!(
+        detail["thread"]["status_reason"].as_str(),
+        Some("answered\x1b\u{202e}")
+    );
+    let human = cli.run(args);
+    human.assert_ok();
+    assert!(human.stdout.contains("Reason: answered\\x1b\\u202e"));
+    assert!(!human.stdout.contains(['\x1b', '\u{202e}']));
+}
+
 #[test]
 fn board_channels_and_read_handle_disambiguation_retraction_and_multiline_sanitization() {
     let sandbox = crate::sandbox();
@@ -391,6 +433,7 @@ fn board_channels_and_read_handle_disambiguation_retraction_and_multiline_saniti
 
     let all_list = cli.expect_json(["board", "read", "--all", "--local"]);
     assert_eq!(all_list["total"].as_i64(), Some(4));
+    assert_previews_and_thread_details(&cli, &t1_short, &all_list);
     let t2_uid = t2_retracted.to_string();
     let t2_row = json_find(&all_list["threads"], "uid", &t2_uid);
     assert_eq!(t2_row["root_retracted"], Json::Bool(true));

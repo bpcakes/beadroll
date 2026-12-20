@@ -31,6 +31,8 @@ sha2 = "0.10"
 tempfile = "3"
 textwrap = { version = "0.16", default-features = false, features = ["unicode-width"] }
 thiserror = "2"
+unicode-segmentation = "1.13"
+unicode-width = { version = "0.2", default-features = false }
 uuid = { version = "1", features = ["v4"] }
 
 [workspace.lints.rust]

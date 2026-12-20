@@ -2,10 +2,10 @@ use beadroll_core::board::{BoardProjection, BoardThread, ThreadStatus};
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
-use super::thread_latest_at_ms;
-use crate::cli::visible_multiline;
+use super::{limit_notice, thread_latest_at_ms};
+use crate::commands::board::preview::{first_line_preview, kind_tone};
 use crate::commands::board::{ListScope, ReadSnapshot, display_thread_id};
-use crate::commands::{Line, Reply, Tone};
+use crate::commands::{Line, Reply, Tone, counted};
 
 const DEFAULT_READ_LIST_LIMIT: usize = 20;
 
@@ -72,14 +72,12 @@ pub(super) fn render_thread_list(
             Some(ch) => format!("No matching threads in channel {ch}."),
             None => "No matching threads on this board.".to_owned(),
         };
-        lines.push(Line::toned(Tone::Dim, msg));
+        lines.push(Line::from(msg));
     } else if has_more {
-        lines.push(Line::toned(
-            Tone::Dim,
-            format!(
-                "{} more thread(s) not shown (--limit 0 shows all)",
-                total - shown.len()
-            ),
+        lines.push(limit_notice(
+            total - shown.len(),
+            "more thread",
+            "more threads",
         ));
     }
 
@@ -105,6 +103,7 @@ fn push_thread_summary(
     let root_retracted = projection.root_retracted(thread.uid);
     let root = projection.message(thread.uid);
     let replies = thread.message_order.len().saturating_sub(1);
+    let latest_at = event_time(latest_at_ms);
     let awaiting = if root_retracted {
         Vec::new()
     } else {
@@ -121,7 +120,7 @@ fn push_thread_summary(
         .with("replies", replies as i64)
         .with("awaiting", awaiting.clone())
         .with("latest_at_ms", latest_at_ms as i64)
-        .with("latest_at", event_time(latest_at_ms));
+        .with("latest_at", latest_at.as_str());
     if let Some(root_msg) = root {
         row = row.with("author", root_msg.actor.name.as_str()).with(
             "body",
@@ -134,25 +133,27 @@ fn push_thread_summary(
     }
 
     let mut line = Line::toned(Tone::Id, &short_id)
-        .with(Tone::Plain, format!("  [{}]", thread.kind()))
+        .with(kind_tone(thread.kind()), format!("  [{}]", thread.kind()))
         .with(Tone::Strong, format!("  {}", thread.channel))
-        .with(Tone::Dim, format!("  ({})", thread.status().as_str()));
+        .with(
+            Tone::Dim,
+            format!("  ({})  {latest_at}", thread.status().as_str()),
+        );
     if let Some(root_msg) = root {
         line = line.with(Tone::Who, format!("  {}", root_msg.actor.name));
     }
-    line = line.with(Tone::Dim, format!("  {replies} reply(ies)"));
+    let replies = counted(replies, "reply", "replies");
+    line = line.with(Tone::Dim, format!("  {replies}"));
     if !awaiting.is_empty() {
         line = line.with(Tone::Who, format!("  awaiting: {}", awaiting.join(", ")));
     }
     lines.push(line);
 
     if root_retracted {
-        lines.push(Line::toned(Tone::Dim, "    [retracted]"));
+        lines.push(Line::from("    [retracted]"));
     } else if let Some(root_msg) = root {
-        let sanitized = visible_multiline(&root_msg.body);
-        for body_line in sanitized.split('\n') {
-            lines.push(Line::toned(Tone::Plain, "    ").with(Tone::Verbatim, body_line));
-        }
+        let preview = first_line_preview(&root_msg.body);
+        lines.push(Line::toned(Tone::Plain, "    ").with(Tone::Verbatim, preview));
     }
     row.into_value()
 }

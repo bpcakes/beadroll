@@ -92,13 +92,21 @@ fn structured_wait_and_read_honor_signals_on_stalled_stdout() {
         "alpha",
         "alp",
     );
-    populate_large_backlog(&env, 8, 50_000);
+    // A thread includes full bodies even when list previews fit in the pipe.
+    let body = "x".repeat(50_000);
+    let root = env.post_msg("alpha", "eng", &body, "alice");
+    let thread = root["id"].as_str().unwrap();
+    for _ in 0..8 {
+        env.reply_msg("alpha", thread, &body, "alice");
+    }
     for command in ["wait", "read"] {
         for format in [None, Some("--json")] {
             let mut cmd = board_command(&env, command);
             cmd.args(format);
             if command == "wait" {
                 cmd.args(["--inbox", "--timeout", "inf"]);
+            } else {
+                cmd.args(["--thread", thread]);
             }
             for signal in [Signal::TERM, Signal::INT] {
                 let mut child = start_writing(&mut cmd);

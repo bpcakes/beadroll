@@ -5,13 +5,13 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
+use super::preview::{first_line_preview, kind_tone};
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PullFallbackNotice,
     ReadSnapshot, display_thread_id, record_skipped_board, select_boards, u64_value,
 };
-use crate::cli::visible_multiline;
-use crate::commands::{Failure, Line, Reply, Tone};
+use crate::commands::{Failure, Line, Reply, Tone, counted};
 
 struct PendingRow {
     board: String,
@@ -33,18 +33,6 @@ fn handoffs_for(answer_kind: Option<AwaitAnswerKind>) -> &'static [&'static str]
     match answer_kind {
         Some(kind) => kind.as_wire_slice(),
         None => &[],
-    }
-}
-
-fn first_line_preview(body: &str) -> String {
-    let first = body.lines().next().unwrap_or("");
-    let sanitized = visible_multiline(first);
-    let mut chars = sanitized.chars();
-    let head: String = chars.by_ref().take(120).collect();
-    if chars.next().is_some() {
-        format!("{head}...")
-    } else {
-        head
     }
 }
 
@@ -187,7 +175,7 @@ fn render_pending_reply(
             Some(handle) => format!("No pending items awaiting {handle}."),
             None => "No pending items across joined boards.".to_owned(),
         };
-        lines.push(Line::toned(Tone::Dim, msg));
+        lines.push(Line::from(msg));
     }
 
     let fields = Fields::new()
@@ -217,11 +205,11 @@ fn row_to_value(row: &PendingRow) -> Value {
 }
 
 fn push_row_lines(row: &PendingRow, scope: BoardScope, lines: &mut Vec<Line>) {
-    let mut header = Line::toned(Tone::Warning, format!("[{}]", row.kind))
+    let mut header = Line::toned(kind_tone(&row.kind), format!("[{}]", row.kind))
         .with(Tone::Plain, " ")
         .with(Tone::Id, &row.short_id);
     if scope == BoardScope::Multi {
-        header = header.with(Tone::Dim, format!(" ({})", row.board));
+        header = header.with(Tone::Plain, format!(" [{}]", row.board));
     }
     header = header
         .with(Tone::Strong, format!("  {}", row.channel))
@@ -230,7 +218,8 @@ fn push_row_lines(row: &PendingRow, scope: BoardScope, lines: &mut Vec<Line>) {
         header = header.with(Tone::Who, format!("  from {}", row.requesters.join(", ")));
     }
     if row.replies > 0 {
-        header = header.with(Tone::Dim, format!("  ({} repl.)", row.replies));
+        let replies = counted(row.replies, "reply", "replies");
+        header = header.with(Tone::Dim, format!("  ({replies})"));
     }
     lines.push(header);
     if let Some(body) = &row.body {
