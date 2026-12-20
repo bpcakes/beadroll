@@ -90,9 +90,96 @@ fn board_pending_and_queue_alias_coalesce_and_rank_across_all_boards() {
 
     let human = cli.run(["board", "queue", "--all-boards", "--as", "georg"]);
     human.assert_ok();
-    assert!(human.stdout.contains("[blocker]"), "{}", human.stdout);
-    assert!(human.stdout.contains(&b_tid), "{}", human.stdout);
-    assert!(human.stdout.contains(&q_tid), "{}", human.stdout);
+    assert!(human.stdout.contains(&format!("[blocker] {b_tid} [beta]")));
+    assert!(
+        human
+            .stdout
+            .contains(&format!("[question] {q_tid} [alpha]"))
+    );
+    assert!(human.stdout.contains("(1 reply)"));
+}
+
+#[test]
+fn pending_previews_and_inbox_hints_keep_the_body_and_caller_intact() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-pending-preview");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "board", "team", "msg");
+    let body = format!("{}👨‍👩‍👧‍👦TAIL\nmore", "A".repeat(118));
+    for text in [&body, "ab\tcd\u{202e}\nsecond line"] {
+        cli.expect_json([
+            "board",
+            "post",
+            "ops",
+            text,
+            "--ask",
+            "georg",
+            "--as",
+            "alice",
+            "--offline",
+        ]);
+    }
+
+    let args = ["board", "pending", "--local", "--as", "georg"];
+    let pending = cli.expect_json(args);
+    assert!(
+        pending["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["body"].as_str() == Some(&body))
+    );
+    let human = cli.run(args.into_iter().chain(["--color", "always"]));
+    human.assert_ok();
+    assert!(human.stdout.starts_with("[fyi] "));
+    assert!(
+        human
+            .stdout
+            .contains(&format!("  {}...\n", "A".repeat(117)))
+    );
+    assert!(human.stdout.contains("  ab\\x09cd\\u202e...\n"));
+    assert_eq!(human.stdout.lines().count(), 4);
+
+    let inbox = [
+        "board", "inbox", "--as", "georg", "--local", "--limit", "1", "--color", "always",
+    ];
+    let peek = cli.run(inbox.into_iter().chain(["--peek"]));
+    peek.assert_ok();
+    assert!(peek.stdout.starts_with("\x1b[33m[awaiting you]"));
+    let rerun = "bead board inbox --board team --as georg --local";
+    assert!(peek.stdout.contains(&format!("`{rerun} --peek --limit 0`")));
+    let committed = cli.run(inbox);
+    committed.assert_ok();
+    assert!(committed.stdout.contains(&format!("`{rerun} --limit 1`")));
+    assert!(
+        committed
+            .stdout
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("1 more unread item ")
+    );
+}
+
+fn assert_truncated_inbox_preview(cli: &BoardCli<'_>, tid: &str) {
+    let preview = cli.run(["board", "inbox", "--all-boards", "--peek", "--as", "georg"]);
+    preview.assert_ok();
+    assert!(
+        preview
+            .stdout
+            .contains(&format!("[awaiting you] {tid} [beta]"))
+    );
+    assert!(preview.stdout.contains("1 more unread item ("));
+    assert!(preview.stdout.contains("32 KiB body budget"));
+    assert!(!preview.stdout.contains("--limit 0"));
+    assert!(preview.stdout.contains(&format!(
+        "[truncated; run `bead board read --thread {tid} --board beta --local`"
+    )));
+    assert!(
+        preview
+            .stdout
+            .contains("--peek did not advance your cursor")
+    );
 }
 
 #[test]
@@ -101,9 +188,8 @@ fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
     let root = sandbox.root().join("board-inbox-delivery");
     let cli = setup_two_boards(&sandbox, &root);
 
-    // Post a >32 KiB 4-byte UTF-8 body prefixed by 1 ASCII byte so 32,768 lands mid-codepoint!
-    let mut big_body = String::from("a");
-    big_body.push_str(&"😀".repeat(9_000)); // 36,001 bytes (> 32 KiB budget, < 64 KiB max)
+    let head = "x".repeat(32 * 1024 - 10);
+    let big_body = format!("{head}👨‍👩‍👧‍👦END");
     let big_file = cli.work.join("big.txt");
     std::fs::write(&big_file, &big_body).unwrap();
     let big_post = cli.expect_json([
@@ -135,29 +221,18 @@ fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
         Some(big_tid.as_str())
     );
     assert_eq!(peeked["items"][0]["truncated"], Json::Bool(true));
-    assert!(peeked["items"][0]["body"].as_str().unwrap().len() <= 32 * 1024);
+    assert_eq!(peeked["items"][0]["body"].as_str(), Some(head.as_str()));
+    assert_eq!(
+        peeked["items"][0]["priority"].as_str(),
+        Some("awaiting_you")
+    );
 
-    // Human `--peek` prints truncation read hint and does not advance cursor.
-    let peek_human = cli.run(["board", "inbox", "--all-boards", "--peek", "--as", "georg"]);
-    peek_human.assert_ok();
-    assert!(
-        peek_human
-            .stdout
-            .contains("[truncated; run `bead board read --thread "),
-        "{}",
-        peek_human.stdout
-    );
-    assert!(
-        peek_human
-            .stdout
-            .contains("--peek did not advance your cursor"),
-        "{}",
-        peek_human.stdout
-    );
+    assert_truncated_inbox_preview(&cli, &big_tid);
 
     // 2. First committing `inbox` delivers the big item and advances beta's cursor.
     let first = cli.expect_json(["board", "inbox", "--all-boards", "--as", "georg"]);
     assert_eq!(first["delivered"].as_i64(), Some(1));
+    assert_eq!(first["items"][0], peeked["items"][0]);
     assert_eq!(
         first["items"][0]["thread_id"].as_str(),
         Some(big_tid.as_str())

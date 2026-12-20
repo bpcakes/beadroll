@@ -270,6 +270,41 @@ fn trimmed_delivered_leaf_preserves_verified_delivered_ancestors() {
 }
 
 #[test]
+fn preview_byte_limit_preserves_whole_graphemes() {
+    for cluster in ["👨‍👩‍👧‍👦", "e\u{301}", "🇳🇿", "👍🏽", "\r\n"] {
+        let body = format!("a{cluster}b");
+        for bytes in 1..=cluster.len() {
+            assert_eq!(truncate_utf8_preview(&body, bytes), ("a", true));
+        }
+        assert_eq!(
+            truncate_utf8_preview(&body, body.len() - 1),
+            (&body[..body.len() - 1], true)
+        );
+        assert_eq!(
+            truncate_utf8_preview(&body, body.len()),
+            (body.as_str(), false)
+        );
+    }
+}
+
+#[test]
+fn a_single_oversized_grapheme_still_advances_the_inbox_cursor() {
+    let r = rep("aaaaaaaa");
+    let now_ms = 18 * DAY_MS;
+    let georg = BoardCaller::by_handle("georg").unwrap();
+    let root = id_at(now_ms - HOUR_MS, 1);
+    let body = format!("a{}", "\u{301}".repeat(INBOX_BODY_BUDGET_BYTES / 2));
+    let projection = replay(&[open_ev(root, r, vec![], actor("alice"), "dev", &body)]);
+    let mut cursor = BoardCursor::empty(&georg, now_ms);
+    let plan = plan_default(&projection, &cursor, &georg);
+    assert_eq!(ids_of(&plan), vec![root]);
+    assert!(plan.items[0].truncated);
+    assert_eq!(plan.items[0].body_preview.as_deref(), Some(""));
+    cursor.apply_delivery_delta(&projection, &georg, &plan.deltas["main"], now_ms);
+    assert!(plan_default(&projection, &cursor, &georg).items.is_empty());
+}
+
+#[test]
 fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() {
     let r = rep("aaaaaaaa");
     let now_ms = 18 * DAY_MS;

@@ -23,6 +23,8 @@ libc.workspace = true
 nix.workspace = true
 rustix.workspace = true
 textwrap.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 beadroll-test-support = { workspace = true, features = ["store"] }

@@ -12,13 +12,14 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 use beadroll_store::{BoardIdentity, BoardIdentityMode};
 
+use super::preview::kind_tone;
 use super::{
     BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
     ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id,
     pull_for_read, select_board,
 };
 use crate::cli::visible_multiline;
-use crate::commands::{Failure, Line, Reply, Tone};
+use crate::commands::{Failure, Line, Reply, Tone, counted};
 use list::{ThreadListQuery, render_thread_list};
 
 pub(super) fn read_for_caller(
@@ -252,6 +253,11 @@ pub(super) fn thread_latest_at_ms(projection: &BoardProjection, thread: &BoardTh
     latest
 }
 
+fn limit_notice(remaining: usize, one: &str, many: &str) -> Line {
+    let remaining = counted(remaining, one, many);
+    Line::from(format!("{remaining} not shown (--limit 0 shows all)"))
+}
+
 fn render_single_thread(
     alias: &str,
     snap: &ReadSnapshot,
@@ -279,12 +285,15 @@ fn render_single_thread(
         _ => &thread.message_order,
     };
     let has_more = shown_uids.len() < total_messages;
+    let reason = thread
+        .status_winner()
+        .and_then(|(_, head)| head.reason.as_deref());
 
     let mut message_values = Vec::with_capacity(shown_uids.len());
     let mut lines = Vec::new();
     let mut header = Line::toned(Tone::Id, &short_id)
         .with(
-            Tone::Plain,
+            kind_tone(thread.kind()),
             format!("  [{} · {}]", thread.kind(), thread.status().as_str()),
         )
         .with(Tone::Strong, format!("  {}", thread.channel));
@@ -295,6 +304,9 @@ fn render_single_thread(
         header = header.with(Tone::Warning, "  [root retracted]");
     }
     lines.push(header);
+    if let Some(reason) = reason {
+        lines.push(Line::from(format!("  Reason: {reason}")));
+    }
 
     for &msg_uid in shown_uids {
         let Some(msg) = projection.message(msg_uid) else {
@@ -303,16 +315,14 @@ fn render_single_thread(
         message_values.push(render_message(projection, prefix, msg, &mut lines));
     }
     if has_more {
-        lines.push(Line::toned(
-            Tone::Dim,
-            format!(
-                "{} more message(s) not shown (--limit 0 shows all)",
-                total_messages - shown_uids.len()
-            ),
+        lines.push(limit_notice(
+            total_messages - shown_uids.len(),
+            "more message",
+            "more messages",
         ));
     }
 
-    let mut thread_fields = Fields::new()
+    let thread_fields = Fields::new()
         .with("id", short_id)
         .with("uid", uid.to_string())
         .with("channel", thread.channel.as_str())
@@ -322,12 +332,8 @@ fn render_single_thread(
         .with("awaiting", awaiting)
         .with("messages", message_values)
         .with("total_messages", total_messages as i64)
-        .with("has_more", has_more);
-    if let Some((_, head)) = thread.status_winner()
-        && let Some(reason) = &head.reason
-    {
-        thread_fields = thread_fields.with("status_reason", reason.as_str());
-    }
+        .with("has_more", has_more)
+        .with_some("status_reason", reason);
     let result = Fields::new()
         .with("board", alias)
         .with("mode", "thread")
@@ -376,10 +382,10 @@ fn render_message(
             .reason
             .as_deref()
             .map_or(String::new(), |r| format!(": {r}"));
-        lines.push(Line::toned(
-            Tone::Dim,
-            format!("    [retracted by {} at {retracted_at}{reason}]", head.by),
-        ));
+        lines.push(Line::from(format!(
+            "    [retracted by {} at {retracted_at}{reason}]",
+            head.by
+        )));
         fields = fields
             .with("body", Value::Null)
             .with("retracted_by", head.by.as_str())
