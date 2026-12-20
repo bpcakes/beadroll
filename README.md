@@ -663,22 +663,32 @@ Sync before sharing identifiers because rekeying can replace unpublished IDs.
 Run `bead board ack ID --as bob` to send the visible reply `Acknowledged.`
 for one routine request. A direct request returns to the requester once
 everyone they asked has responded. Acknowledging that automatic return
-finishes the handoff. The thread stays open and inbox cursors stay unchanged.
-A receipt grants no approval.
+finishes the handoff. A receipt grants no approval and leaves the thread
+open. It does not advance your inbox cursor. An answered standalone ask
+stops appearing in the inbox because it is no longer pending.
 
 The command requires a successful pull. It refuses threads with a decision,
 approval or structured question in their history, and histories where a
 receipt could answer another request after a retraction or undo. Review the
 thread with `bead board read ID --as bob`. Use a separate thread for each
 independent request or reply with `--keep-awaiting` to leave all requests open.
+If a request is pending on a resolved or archived thread, reopen the thread
+before acknowledging it.
 
 For scripts, pass the matching `requests[].token` from `pending --json` or
 `read --as bob --json` as `--expect-request TOKEN`. A changed request needs
-fresh review. If no open request remains for your handle, even a repeated
+fresh review. If no request remains for your handle, even a repeated
 command with the old token returns `changed: false` in JSON without sending
 a new receipt. The command can still sync previously saved local writes.
 Two replicas acting concurrently can both send receipts. If a receipt is
 saved locally but publication is uncertain, use `bead board sync`.
+
+The acknowledgment JSON reports `board`, `author`, `thread_id`, `thread_uid`,
+`changed` and `publication`. A new receipt adds its `id` and `uid`, the answered
+`request_uid` and `await_answered` (an array with `explicit` or `auto`).
+`reply_to_uid` appears when the request came from a message. The receipt
+omits the fixed body and the ordinary reply fields `reply_to`, `await_added`
+and `await_cleared`.
 
 ### Selecting board output
 

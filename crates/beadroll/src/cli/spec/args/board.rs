@@ -455,7 +455,10 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 29] = [
         BOARD_ACK,
     )
     .epilog(&[crate::cli::layout::Block::Text(
-        "A receipt leaves the thread open and your inbox unchanged. It cannot grant approval. Ambiguous requests, decisions, approvals and questions with options require a separate reply. With no open request, no receipt is sent. Use --expect-request for scripted retries.",
+        "A receipt leaves the thread open and does not advance your inbox cursor. It cannot grant \
+         approval. Ambiguous requests, decisions, approvals and questions with options require a \
+         separate reply. Reopen a resolved or archived thread to acknowledge a pending request. \
+         With no pending request, no receipt is sent. Use --expect-request for scripted retries.",
     )]),
     sub(
         BoardCommand::Ask,

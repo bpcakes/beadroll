@@ -5,8 +5,8 @@ use beadroll_core::json::Fields;
 use beadroll_sync::{BoardTxPlan, BoardWriteMode, ReplyAwaitMode, plan_reply_await_delta};
 
 use super::{
-    BoardCommandOutput, BoardContext, display_thread_id, emitted_message, execute_board_write,
-    guard, publication_name, resolve_thread_in_tx,
+    BoardCommandOutput, BoardContext, ExecutedBoardWrite, display_thread_id, emitted_message,
+    execute_board_write, guard, publication_name, resolve_thread_in_tx,
 };
 use crate::commands::board::AckArgs;
 use crate::commands::{Failure, Line, Reply, Tone};
@@ -18,19 +18,12 @@ fn decision_kind(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("decision") || kind.eq_ignore_ascii_case("approval")
 }
 
-fn ensure_routine(projection: &BoardProjection, thread: &BoardThread) -> Result<(), Failure> {
-    if decision_kind(&thread.opening_kind)
+fn requires_decision(projection: &BoardProjection, thread: &BoardThread) -> bool {
+    decision_kind(&thread.opening_kind)
         || thread.await_ops.iter().any(|op| {
             matches!(&op.kind, AwaitOpKind::ThreadAwait {kind: Some(kind), ..} if decision_kind(kind))
         })
         || projection.has_question_history(thread)
-    {
-        return Err(Failure::new(
-            Code::Validation,
-            "a receipt cannot answer a decision, approval or question with options",
-        ).with_hint("Review the thread with bead board read --as HANDLE. Reply in your own words or use --choose KEY for a structured question."));
-    }
-    Ok(())
 }
 
 struct Receipt {
@@ -46,6 +39,13 @@ pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutp
         args.as_handle.as_deref(),
         BoardWriteMode::RequirePull,
         |projection, binding, identity, selected| {
+            let handle = identity.caller.handle();
+            let read = |uid| {
+                format!(
+                    "bead board read --board {} --thread {uid} --as {handle}",
+                    selected.alias
+                )
+            };
             let receipt = |thread_uid, request| Receipt {
                 thread_uid,
                 thread_id: display_thread_id(projection, &binding.prefix, thread_uid),
@@ -61,16 +61,40 @@ pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutp
             )?
             else {
                 let uid = resolve_thread_in_tx(projection, &binding.prefix, &args.thread_id)?;
+                if !projection.actionable_for(uid, handle).tags.is_empty() {
+                    let thread = projection.thread(uid).ok_or_else(guard::changed)?;
+                    return Err(Failure::new(
+                        Code::Validation,
+                        format!(
+                            "this thread is {} with a pending request for {handle}",
+                            thread.status().as_str()
+                        ),
+                    )
+                    .with_hint(format!(
+                        "Review the request with `{}`. To acknowledge it, reopen the thread first.",
+                        read(uid)
+                    )));
+                }
                 return Ok(BoardTxPlan::NoOp {
                     output: receipt(uid, None),
                 });
             };
-            ensure_routine(projection, request.thread)?;
             let thread_uid = request.thread.uid;
+            if requires_decision(projection, request.thread) {
+                return Err(Failure::new(
+                    Code::Validation,
+                    "a receipt cannot answer a decision, approval or question with options",
+                )
+                .with_hint(format!(
+                    "Review the thread with `{}`. Reply in your own words or use --choose KEY \
+                     for a structured question.",
+                    read(thread_uid)
+                )));
+            }
             let await_delta = plan_reply_await_delta(
                 projection,
                 thread_uid,
-                identity.caller.handle(),
+                handle,
                 ReplyAwaitMode::Default,
                 &[],
             )?;
@@ -85,6 +109,10 @@ pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutp
             })
         },
     )?;
+    report_receipt(&executed)
+}
+
+fn report_receipt(executed: &ExecutedBoardWrite<Receipt>) -> Result<BoardCommandOutput, Failure> {
     let outcome = &executed.outcome;
     let receipt = &outcome.value;
     let handle = executed.identity.caller.handle();
