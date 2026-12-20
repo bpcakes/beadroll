@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use beadroll_core::board::{
     ActorMeta, BoardCaller, BoardCursor, BoardEvent, BoardInboxDelta, BoardJournal, BoardOp,
-    DEFAULT_THREAD_KIND, encode_board_event,
+    encode_board_event,
 };
 use beadroll_core::id::EventId;
 use beadroll_git::Deadline;
@@ -19,7 +19,7 @@ use super::{
     BoardStateValidator, BoardWriteMode, commit_board_inbox, emit_board_event, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::TestDir;
+use crate::board_sync::tests_support::{TestDir, open_op};
 use crate::board_sync::{exchange_board, pull_board};
 use crate::tx::{DropProbe, with_board_lock_deferred};
 
@@ -108,15 +108,6 @@ fn setup_board() -> (TestDir, Box<BoardStore>) {
     (dir, init.store)
 }
 
-fn open_op(body: &str) -> BoardOp {
-    BoardOp::ThreadOpen {
-        channel: "alpha".to_owned(),
-        body: body.to_owned(),
-        kind: DEFAULT_THREAD_KIND.to_owned(),
-        awaiting: Vec::new(),
-    }
-}
-
 #[test]
 fn board_drop_probe_detects_direct_projection_drop_inside_ws_lock() {
     let (_dir, store) = setup_board();
@@ -157,7 +148,7 @@ fn pull_and_exchange_with_state_validator_drop_board_projection_after_unlocking(
             &actor,
             BoardWriteMode::Online,
             Deadline::Never,
-            |_, _| Ok((open_op("hello"), ())),
+            |_, _| Ok((open_op("alpha", "hello"), ())),
         )
     });
     post.unwrap();
@@ -195,7 +186,7 @@ fn failed_exchange_on_own_chain_break_and_failed_write_drop_projection_after_unl
         &actor,
         BoardWriteMode::Offline,
         Deadline::Never,
-        |_, _| Ok((open_op("first"), ())),
+        |_, _| Ok((open_op("alpha", "first"), ())),
     )
     .unwrap();
 
@@ -220,7 +211,7 @@ fn failed_exchange_on_own_chain_break_and_failed_write_drop_projection_after_unl
         replica: store.initial_binding().replica,
         deps: Vec::new(),
         actor: actor.clone(),
-        op: open_op("broken chain"),
+        op: open_op("alpha", "broken chain"),
     })
     .unwrap();
     {
@@ -248,7 +239,7 @@ fn failed_exchange_on_own_chain_break_and_failed_write_drop_projection_after_unl
         replica: store2.initial_binding().replica,
         deps: vec![missing_dep],
         actor,
-        op: open_op("stranded"),
+        op: open_op("alpha", "stranded"),
     })
     .unwrap();
     {
@@ -276,7 +267,7 @@ fn rekey_drops_surviving_and_refreshed_board_projections_after_unlocking() {
         &actor,
         BoardWriteMode::Offline,
         Deadline::Never,
-        |_, _| Ok((open_op("offline"), ())),
+        |_, _| Ok((open_op("alpha", "offline"), ())),
     )
     .unwrap();
 
@@ -314,7 +305,7 @@ fn mid_replay_segment_read_error_still_drops_partial_board_journal_outside_ws_lo
         replica: init.store.initial_binding().replica,
         deps: Vec::new(),
         actor: ActorMeta::named("alice"),
-        op: open_op("seg1"),
+        op: open_op("alpha", "seg1"),
     })
     .unwrap();
     let seg2 = rep_dir.join("000002.jsonl");
@@ -364,7 +355,7 @@ fn commit_board_inbox_drops_projection_and_journal_outside_ws_lock_on_miss_and_e
         &actor,
         BoardWriteMode::Offline,
         Deadline::Never,
-        |_, _| Ok((open_op("inbox item"), ())),
+        |_, _| Ok((open_op("alpha", "inbox item"), ())),
     )
     .unwrap();
     assert!(

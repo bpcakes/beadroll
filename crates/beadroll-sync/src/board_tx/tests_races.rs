@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::{
-    ActorMeta, BOARD_MAX_EVENT_BYTES, BoardEvent, BoardJournal, BoardOp, DEFAULT_THREAD_KIND,
-    ThreadStatus, encode_board_event,
+    ActorMeta, BOARD_MAX_EVENT_BYTES, BoardEvent, BoardJournal, ThreadStatus, encode_board_event,
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
@@ -19,17 +18,8 @@ use super::{
     mutate_board, plan_thread_status, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::{TestDir, detached_settings};
+use crate::board_sync::tests_support::{TestDir, detached_settings, open_op};
 use crate::board_sync::{BoardPublication, pull_board};
-
-fn open_op(body: &str) -> BoardOp {
-    BoardOp::ThreadOpen {
-        channel: "alpha".to_owned(),
-        body: body.to_owned(),
-        kind: DEFAULT_THREAD_KIND.to_owned(),
-        awaiting: Vec::new(),
-    }
-}
 
 #[test]
 fn concurrent_rekey_between_append_and_exchange_never_returns_confirmed_for_old_id() {
@@ -43,7 +33,7 @@ fn concurrent_rekey_between_append_and_exchange_never_returns_confirmed_for_old_
         &actor,
         BoardWriteMode::Offline,
         Deadline::Never,
-        |_, _| Ok((open_op("concurrent write"), ())),
+        |_, _| Ok((open_op("alpha", "concurrent write"), ())),
     )
     .unwrap();
     let old_id = appended.event_id;
@@ -84,7 +74,7 @@ fn interrupted_exchange_after_concurrent_rekey_downgrades_confirmed_to_unknown()
         &actor,
         BoardWriteMode::Offline,
         Deadline::Never,
-        |_, _| Ok((open_op("concurrent write interrupted"), ())),
+        |_, _| Ok((open_op("alpha", "concurrent write interrupted"), ())),
     )
     .unwrap();
     let old_id = appended.event_id;
@@ -226,7 +216,7 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
         &ActorMeta::named("alice"),
         BoardWriteMode::Online,
         Deadline::after(Duration::from_secs(5)),
-        |_, _| Ok((open_op("must not append"), ())),
+        |_, _| Ok((open_op("alpha", "must not append"), ())),
     )
     .unwrap_err();
     assert!(err.interrupted(), "unexpected error: {err:?}");
@@ -250,7 +240,7 @@ fn online_noop_after_offline_mutation_publishes_pending_local_write() {
         &actor,
         BoardWriteMode::Online,
         Deadline::Never,
-        |_, _| Ok((open_op("resolve me"), ())),
+        |_, _| Ok((open_op("alpha", "resolve me"), ())),
     )
     .unwrap();
     let tid = opened.event_id;
@@ -317,7 +307,7 @@ fn line_too_large_with_multiple_deps_compacts_via_automatic_checkpoint() {
             replica: r,
             deps: vec![],
             actor: ActorMeta::named("bob"),
-            op: open_op("seed"),
+            op: open_op("alpha", "seed"),
         })
         .unwrap();
         journal.add_segment(&line, r, "s");
@@ -335,7 +325,7 @@ fn line_too_large_with_multiple_deps_compacts_via_automatic_checkpoint() {
         &proj,
         own,
         &ActorMeta::named("alice"),
-        open_op(&heavy_body),
+        open_op("alpha", &heavy_body),
         || {
             seq += 1;
             let raw = ((1_700_000_100_000u128) << 80)

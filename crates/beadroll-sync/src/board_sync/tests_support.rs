@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -220,6 +221,11 @@ pub(crate) fn init_sha1_checkout(dir: &Path) -> PathBuf {
         .unwrap();
     assert!(out.success());
     checkout
+}
+
+pub(super) fn make_fifo(path: &Path) {
+    let status = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(status.success(), "mkfifo failed for {}", path.display());
 }
 
 pub(super) fn append_line(store: &BoardStore, line: &str) -> PathBuf {

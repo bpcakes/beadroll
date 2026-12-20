@@ -1,6 +1,4 @@
 use std::os::unix::fs::symlink;
-use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -12,14 +10,10 @@ use beadroll_test_support::{Gate, plumbing_in, raw_tree_entry_literal};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
+    make_fifo,
 };
 use super::*;
 use crate::error::Error;
-
-fn make_fifo(path: &Path) {
-    let status = Command::new("mkfifo").arg(path).status().unwrap();
-    assert!(status.success(), "mkfifo failed for {}", path.display());
-}
 
 fn assert_safe_forget_contains(settings: &Arc<beadroll_store::Settings>, needle: &str) {
     let err = forget_board(

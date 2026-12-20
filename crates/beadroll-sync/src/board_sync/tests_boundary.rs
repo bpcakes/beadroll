@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -17,16 +16,11 @@ use beadroll_test_support::{
 use super::init::attach_created_board_hint;
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout,
+    init_sha1_checkout, make_fifo,
 };
 use super::*;
 use crate::error::Error;
 use crate::link::{MergeProgress, SyncDirection};
-
-fn make_fifo(path: &Path) {
-    let status = Command::new("mkfifo").arg(path).status().unwrap();
-    assert!(status.success(), "mkfifo failed for {}", path.display());
-}
 
 #[test]
 fn sha256_remote_replacement_and_ws_lock_contention_during_invalidation_block_safe_forget() {

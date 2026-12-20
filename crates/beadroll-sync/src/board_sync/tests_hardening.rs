@@ -9,7 +9,9 @@ use beadroll_store::{
     BoardBinding, ForceMode, ForgetTarget, PublishedState, Settings, UncertainPush, boards_root,
     forget_board, leave_alias,
 };
-use beadroll_test_support::{Gate, plumbing_in, replace_loose_object, unpack_objects};
+use beadroll_test_support::{
+    Gate, plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
+};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
@@ -17,13 +19,6 @@ use super::tests_support::{
 };
 use super::*;
 use crate::error::Error;
-
-fn decode_hex(hex: &str) -> Vec<u8> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
-}
 
 fn plant_remote_replica_segments(
     remote: &Path,
@@ -92,11 +87,11 @@ fn gitlink_manifest_returns_manifest_missing_without_rebuilding_sync_git() {
     let tip0 = init.tip.as_str();
     let events_oid = plumbing_in(&remote, &["rev-parse", &format!("{tip0}:events")], None);
     let missing_commit = "aa".repeat(20);
-    let mut raw_tree = Vec::new();
-    raw_tree.extend_from_slice(b"40000 events\0");
-    raw_tree.extend_from_slice(&decode_hex(events_oid.trim()));
-    raw_tree.extend_from_slice(b"160000 manifest.json\0");
-    raw_tree.extend_from_slice(&decode_hex(&missing_commit));
+    let raw_tree = [
+        raw_tree_entry_literal("40000", b"events", events_oid.trim()),
+        raw_tree_entry_literal("160000", b"manifest.json", &missing_commit),
+    ]
+    .concat();
     let gitlink_tree = plumbing_in(
         &remote,
         &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"],
@@ -179,11 +174,11 @@ fn decoy_non_blob_manifest_rebuilds_and_large_or_duplicate_segments_are_safe() {
         &["hash-object", "-w", "--stdin"],
         Some(b"{\"v\":2,\"id\":\"d2\"}\n"),
     );
-    let mut dup_rep = Vec::new();
-    dup_rep.extend_from_slice(b"100644 000001.jsonl\0");
-    dup_rep.extend_from_slice(&decode_hex(b1.trim()));
-    dup_rep.extend_from_slice(b"100644 000001.jsonl\0");
-    dup_rep.extend_from_slice(&decode_hex(b2.trim()));
+    let dup_rep = [
+        raw_tree_entry_literal("100644", b"000001.jsonl", b1.trim()),
+        raw_tree_entry_literal("100644", b"000001.jsonl", b2.trim()),
+    ]
+    .concat();
     let dup_rep_tree = plumbing_in(
         &remote,
         &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"],
