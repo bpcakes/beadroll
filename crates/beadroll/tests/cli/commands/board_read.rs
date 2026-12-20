@@ -57,7 +57,7 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
             actor: ActorMeta::named(sentinels[3]),
             op: BoardOp::ThreadOpen {
                 channel: sentinels[2].to_owned(),
-                body: sentinels[1].to_owned(),
+                body: format!("{}\x1b[31m\u{202e}", sentinels[1]),
                 kind: "approval".to_owned(),
                 awaiting: vec!["georg".to_owned()],
             },
@@ -95,10 +95,39 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
     assert_eq!(doc["counts"]["pending"].as_i64(), Some(1));
     assert_eq!(doc["counts"]["unread"].as_i64(), Some(1));
     assert_eq!(doc["counts"]["open_threads"].as_i64(), Some(1));
+    assert_prime_at_narrow_widths(&cli, &path_env, &sentinels);
 
     cli.expect_json(["board", "channels"]);
     cli.expect_json(["board", "read"]);
     assert_eq!(remote_ref_oid(&remote), tip_before);
+}
+
+fn assert_prime_at_narrow_widths(cli: &BoardCli<'_>, path: &std::ffi::OsStr, sentinels: &[&str]) {
+    for columns in [20, 40, 80] {
+        let narrow = cli
+            .human_cmd(path, ["board", "prime", "--local", "--color", "never"])
+            .env("COLUMNS", columns.to_string())
+            .run();
+        narrow.assert_ok();
+        let page = &narrow.stdout;
+        assert!(!page.contains(['\x1b', '\u{202e}']));
+        for line in page.lines() {
+            assert!(
+                line.chars().count() <= columns || line.split_whitespace().count() == 1,
+                "{columns}: {line:?}"
+            );
+        }
+        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        for &sentinel in sentinels {
+            assert!(!words.contains(sentinel), "leaked {sentinel}");
+        }
+        for command in ["wait", "ask", "escalate", "retract"] {
+            assert!(words.contains(&format!("bead board {command} ")), "{words}");
+        }
+        assert!(words.contains("Never post secrets"), "{words}");
+        assert!(words.contains("1 open thread (1 total)"), "{words}");
+        assert!(words.contains("inbox --local --peek"), "{words}");
+    }
 }
 
 fn seed_read_fixture(cli: &BoardCli<'_>, replica: ReplicaId) -> (String, EventId) {
@@ -203,6 +232,76 @@ fn seed_read_fixture(cli: &BoardCli<'_>, replica: ReplicaId) -> (String, EventId
     (t1_short, t2_retracted)
 }
 
+#[test]
+fn empty_channels_keeps_the_all_option_visible_on_narrow_and_colored_terminals() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-empty-channels");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "empty", "team", "msg");
+    for color in ["never", "always"] {
+        let run = cli
+            .cmd(["board", "channels", "--local", "--color", color])
+            .env("COLUMNS", "20")
+            .run();
+        run.assert_ok();
+        assert!(run.stdout.contains("--all"), "{}", run.stdout);
+        assert!(!run.stdout.contains("\x1b[2m"), "{}", run.stdout);
+        if color == "never" {
+            assert!(
+                run.stdout.lines().all(|line| line.len() <= 20),
+                "{}",
+                run.stdout
+            );
+        }
+    }
+}
+
+fn assert_channel_rows(cli: &BoardCli<'_>, channels: &Json, t1_short: &str) {
+    let run = cli
+        .cmd(["board", "channels", "--local", "--all", "--color", "never"])
+        .env("COLUMNS", "80")
+        .run();
+    run.assert_ok();
+    let line_for = |name: &str| {
+        run.stdout
+            .lines()
+            .find(|line| line.starts_with(name))
+            .unwrap()
+    };
+    let first = line_for("alpha/decisions");
+    let second = line_for(t1_short);
+    assert!(first.contains("2 messages"), "{first}");
+    assert!(second.contains("1 message"), "{second}");
+    assert_eq!(first.find("2 messages"), second.find("1 message"));
+    let latest = |channel: &str| {
+        json_find(channels, "channel", channel)["latest_at"]
+            .as_str()
+            .unwrap()
+    };
+    let first_time = first.find(latest("alpha/decisions")).unwrap();
+    assert_eq!(second.find(latest(t1_short)), Some(first_time));
+    assert!(
+        line_for("retracted-only").contains("0 messages"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("1970-01-01"), "{}", run.stdout);
+    assert!(!run.stdout.contains("message(s)"));
+
+    for width in [20, 40] {
+        let narrow = cli
+            .cmd(["board", "channels", "--local", "--all"])
+            .env("COLUMNS", width.to_string())
+            .run();
+        narrow.assert_ok();
+        for line in narrow.stdout.lines() {
+            assert!(line.chars().count() <= width, "{width}: {line:?}");
+        }
+        assert!(narrow.stdout.contains("alpha/decisions"));
+        assert!(narrow.stdout.contains("1 retracted"));
+    }
+}
+
 fn assert_channels_and_disambiguation(cli: &BoardCli<'_>, t1_short: &str) {
     let active_ch = cli.expect_json(["board", "channels", "--local"]);
     let names: Vec<&str> = active_ch["channels"]
@@ -215,6 +314,7 @@ fn assert_channels_and_disambiguation(cli: &BoardCli<'_>, t1_short: &str) {
     assert!(!names.contains(&"resolved-only") && !names.contains(&"retracted-only"));
 
     let all_ch = cli.expect_json(["board", "channels", "--all", "--local"]);
+    assert_channel_rows(cli, &all_ch["channels"], t1_short);
     assert_eq!(
         json_find(&all_ch["channels"], "channel", "retracted-only")["retracted"].as_i64(),
         Some(1)

@@ -5,7 +5,7 @@ mod ending;
 mod env;
 mod free;
 mod help;
-mod layout;
+pub(crate) mod layout;
 mod output;
 mod paint;
 mod parse;
