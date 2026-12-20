@@ -15,8 +15,8 @@ use beadroll_sync::commit_board_inbox;
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
-    ReadSnapshot, SelectedBoard, SkippedBoard, now_ms, record_skipped_board, select_boards,
-    skipped_to_values, u64_value,
+    ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id, now_ms,
+    record_skipped_board, select_boards, skipped_to_values, u64_value,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Delivered, ExitKind, Failure, Line, Reply, Tone};
@@ -303,12 +303,8 @@ fn render_inbox_item(
 ) -> Value {
     let prefix = board.snap.binding.prefix.as_str();
     let proj = &board.snap.projection;
-    let thread_id = proj
-        .thread_short_id(prefix, item.thread_uid)
-        .unwrap_or_else(|| item.thread_uid.to_string());
-    let event_short_id = proj
-        .message_short_id(prefix, item.event_id)
-        .unwrap_or_else(|| item.event_id.to_string());
+    let thread_id = display_thread_id(proj, prefix, item.thread_uid);
+    let event_short_id = display_message_id(proj, prefix, item.event_id);
 
     let (type_name, kind_opt, reply_to_opt, added_opt) = match &item.kind {
         InboxItemKind::ThreadOpen { kind, .. } => ("thread_open", Some(kind.as_str()), None, None),
@@ -345,9 +341,7 @@ fn render_inbox_item(
         row = row.with("kind", kind);
     }
     if let Some(rt_uid) = reply_to_opt {
-        let rt_id = proj
-            .message_short_id(prefix, rt_uid)
-            .unwrap_or_else(|| rt_uid.to_string());
+        let rt_id = display_message_id(proj, prefix, rt_uid);
         row = row
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());

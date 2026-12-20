@@ -3,7 +3,9 @@ use beadroll_core::code::Code;
 use beadroll_core::json::Fields;
 use beadroll_sync::{BoardTxPlan, plan_ask_await_delta};
 
-use super::super::{AwaitAction, AwaitArgs, BoardCommandOutput, BoardContext, publication_name};
+use super::super::{
+    AwaitAction, AwaitArgs, BoardCommandOutput, BoardContext, display_thread_id, publication_name,
+};
 use super::{
     ensure_unretracted_root, execute_board_write, resolve_thread_in_tx, validate_ask_handles,
     write_warnings,
@@ -34,9 +36,7 @@ pub(crate) fn update_awaiting(
                     format!("thread not found: {}", args.thread_id),
                 ));
             };
-            let thread_short = proj
-                .thread_short_id(prefix, thread_uid)
-                .unwrap_or_else(|| thread_uid.to_string());
+            let thread_short = display_thread_id(proj, prefix, thread_uid);
             let output = (thread_uid, thread_short);
             let delta = match &action {
                 // Only skip a clear if there is no prior awaiting operation.

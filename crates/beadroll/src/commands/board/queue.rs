@@ -8,7 +8,8 @@ use beadroll_core::time::event_time;
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PullFallbackNotice,
-    ReadSnapshot, record_skipped_board, select_boards, skipped_to_values, u64_value,
+    ReadSnapshot, display_thread_id, record_skipped_board, select_boards, skipped_to_values,
+    u64_value,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Failure, Line, Reply, Tone};
@@ -63,10 +64,7 @@ fn collect_board_pending(
         let Some(thread) = snap.projection.thread(item.thread_uid) else {
             continue;
         };
-        let short_id = snap
-            .projection
-            .thread_short_id(prefix, item.thread_uid)
-            .unwrap_or_else(|| item.thread_uid.to_string());
+        let short_id = display_thread_id(&snap.projection, prefix, item.thread_uid);
         let requesters: Vec<String> = item
             .actionable
             .tags

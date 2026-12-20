@@ -14,7 +14,8 @@ use beadroll_store::{BoardIdentity, BoardIdentityMode};
 
 use super::{
     BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
-    ReadTarget, SelectedBoard, derive_identity, pull_for_read, select_board,
+    ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id,
+    pull_for_read, select_board,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Failure, Line, Reply, Tone};
@@ -152,11 +153,7 @@ pub(super) fn resolve_auto_target(
         Err(TargetError::AmbiguousTarget { threads, channel }) => {
             let thread_ids: Vec<String> = threads
                 .iter()
-                .map(|&uid| {
-                    projection
-                        .thread_short_id(prefix, uid)
-                        .unwrap_or_else(|| uid.to_string())
-                })
+                .map(|&uid| display_thread_id(projection, prefix, uid))
                 .collect();
             let details = Fields::new()
                 .with("target", raw)
@@ -201,7 +198,7 @@ pub(super) fn resolve_message_id_or_fail(
                 Failure::new(Code::MessageNotFound, format!("message not found: {raw}"))
             }
             IdLookupError::Ambiguous(uids) => ambiguous_id_failure("message", raw, &uids, |uid| {
-                projection.message_short_id(prefix, uid)
+                display_message_id(projection, prefix, uid)
             }),
         })
 }
@@ -217,7 +214,7 @@ fn ambiguous_thread_failure(
     uids: &[EventId],
 ) -> Failure {
     ambiguous_id_failure("thread", raw, uids, |uid| {
-        projection.thread_short_id(prefix, uid)
+        display_thread_id(projection, prefix, uid)
     })
 }
 
@@ -225,14 +222,13 @@ fn ambiguous_id_failure(
     kind: &str,
     raw: &str,
     uids: &[EventId],
-    short_id: impl Fn(EventId) -> Option<String>,
+    display_id: impl Fn(EventId) -> String,
 ) -> Failure {
     let candidates: Vec<Value> = uids
         .iter()
         .map(|&uid| {
-            let id = short_id(uid).unwrap_or_else(|| uid.to_string());
             Fields::new()
-                .with("id", id)
+                .with("id", display_id(uid))
                 .with("uid", uid.to_string())
                 .into_value()
         })
@@ -273,9 +269,7 @@ fn render_single_thread(
             format!("thread not found: {uid}"),
         ));
     };
-    let short_id = projection
-        .thread_short_id(prefix, uid)
-        .unwrap_or_else(|| uid.to_string());
+    let short_id = display_thread_id(projection, prefix, uid);
     let root_retracted = projection.root_retracted(uid);
     let awaiting = if root_retracted {
         Vec::new()
@@ -348,9 +342,7 @@ fn render_single_thread(
 }
 
 fn message_to_json(projection: &BoardProjection, prefix: &str, msg: &BoardMessage) -> Value {
-    let id = projection
-        .message_short_id(prefix, msg.uid)
-        .unwrap_or_else(|| msg.uid.to_string());
+    let id = display_message_id(projection, prefix, msg.uid);
     let mut fields = Fields::new()
         .with("id", id)
         .with("uid", msg.uid.to_string())
@@ -366,9 +358,7 @@ fn message_to_json(projection: &BoardProjection, prefix: &str, msg: &BoardMessag
         fields = fields.with("project", project.as_str());
     }
     if let Some(reply_to) = msg.reply_to {
-        let reply_id = projection
-            .message_short_id(prefix, reply_to)
-            .unwrap_or_else(|| reply_to.to_string());
+        let reply_id = display_message_id(projection, prefix, reply_to);
         fields = fields
             .with("reply_to", reply_id)
             .with("reply_to_uid", reply_to.to_string());
@@ -398,18 +388,14 @@ fn push_message_lines(
     prefix: &str,
     msg: &BoardMessage,
 ) {
-    let id = projection
-        .message_short_id(prefix, msg.uid)
-        .unwrap_or_else(|| msg.uid.to_string());
+    let id = display_message_id(projection, prefix, msg.uid);
     let mut head_line = Line::toned(Tone::Plain, "  ")
         .with(Tone::Id, id)
         .with(Tone::Plain, "  ")
         .with(Tone::Who, &msg.actor.name)
         .with(Tone::Dim, format!("  {}", event_time(msg.at_ms)));
     if let Some(reply_to) = msg.reply_to {
-        let reply_id = projection
-            .message_short_id(prefix, reply_to)
-            .unwrap_or_else(|| reply_to.to_string());
+        let reply_id = display_message_id(projection, prefix, reply_to);
         head_line = head_line.with(Tone::Dim, format!("  (reply to {reply_id})"));
     }
     lines.push(head_line);

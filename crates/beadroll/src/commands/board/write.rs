@@ -23,7 +23,7 @@ pub(super) use super::read::{
 };
 use super::{
     BoardCommandOutput, BoardContext, PostArgs, ReplyArgs, SelectedBoard, derive_identity,
-    publication_name, select_board,
+    display_message_id, display_thread_id, publication_name, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -63,9 +63,7 @@ pub(super) fn ensure_unretracted_root(
     thread_uid: EventId,
 ) -> Result<(), Failure> {
     if projection.root_retracted(thread_uid) {
-        let short_id = projection
-            .thread_short_id(prefix, thread_uid)
-            .unwrap_or_else(|| thread_uid.to_string());
+        let short_id = display_thread_id(projection, prefix, thread_uid);
         return Err(Failure::new(
             Code::Validation,
             format!(
@@ -312,9 +310,7 @@ fn plan_reply_in_tx(
 ) -> Result<BoardTxPlan<PlannedReply>, Failure> {
     let thread_uid = resolve_thread_in_tx(proj, prefix, input.thread_raw)?;
     ensure_unretracted_root(proj, prefix, thread_uid)?;
-    let thread_short_id = proj
-        .thread_short_id(prefix, thread_uid)
-        .unwrap_or_else(|| thread_uid.to_string());
+    let thread_short_id = display_thread_id(proj, prefix, thread_uid);
     let reply_to = match input.reply_to_raw {
         Some(raw) => {
             let msg_uid = resolve_message_in_tx(proj, prefix, raw)?;
@@ -330,9 +326,7 @@ fn plan_reply_in_tx(
                     format!("message {raw} does not belong to thread {thread_short_id}"),
                 ));
             }
-            let msg_short = proj
-                .message_short_id(prefix, msg_uid)
-                .unwrap_or_else(|| msg_uid.to_string());
+            let msg_short = display_message_id(proj, prefix, msg_uid);
             Some((msg_uid, msg_short))
         }
         None => None,

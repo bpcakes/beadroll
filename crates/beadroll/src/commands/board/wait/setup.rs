@@ -21,7 +21,7 @@ use crate::commands::board::read::{
 };
 use crate::commands::board::{
     BoardContext, BoardScope, BoardSelect, Freshness, SkippedBoard, WaitArgs, WaitTarget,
-    derive_identity_with_deadline, select_board,
+    derive_identity_with_deadline, display_thread_id, select_board,
 };
 
 pub(super) struct WaitBoardTarget {
@@ -394,10 +394,7 @@ fn resolve_after_message(
         .message(uid)
         .is_some_and(|msg| msg.thread_uid == thread_uid);
     if !belongs {
-        let tid = board
-            .projection
-            .thread_short_id(prefix, thread_uid)
-            .unwrap_or_else(|| thread_uid.to_string());
+        let tid = display_thread_id(&board.projection, prefix, thread_uid);
         return Err(Failure::new(
             Code::Validation,
             format!("message {raw} does not belong to thread {tid}"),

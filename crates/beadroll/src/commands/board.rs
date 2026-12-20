@@ -18,7 +18,9 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use beadroll_core::board::BoardProjection;
 use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_git::{Deadline, display_remote_text, redact_urls_in_text};
 use beadroll_store::{
@@ -80,6 +82,18 @@ impl BoardCommandOutput {
             output_deadline: Deadline::Never,
         }
     }
+}
+
+fn display_thread_id(projection: &BoardProjection, prefix: &str, uid: EventId) -> String {
+    projection
+        .thread_short_id(prefix, uid)
+        .unwrap_or_else(|| uid.to_string())
+}
+
+fn display_message_id(projection: &BoardProjection, prefix: &str, uid: EventId) -> String {
+    projection
+        .message_short_id(prefix, uid)
+        .unwrap_or_else(|| uid.to_string())
 }
 
 pub(crate) fn publication_name(pub_state: BoardPublication) -> &'static str {
