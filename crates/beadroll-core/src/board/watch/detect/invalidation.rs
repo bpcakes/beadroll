@@ -1,4 +1,4 @@
-use crate::board::{AwaitKindTag, BoardMessage, Digest128, InboxPriority};
+use crate::board::{AwaitKindTag, AwaitOpRecord, BoardMessage, Digest128, InboxPriority};
 use crate::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
@@ -85,13 +85,9 @@ fn maybe_emit_new_thread_self_await(
     {
         return;
     }
-    let attribution = if scan.thread.await_ops.len() == 1 && !scan.curr.root_retracted {
-        scan.thread
-            .await_ops
-            .first()
-            .map(|op| (op.event_id, op.actor.name.clone(), op.at_ms))
-    } else {
-        None
+    let attribution = match scan.thread.await_ops.as_slice() {
+        [op] if !scan.curr.root_retracted => Some(await_attribution(op)),
+        _ => None,
     };
     emit_await(scan, out, attribution, None, InboxPriority::AwaitingYou);
 }
@@ -222,9 +218,11 @@ fn emit_await(
     );
 }
 
-/// Attribute a synthetic awaiting transition to its unique causal operation (either a single new
-/// `await_op` or a single retraction/restoration affecting an awaiting-originating message or the
-/// thread root). Omit optional attribution when multiple concurrent causes contributed.
+fn await_attribution(op: &AwaitOpRecord) -> (EventId, String, u64) {
+    (op.event_id, op.actor.name.clone(), op.at_ms)
+}
+
+/// Attribute a transition only when one await operation or retraction change explains it.
 fn attribute_await_change(
     scan: &ThreadScan<'_>,
     prev_state: &WatchedThreadState,
@@ -236,41 +234,26 @@ fn attribute_await_change(
             .any(|&head| scan.ancestry.reaches_or_eq(head, id))
     };
 
-    let new_ops: Vec<(EventId, String, u64)> = scan
+    let new_ops = scan
         .thread
         .await_ops
         .iter()
         .filter(|op| !covered(op.event_id))
-        .map(|op| (op.event_id, op.actor.name.clone(), op.at_ms))
-        .collect();
-
-    let mut retract_causes: Vec<(EventId, String, u64)> = Vec::new();
-    for &msg_uid in prev_state
+        .map(await_attribution);
+    let retract_causes = prev_state
         .retracted_messages
         .symmetric_difference(&scan.curr.retracted_messages)
-    {
-        let affects_await = msg_uid == scan.thread.uid
-            || scan
-                .thread
-                .await_ops
-                .iter()
-                .any(|op| op.event_id == msg_uid);
-        if affects_await
-            && let Some((uid, head)) = scan
-                .input
-                .projection
-                .message(msg_uid)
-                .and_then(BoardMessage::retract_winner)
-        {
-            retract_causes.push((uid, head.by.clone(), head.at_ms));
-        }
-    }
+        .copied()
+        .filter(|&uid| {
+            uid == scan.thread.uid || scan.thread.await_ops.iter().any(|op| op.event_id == uid)
+        })
+        .filter_map(|uid| scan.input.projection.message(uid))
+        .filter_map(BoardMessage::retract_winner)
+        .map(|(uid, head)| (uid, head.by.clone(), head.at_ms));
 
-    match (new_ops.len(), retract_causes.len()) {
-        (1, 0) => new_ops.into_iter().next(),
-        (0, 1) => retract_causes.into_iter().next(),
-        _ => None,
-    }
+    let mut causes = new_ops.chain(retract_causes);
+    let first = causes.next()?;
+    causes.next().is_none().then_some(first)
 }
 
 pub(super) fn emit_standalone_await(
@@ -288,8 +271,6 @@ pub(super) fn emit_standalone_await(
         return;
     };
     let op_id = op.event_id;
-    let by = op.actor.name.clone();
-    let at_ms = op.at_ms;
     let previous_kind = match tag {
         AwaitKindTag::AwaitAdded => None,
         _ => scan.step_escalation(op_id),
@@ -311,8 +292,8 @@ pub(super) fn emit_standalone_await(
         let payload = WatchEventPayload::Escalate {
             previous_kind,
             op_uid: Some(op_id),
-            by: Some(by.clone()),
-            at_ms: Some(at_ms),
+            by: Some(op.actor.name.clone()),
+            at_ms: Some(op.at_ms),
         };
         let advance = WatchAdvance::Escalate {
             thread_uid: scan.thread.uid,
@@ -330,7 +311,7 @@ pub(super) fn emit_standalone_await(
         emit_await(
             scan,
             out,
-            Some((op_id, by, at_ms)),
+            Some(await_attribution(op)),
             Some(digest),
             InboxPriority::AwaitingYou,
         );
