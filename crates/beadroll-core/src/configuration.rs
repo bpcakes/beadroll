@@ -2,6 +2,15 @@ use crate::json::{self, Object, ParseError, Value};
 use crate::label::is_valid_dimension;
 use crate::text::{repr_str, strip};
 
+pub fn is_workspace_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (1..=100).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigurationError {
     #[error("is not valid JSON")]

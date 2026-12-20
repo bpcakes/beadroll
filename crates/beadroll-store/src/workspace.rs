@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::layout;
-use beadroll_core::configuration::Configuration;
+use beadroll_core::configuration::{Configuration, is_workspace_id};
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::text::repr_str;
@@ -137,7 +137,7 @@ impl Workspace {
         origin: Option<OsString>,
         config: Configuration,
     ) -> Result<Workspace, Error> {
-        if !opaque_token(id) {
+        if !is_workspace_id(id) {
             return Err(Error::Config(format!(
                 "workspace id must be an opaque token, not a path: {}",
                 repr_str(id)
@@ -400,15 +400,6 @@ pub fn published_to_checked(ws: &Workspace, remote: &Endpoint) -> Result<Value, 
 
 pub fn published_to(ws: &Workspace, remote: &Endpoint) -> Value {
     published_to_with_top(ws, remote, ws.settings.toplevel().ok().flatten())
-}
-
-fn opaque_token(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    (1..=100).contains(&bytes.len())
-        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 pub fn relative(ws: &Workspace, path: &Path) -> String {
