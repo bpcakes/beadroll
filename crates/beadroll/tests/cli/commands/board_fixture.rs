@@ -48,12 +48,16 @@ impl<'a> BoardCli<'a> {
             .env("BEAD_HOME", &self.home)
     }
 
+    // Retain the sandbox's human board identity for tests tied to this build.
     pub(super) fn pinned<'m>(
         &self,
         machine: &'m Machine,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Invocation<'m> {
-        pinned_board(machine, &self.work, &self.home, args)
+        self.machine_cmd(machine, args)
+            .env("HOME", machine.home())
+            .env_remove("BEAD_AGENT")
+            .env_remove("BEAD_THREAD")
     }
 
     pub(super) fn machine_cmd<'m>(
@@ -176,22 +180,6 @@ pub(super) fn interrupt_board_during_git(
     child.wait_for(&marker, timeout);
     child.signal(signal).unwrap();
     child.communicate(timeout)
-}
-
-// Retain the sandbox's human board identity for tests tied to this build.
-pub(super) fn pinned_board<'m>(
-    machine: &'m Machine,
-    work: &Path,
-    home: &Path,
-    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-) -> Invocation<'m> {
-    machine
-        .cmd(args)
-        .cwd(work)
-        .env("HOME", machine.home())
-        .env("BEAD_HOME", home)
-        .env_remove("BEAD_AGENT")
-        .env_remove("BEAD_THREAD")
 }
 
 pub(super) fn detached_settings(home: &Path, cwd: &Path) -> Arc<Settings> {

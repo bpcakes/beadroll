@@ -6,12 +6,12 @@ use beadroll_store::{
     BoardStore, ColdReplayPolicy, board_projection_path, layout,
     load_board_snapshot_readonly_with_policy,
 };
-use beadroll_test_support::{executable, git_on_path, prepend_path, shell_quoted};
+use beadroll_test_support::{executable, git_on_path, path_text, prepend_path, shell_quoted};
 
-use super::super::board_fixture::{BoardCli, pinned_board, remote_ref_oid};
+use super::super::board_fixture::{BoardCli, remote_ref_oid};
 use super::{
     backdate_last_sync, cursor_entries, detached_settings, init_board, init_git_checkout,
-    join_board, make_bare_remote, store_dir_for,
+    make_bare_remote, store_dir_for,
 };
 
 #[test]
@@ -23,7 +23,7 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "locks.git");
-    init_board(&sandbox, &work, &home, &remote, "team");
+    init_board(&cli, &remote, "team");
 
     let posted = cli.expect_json([
         "board",
@@ -105,11 +105,12 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
     let home_a = root.join("home-a");
     let cli = BoardCli::new(&sandbox, &work_a, &home_a);
     let home_b = root.join("home-b");
+    let peer = BoardCli::new(&sandbox, &work_b, &home_b);
     init_git_checkout(&work_a, "https://example.com/org/app.git");
     init_git_checkout(&work_b, "https://example.com/org/app.git");
     let remote = make_bare_remote(&root, "refresh.git");
 
-    init_board(&sandbox, &work_a, &home_a, &remote, "team");
+    init_board(&cli, &remote, "team");
     cli.expect_json([
         "board",
         "post",
@@ -120,17 +121,20 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
     ]);
 
     // Machine B joins and populates board-projection cache via a read command.
-    join_board(&sandbox, &work_b, &home_b, &remote, "team");
+    peer.expect_json([
+        "board",
+        "join",
+        path_text(&remote),
+        "--alias",
+        "team",
+        "--handle",
+        "georg",
+    ]);
     let store_b_dir = store_dir_for(&home_b, "team");
     let cache_path = store_b_dir.join(layout::BOARD_PROJECTION);
     // Warm cache with a local board pull/read so cache exists before thread 2 arrives.
-    pinned_board(
-        &machine,
-        &work_b,
-        &home_b,
-        ["board", "sync", "--board", "team"],
-    )
-    .expect_json();
+    peer.pinned(&machine, ["board", "sync", "--board", "team"])
+        .expect_json();
     let cache_before = std::fs::read(&cache_path).expect("warm cache before remote post");
 
     // Machine A posts a second thread while Machine B's cache only knows thread 1.
@@ -152,7 +156,7 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
     // Backdate Machine B's last_sync so hook runs PullOnly instead of throttling.
     backdate_last_sync(&store_b_dir);
 
-    let run = pinned_board(&machine, &work_b, &home_b, ["board", "hook", "claude"]).run();
+    let run = peer.pinned(&machine, ["board", "hook", "claude"]).run();
     run.assert_ok();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     assert!(
@@ -213,7 +217,7 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
     let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "throttle.git");
-    init_board(&sandbox, &work, &home, &remote, "team");
+    init_board(&cli, &remote, "team");
 
     let posted = cli.expect_json([
         "board",
@@ -291,7 +295,7 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
     let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "stalled.git");
-    init_board(&sandbox, &work, &home, &remote, "team");
+    init_board(&cli, &remote, "team");
     let posted = cli.expect_json([
         "board",
         "post",

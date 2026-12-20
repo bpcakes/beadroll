@@ -24,7 +24,7 @@ fn board_hook_matches_inbox_and_whoami_identity_under_bead_agent_and_bead_thread
     let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "parity.git");
-    init_board(&sandbox, &work, &home, &remote, "team");
+    init_board(&cli, &remote, "team");
 
     // Post as BEAD_AGENT=custombot with no BEAD_THREAD (sessionless Handle ownership).
     cli.cmd([
@@ -108,7 +108,7 @@ fn board_hook_returns_silently_on_hard_sync_error_without_emitting_stale_notice(
     let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "deleted-ref.git");
-    init_board(&sandbox, &work, &home, &remote, "team");
+    init_board(&cli, &remote, "team");
 
     cli.expect_json([
         "board",
@@ -151,26 +151,23 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
     std::fs::create_dir_all(&hook_dir).unwrap();
     init_git_checkout(&work, "https://example.com/org/myrepo.git");
     let remote = make_bare_remote(&root, "protocols.git");
-    init_board(&sandbox, &work, &home, &remote, "team");
+    let project = BoardCli::new(&sandbox, &work, &home);
+    init_board(&project, &remote, "team");
 
-    let posted = sandbox
-        .cmd([
-            "board",
-            "post",
-            "myrepo/decisions",
-            "Native protocol secret body",
-            "--kind",
-            "approval",
-            "--ask",
-            "antigravity-myrepo",
-            "--ask",
-            "cursor-myrepo",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let posted = project.expect_json([
+        "board",
+        "post",
+        "myrepo/decisions",
+        "Native protocol secret body",
+        "--kind",
+        "approval",
+        "--ask",
+        "antigravity-myrepo",
+        "--ask",
+        "cursor-myrepo",
+        "--as",
+        "alice",
+    ]);
     let tid = posted["id"].as_str().unwrap().to_owned();
 
     // Antigravity PreInvocation runs with cwd = hooks.json dir and passes workspace `cwd` in stdin.
@@ -239,13 +236,12 @@ fn board_hook_exits_zero_silently_on_sigint_during_stalled_fetch() {
     let home = root.join("home");
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "sigint.git");
-    init_board(&sandbox, &work, &home, &remote, "team");
+    let cli = BoardCli::new(&sandbox, work, &home);
+    init_board(&cli, &remote, "team");
     backdate_last_sync(&store_dir_for(&home, "team"));
 
-    let cmd = sandbox
+    let cmd = cli
         .cmd(["board", "hook", "claude", "--timeout", "6s"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_PROJECT", "repo");
     let started = Instant::now();
     let run = interrupt_board_during_git(
@@ -267,7 +263,7 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
     let work = machine.checkout();
     let cli = BoardCli::new(&sandbox, work, home);
     let remote = make_bare_remote(sandbox.root(), "resilient.git");
-    init_board(&sandbox, work, home, &remote, "alpha");
+    init_board(&cli, &remote, "alpha");
 
     // Stub `ps` reporting `claude` while both CODEX_THREAD_ID and CLAUDECODE are set (without BEAD_AGENT).
     let ps_bin = sandbox.root().join("bin-ps");
@@ -357,7 +353,7 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
 #[test]
 fn board_hook_delivers_complete_notice_to_drained_pty_and_preexisting_nonblock_pipe() {
     let sandbox = crate::sandbox();
-    let (work, home, tid) = setup_hook_board(&sandbox, "hook-drained-pty-and-nb");
+    let (cli, tid) = setup_hook_board(&sandbox, "hook-drained-pty-and-nb");
 
     // Positive control: a drained PTY receives the complete notice line.
     let (drained_master, drained_path) = make_pty_pair();
@@ -383,9 +379,7 @@ fn board_hook_delivers_complete_notice_to_drained_pty_and_preexisting_nonblock_p
         acc
     });
     let (code, _, err, _) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "1s"],
         Stdio::null(),
         Stdio::from(drained_slave),
@@ -405,9 +399,7 @@ fn board_hook_delivers_complete_notice_to_drained_pty_and_preexisting_nonblock_p
     let orig_nb = fcntl_getfl(&nb_w).unwrap();
     fcntl_setfl(&nb_w, orig_nb | OFlags::NONBLOCK).unwrap();
     let (code, _, err, _) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "1s"],
         Stdio::null(),
         Stdio::from(nb_w),
