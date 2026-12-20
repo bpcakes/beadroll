@@ -183,25 +183,14 @@ pub(super) fn collect_thread_events(
         seed,
     };
 
-    let is_inbox = *input.filter == WaitFilter::Inbox;
-    let include_invalidations = input.stream_mode == StreamMode::Stream || !is_inbox;
     let before_len = out.events.len();
-
-    let standalone = collect_causal_candidates(&mut scan, out);
-    if include_invalidations {
-        collect_retractions(&scan, out);
-        collect_state_diffs(&mut scan, standalone, out);
-    }
-
+    collect_changes(&mut scan, out);
     if scan.prev.is_none() && out.events.len() == before_len {
         out.silent_tracks.push((thread.uid, scan.curr));
     }
 }
 
-fn collect_causal_candidates(
-    scan: &mut ThreadScan<'_>,
-    out: &mut CollectedBoard,
-) -> StandaloneEmitted {
+fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) {
     let is_inbox = *scan.input.filter == WaitFilter::Inbox;
     let include_invalidations = scan.input.stream_mode == StreamMode::Stream || !is_inbox;
     let mut candidates: BTreeMap<EventId, ThreadCandidate> = BTreeMap::new();
@@ -255,7 +244,11 @@ fn collect_causal_candidates(
             .push((scan.thread.uid, owned_active_new));
     }
 
-    emit_ordered_candidates(scan, candidates, out)
+    let standalone = emit_ordered_candidates(scan, candidates, out);
+    if include_invalidations {
+        collect_retractions(scan, out);
+        collect_state_diffs(scan, standalone, out);
+    }
 }
 
 fn collect_standalone_await_candidates(
