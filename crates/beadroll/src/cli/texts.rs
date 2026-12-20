@@ -13,7 +13,7 @@ pub(crate) const BOARD_OVERVIEW: &[Block<'static>] = &[
         row(
             "",
             "inbox [--peek]",
-            "deliver unread items, or preview without marking them read",
+            "show unread items (--peek keeps them unread)",
         ),
         row("", "channels   read [TARGET]   wait [TARGET]", ""),
         row("Discuss", "post CHANNEL TEXT   reply THREAD_ID TEXT", ""),
