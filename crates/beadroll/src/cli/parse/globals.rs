@@ -137,11 +137,11 @@ pub(super) fn globals_from(matches: &ArgMatches) -> Globals {
 pub(super) fn scan_fallback_in(
     commands: &'static [CommandSpec],
     args: &[OsString],
+    kind: ErrorKind,
 ) -> (Page, Globals) {
     let mut page = Page::Top;
     let mut path: Vec<&'static CommandSpec> = Vec::new();
     let mut help_seen = false;
-    let mut stream_seen = false;
     let mut globals = Globals::default();
     let mut index = 0;
     while index < args.len() {
@@ -173,10 +173,13 @@ pub(super) fn scan_fallback_in(
                 index += 1;
             }
             Some(active) => {
-                if active.id == CommandId::BoardSub(BoardCommand::Wait) && token == "--stream" {
-                    stream_seen = true;
-                }
-                if let Some(arg) = value_arg(active, token) {
+                if let Some(arg) = option_arg(active, token) {
+                    if kind != ErrorKind::DisplayHelp
+                        && active.id == CommandId::BoardSub(BoardCommand::Wait)
+                        && arg.dest == "stream"
+                    {
+                        globals.output = OutputMode::Json;
+                    }
                     let consumed = consumes_next(arg, args.get(index + 1).map(OsString::as_os_str));
                     index += usize::from(consumed) + 1;
                 } else if !token.as_bytes().starts_with(b"-")
@@ -195,9 +198,6 @@ pub(super) fn scan_fallback_in(
                 }
             }
         }
-    }
-    if stream_seen && !help_seen {
-        globals.output = OutputMode::Json;
     }
     (page, globals)
 }
@@ -244,18 +244,17 @@ fn is_help_flag(token: &OsStr) -> bool {
         .is_some_and(|text| text == "-h" || (text.len() >= 3 && "--help".starts_with(text)))
 }
 
-fn value_arg(spec: &'static CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
+fn option_arg(spec: &'static CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
     let text = token.to_str()?;
     if text.contains('=') || !text.starts_with('-') || text == "-" {
         return None;
     }
     if let Some(arg) = spec.args.iter().find(|arg| {
-        arg.nargs != Nargs::Zero
-            && (arg.flags.contains(&text)
-                || arg
-                    .aliases
-                    .iter()
-                    .any(|alias| text.strip_prefix("--") == Some(*alias)))
+        arg.flags.contains(&text)
+            || arg
+                .aliases
+                .iter()
+                .any(|alias| text.strip_prefix("--") == Some(*alias))
     }) {
         return Some(arg);
     }
@@ -283,16 +282,14 @@ fn value_arg(spec: &'static CommandSpec, token: &OsStr) -> Option<&'static ArgSp
         }
     }
     let dest = matched?;
-    spec.args
-        .iter()
-        .find(|arg| arg.dest == dest && arg.nargs != Nargs::Zero)
+    spec.args.iter().find(|arg| arg.dest == dest)
 }
 
 fn consumes_next(arg: &ArgSpec, next: Option<&OsStr>) -> bool {
     let Some(next) = next else {
         return false;
     };
-    arg.allows_hyphen_values() || !next.as_bytes().starts_with(b"-")
+    arg.nargs != Nargs::Zero && (arg.allows_hyphen_values() || !next.as_bytes().starts_with(b"-"))
 }
 
 #[cfg(test)]

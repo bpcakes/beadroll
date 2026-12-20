@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use beadroll_core::board::BoardProjection;
 use beadroll_core::code::Code;
-use beadroll_core::json::Fields;
 use beadroll_git::{Cancel, Deadline, redact_urls_in_text};
 use beadroll_store::{
     BoardBinding, BoardReadSnapshot, BoardStore, RegistryEntry, Settings, is_board_last_sync_fresh,
@@ -110,11 +109,7 @@ pub(super) fn check_wait_limits(
         cancel.check().map_err(beadroll_store::Error::from)?;
     }
     if overall_deadline.expired() {
-        return Err(
-            Failure::new(Code::Timeout, "board wait reached its time limit")
-                .with_details(Fields::new().with("reason", "wait_timeout").into_value())
-                .with_hint("increase --timeout or use --timeout inf to wait indefinitely"),
-        );
+        return Err(Failure::from(beadroll_store::Error::Timeout));
     }
     Ok(())
 }

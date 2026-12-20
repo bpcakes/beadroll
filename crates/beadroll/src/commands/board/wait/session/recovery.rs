@@ -58,8 +58,8 @@ pub(super) fn retry_pending_boards(
                 still_pending.push(item);
             }
             Err(err) => {
-                if is_fatal_limit_error(&err, session.overall_deadline) {
-                    return Err(err);
+                if is_fatal_limit_error(&err, session.window.deadline) {
+                    return Err(session.window.explain(err));
                 }
                 if err.code != Code::NotJoined {
                     item.tracker
@@ -104,12 +104,12 @@ fn promote_pending_board(
         loaded.binding.replica,
         session.as_handle.as_deref(),
         BoardIdentityMode::Read,
-        session.overall_deadline,
+        session.window.deadline,
     ) {
         Ok(id) => id,
         Err(err) => {
-            if is_fatal_limit_error(&err, session.overall_deadline) {
-                return Err(err);
+            if is_fatal_limit_error(&err, session.window.deadline) {
+                return Err(session.window.explain(err));
             }
             item.tracker
                 .record_backoff(session.interval, BackoffKind::NonTransient);
@@ -123,13 +123,13 @@ fn promote_pending_board(
     let store = match open_board_with_limits(
         &session.context.detached,
         &item.target.entry,
-        session.overall_deadline,
+        session.window.deadline,
         None,
     ) {
         Ok(s) => s,
         Err(err) => {
-            if is_fatal_limit_error(&err, session.overall_deadline) {
-                return Err(err);
+            if is_fatal_limit_error(&err, session.window.deadline) {
+                return Err(session.window.explain(err));
             }
             if err.code == Code::NotJoined {
                 return Ok(PromoteOutcome::DropForgotten);
@@ -162,8 +162,8 @@ fn promote_pending_board(
         ) {
             Ok(seeded) => seeded,
             Err(err) => {
-                if is_fatal_limit_error(&err, session.overall_deadline) {
-                    return Err(err);
+                if is_fatal_limit_error(&err, session.window.deadline) {
+                    return Err(session.window.explain(err));
                 }
                 item.tracker
                     .record_backoff(session.interval, BackoffKind::NonTransient);

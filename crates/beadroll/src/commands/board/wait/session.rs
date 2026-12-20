@@ -21,9 +21,10 @@ use super::poll::{
     poll_boards_parallel, sleep_poll_interval,
 };
 use super::setup::{PendingBoard, WaitBoardTarget};
+use super::window::WaitWindow;
 use crate::commands::Failure;
 use crate::commands::board::{
-    BoardContext, BoardScope, Freshness, PullMode, SkippedBoard, StreamMode, WaitTimeout,
+    BoardContext, BoardScope, Freshness, PullMode, SkippedBoard, StreamMode,
 };
 use recovery::retry_pending_boards;
 
@@ -51,8 +52,7 @@ pub(super) struct WatchSession {
     pub(super) cursor_file: Option<BoundCursorFile>,
     pub(super) pull_mode: PullMode,
     pub(super) interval: Duration,
-    pub(super) overall_deadline: Deadline,
-    pub(super) timeout: WaitTimeout,
+    pub(super) window: WaitWindow,
     pub(super) stream_mode: StreamMode,
     pub(super) skipped: Vec<SkippedBoard>,
     pub(super) next_wake_hint: Option<Duration>,
@@ -71,21 +71,8 @@ pub(super) fn wait_next_tick(session: &WatchSession) -> Result<(), Failure> {
         .map_or(session.interval, |hint| hint.min(session.interval));
     let wake = Deadline::after(sleep_for);
     let cancel = session.context.detached.git.cancellation().map(Arc::as_ref);
-    sleep_poll_interval(wake, session.overall_deadline, cancel).map_err(|mut err| {
-        if err.code == Code::Timeout
-            && let WaitTimeout::Finite(duration) = session.timeout
-        {
-            let target = match &session.filter {
-                WaitFilter::All => "matching event".to_owned(),
-                WaitFilter::Inbox => "inbox event".to_owned(),
-                WaitFilter::Channel(ch) => format!("event in channel {ch}"),
-                WaitFilter::Thread { thread_uid, .. } => format!("event on thread {thread_uid}"),
-            };
-            err.message =
-                format!("board wait timed out after {duration:?} waiting for the next {target}");
-        }
-        err
-    })
+    sleep_poll_interval(wake, session.window.deadline, cancel)
+        .map_err(|error| session.window.explain(error))
 }
 
 pub(super) fn poll_session_boards(
@@ -98,7 +85,7 @@ pub(super) fn poll_session_boards(
         pull_mode: session.pull_mode,
         scope: session.scope,
         interval: session.interval,
-        overall_deadline: session.overall_deadline,
+        overall_deadline: session.window.deadline,
     };
 
     let active_outcomes = {
@@ -134,8 +121,8 @@ pub(super) fn poll_session_boards(
                 }
             }
             Err(err) => {
-                if is_fatal_limit_error(&err, session.overall_deadline) {
-                    return Err(err);
+                if is_fatal_limit_error(&err, session.window.deadline) {
+                    return Err(session.window.explain(err));
                 }
                 if err.code == Code::NotJoined {
                     if session.scope == BoardScope::Single {
@@ -193,7 +180,12 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
         .context
         .detached
         .git
-        .tighten_limits(session.overall_deadline, None);
+        .tighten_limits(session.window.deadline, None);
+    let check = || {
+        git_env
+            .check()
+            .map_err(|error| session.window.explain(error.into()))
+    };
     let current_project = session.boards.first().and_then(|b| b.project.as_deref());
     let mut all_events: Vec<WatchEvent> = Vec::new();
     let mut silent = SessionUpdates::new();
@@ -210,7 +202,7 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
                 stream_mode: session.stream_mode,
             },
             &board.watch_state,
-            || git_env.check().map_err(beadroll_store::Error::from),
+            check,
         )?;
         all_events.extend(collected.events);
         if !collected.silent_tracks.is_empty() {
@@ -225,6 +217,7 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
     }
 
     let ordered = order_event_groups(all_events, &session.filter);
+    check()?;
     Ok(CollectedSession {
         events: ordered,
         silent,

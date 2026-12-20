@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::watch::WaitFilter;
-use beadroll_core::board::{BoardCaller, BoardProjection, TargetMatch, looks_like_thread_id};
+use beadroll_core::board::{
+    BoardCaller, BoardProjection, TargetMatch, is_valid_board_prefix, looks_like_thread_id,
+};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
@@ -12,8 +14,8 @@ use beadroll_store::{
 };
 
 use super::poll::{
-    BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
-    open_board_with_limits, poll_boards_parallel,
+    BackoffKind, BoardPollOutcome, PollContext, PollTracker, check_wait_limits,
+    is_fatal_limit_error, open_board_with_limits, poll_boards_parallel,
 };
 use crate::commands::Failure;
 use crate::commands::board::read::{
@@ -103,6 +105,44 @@ pub(super) fn select_wait_targets(
     }
 }
 
+fn check_multi_board_target(
+    target: &WaitTarget,
+    boards: &[WaitBoardTarget],
+    ctx: &PollContext<'_>,
+) -> Result<(), Failure> {
+    let WaitTarget::Auto(raw) = target else {
+        return Ok(());
+    };
+    let Some((prefix, _)) = raw.split_once('-') else {
+        return Ok(());
+    };
+    if !is_valid_board_prefix(prefix) || !looks_like_thread_id(prefix, raw) {
+        return Ok(());
+    }
+
+    // A board skipped during the first poll can recover during the watch. An
+    // unreadable binding cannot rule out a matching thread prefix either.
+    for board in boards {
+        check_wait_limits(
+            ctx.overall_deadline,
+            ctx.detached.git.cancellation().map(Arc::as_ref),
+        )?;
+        match open_board_with_limits(ctx.detached, &board.entry, ctx.overall_deadline, None) {
+            Ok(store) if store.initial_binding().prefix != prefix => continue,
+            Err(err) if is_fatal_limit_error(&err, ctx.overall_deadline) => return Err(err),
+            _ => {
+                return Err(Failure::new(
+                    Code::Usage,
+                    format!(
+                        "{raw:?} looks like a thread ID. Specify --board ALIAS or use --channel {raw} with --all-boards"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn initial_prepare_boards(
     ctx: &BoardContext,
     targets: Vec<WaitBoardTarget>,
@@ -110,6 +150,9 @@ pub(super) fn initial_prepare_boards(
     poll_ctx: &PollContext<'_>,
     emit_warning: &mut dyn FnMut(&Failure),
 ) -> Result<InitialPreparation, Failure> {
+    if poll_ctx.scope == BoardScope::Multi {
+        check_multi_board_target(&args.target, &targets, poll_ctx)?;
+    }
     let mut trackers: Vec<PollTracker> = vec![PollTracker::default(); targets.len()];
     let outcomes = {
         let mut items: Vec<(&str, &RegistryEntry, &mut PollTracker)> = targets
@@ -316,17 +359,6 @@ pub(super) fn resolve_wait_filter(
             }
         }
         WaitTarget::Auto(raw) if args.select == BoardSelect::All => {
-            if prepared
-                .iter()
-                .any(|board| looks_like_thread_id(&board.binding.prefix, raw))
-            {
-                return Err(Failure::new(
-                    Code::Usage,
-                    format!(
-                        "{raw:?} looks like a thread ID; specify --board ALIAS or use --channel {raw} with --all-boards"
-                    ),
-                ));
-            }
             WaitFilter::Channel(raw.clone())
         }
         WaitTarget::Auto(raw) => {

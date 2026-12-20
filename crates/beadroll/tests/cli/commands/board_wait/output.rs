@@ -28,9 +28,50 @@ fn board_wait_stream_documents_machine_output_and_reports_usage_as_json() {
         assert!(text.contains(phrase), "{text}");
     }
 
-    for (flag, expected) in [("--unknown", "USAGE"), ("--timeout=0", "VALIDATION")] {
-        let run = sandbox.cmd(["board", "wait", "--stream", flag]).run();
-        run.assert_error_code(expected);
+    for stream in ["--stream", "--str"] {
+        for (flag, expected) in [("--unknown", "USAGE"), ("--timeout=0", "VALIDATION")] {
+            let run = sandbox
+                .cmd(["board", "wait", "--local", stream, flag])
+                .run();
+            run.assert_error_code(expected);
+        }
+    }
+}
+
+#[test]
+fn board_wait_identifies_expiry_during_setup_and_rapid_polling() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("wait-fast-poll");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    for (timeout, duration) in [("0.000000001s", "1ns"), ("150ms", "150ms")] {
+        let run = env
+            .cmd(inbox_wait(
+                "alpha",
+                "georg",
+                [
+                    "--local",
+                    "--stream",
+                    "--timeout",
+                    timeout,
+                    "--interval",
+                    "0.000000001s",
+                ],
+            ))
+            .run();
+        run.assert_exit(1);
+        assert!(run.stdout.is_empty(), "{run:?}");
+        let error = &parse_json(&run.stderr).unwrap()["error"];
+        assert_eq!(error["code"].as_str(), Some("TIMEOUT"), "{error:?}");
+        assert_eq!(
+            error["details"]["reason"].as_str(),
+            Some("wait_timeout"),
+            "{error:?}"
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains(duration) && message.contains("next inbox event"),
+            "{message}"
+        );
     }
 }
 
@@ -109,7 +150,7 @@ fn board_wait_stream_warnings_and_timeout_share_json_stderr_without_json_flag() 
             &machine,
             inbox_wait("alpha", "georg", ["--stream", "--timeout", "1s"]),
         )
-        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE)")
+        .failpoints("fetch.result@always=error(TIMEOUT)")
         .run();
     assert_eq!(run.returncode(), 1, "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
@@ -118,14 +159,17 @@ fn board_wait_stream_warnings_and_timeout_share_json_stderr_without_json_flag() 
         .lines()
         .map(|line| parse_json(line).unwrap())
         .collect();
-    assert_eq!(
-        docs[0]["warning"]["code"].as_str(),
-        Some("REMOTE_UNREACHABLE")
+    let warning = &docs[0]["warning"];
+    assert_eq!(warning["code"].as_str(), Some("TIMEOUT"));
+    assert!(
+        warning["message"]
+            .as_str()
+            .unwrap()
+            .contains("refresh board alpha")
     );
-    assert_eq!(
-        docs.last().unwrap()["error"]["code"].as_str(),
-        Some("TIMEOUT")
-    );
+    let error = &docs.last().unwrap()["error"];
+    assert_eq!(error["code"].as_str(), Some("TIMEOUT"));
+    assert_eq!(error["details"]["reason"].as_str(), Some("wait_timeout"));
 }
 
 #[test]
@@ -196,4 +240,43 @@ fn board_wait_all_boards_accepts_single_segment_channels_and_disambiguates_threa
             .contains(&format!("next event in channel {id}")),
         "{channel:?}"
     );
+}
+
+#[test]
+fn board_wait_requires_an_explicit_id_like_channel_when_a_binding_is_unreadable() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
+    let root = sandbox.root().join("wait-skipped-prefix");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+    env.init_peer(&root, "beta", "bet");
+    let posted = env.post_msg("beta", "general", "channel update", "alice");
+    let id = posted["id"].as_str().unwrap();
+    std::fs::write(env.board_dir("beta").join("binding.json"), b"{").unwrap();
+
+    let flags = [
+        "board",
+        "wait",
+        "--all-boards",
+        "--local",
+        "--as",
+        "georg",
+        "--interval",
+        "50ms",
+        "--timeout",
+        "10s",
+    ];
+    let ambiguous = env.cmd(flags.into_iter().chain([id])).run_json();
+    ambiguous.assert_exit(2).assert_error_code("USAGE");
+    assert!(ambiguous.stderr.contains("--channel"), "{ambiguous:?}");
+
+    let explicit = env.cli.pinned(
+        &machine,
+        flags.into_iter().chain(["--channel", id, "--json"]),
+    );
+    let gate = Gate::new(&sandbox, "seed-skipped-prefix");
+    let (run, _) = gate.run_at("wait.after-initial-seed", explicit, || {
+        env.post_msg("alpha", id, "ID-like channel", "alice")
+    });
+    let doc = run.assert_json();
+    assert_eq!(doc["skipped"][0]["board"].as_str(), Some("beta"), "{doc:?}");
+    assert_eq!(doc["events"][0]["channel"].as_str(), Some(id), "{doc:?}");
 }

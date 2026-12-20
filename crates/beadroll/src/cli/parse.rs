@@ -380,12 +380,12 @@ pub(super) fn parse_with(commands: &'static [CommandSpec], args: &[OsString]) ->
         .collect();
     let matches = match root.try_get_matches_from_mut(&argv) {
         Ok(matches) => matches,
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
-            let (page, globals) = scan_fallback_in(commands, args);
-            return Parsed::Help(page, globals);
-        }
         Err(strict_err) => {
-            let (_, globals) = scan_fallback_in(commands, args);
+            let kind = strict_err.kind();
+            let (page, globals) = scan_fallback_in(commands, args, kind);
+            if kind == ErrorKind::DisplayHelp {
+                return Parsed::Help(page, globals);
+            }
             let error = usage_error(strict_err, command_from(commands, None), &argv);
             return Parsed::Usage(usage(&error, args), globals);
         }
