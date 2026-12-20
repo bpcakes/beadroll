@@ -1,3 +1,5 @@
+mod duplicates;
+
 use super::*;
 use crate::board_sync::tests_support::BoardSetup;
 use beadroll_core::id::ReplicaId;
@@ -54,6 +56,24 @@ impl Questions {
         .unwrap()
     }
 
+    fn other_replica(&self) -> ReplicaId {
+        (0..3)
+            .map(ReplicaId::from_u32)
+            .find(|&r| r != self.author && r != self.client.initial_binding().replica)
+            .unwrap()
+    }
+
+    fn replacement(&self, other: ReplicaId) -> Vec<u8> {
+        encode_board_event(&BoardEvent {
+            id: self.question,
+            replica: other,
+            deps: vec![],
+            actor: ActorMeta::named("bob"),
+            op: open_op("release", "Launch production?"),
+        })
+        .unwrap()
+    }
+
     fn rewrite(&self, segments: &[&[u8]]) {
         rewrite_board_segments(
             &self.setup.remote,
@@ -75,6 +95,7 @@ impl Questions {
 
     fn assert_refused(&self) {
         let before = self.client.initial_binding();
+        let snapshot = projection(&self.client);
         let check = |err: Error| {
             assert!(matches!(err, Error::JournalFork(_)), "{err}");
             assert!(
@@ -110,11 +131,12 @@ impl Questions {
             before
         );
         assert!(!self.client.has_pending_rekey().unwrap());
+        assert_eq!(projection(&self.client), snapshot);
     }
 
     fn read_fresh(&self, name: &str) -> Vec<String> {
         let observer = self.setup.join_home(&self.dir.path().join(name));
-        let p = load_board_projection_readonly(&observer.store).unwrap();
+        let p = projection(&observer.store);
         p.thread(self.question)
             .unwrap()
             .message_order
@@ -133,11 +155,7 @@ fn redirected_reply_refuses_pull_exchange_and_rekey_before_installing_a_foreign_
     q.assert_refused();
     assert_eq!(seg1_bytes(&q.client), own);
     assert_eq!(
-        load_board_projection_readonly(&q.client)
-            .unwrap()
-            .message(q.question)
-            .unwrap()
-            .body,
+        projection(&q.client).message(q.question).unwrap().body,
         "Launch preview?"
     );
     assert_eq!(q.read_fresh("fresh"), ["Launch production?"]);
@@ -156,12 +174,7 @@ fn foreign_removal_then_changed_return_cannot_retarget_an_offline_answer() {
     let unrelated = q.question_line(uuid7(&q.client.workspace().settings.clock), "Unrelated");
     q.rewrite(&[&unrelated]);
     pull_board(&q.client, &mut BoardStateValidator::new(), Deadline::Never).unwrap();
-    assert!(
-        load_board_projection_readonly(&q.client)
-            .unwrap()
-            .message(q.question)
-            .is_none()
-    );
+    assert!(projection(&q.client).message(q.question).is_none());
     q.rewrite(&[
         &unrelated,
         &q.question_line(q.question, "Launch production?"),
@@ -218,7 +231,7 @@ fn replacing_a_question_behind_a_rotated_bridge_is_refused_before_any_segments_c
     q.rewrite(&[&q.original, &bridge]);
     pull_board(&q.client, &mut BoardStateValidator::new(), Deadline::Never).unwrap();
     let answer = q.answer("Yes to preview");
-    let before = load_board_projection_readonly(&q.client).unwrap();
+    let before = projection(&q.client);
     assert!(
         !before
             .ancestry()
@@ -232,7 +245,7 @@ fn replacing_a_question_behind_a_rotated_bridge_is_refused_before_any_segments_c
         &q.question_line(q.question, "Launch production?"),
     ]);
     q.assert_refused();
-    assert_eq!(before, load_board_projection_readonly(&q.client).unwrap());
+    assert_eq!(before, projection(&q.client));
 }
 
 #[test]
@@ -252,18 +265,8 @@ fn an_appended_duplicate_cannot_hide_a_replacement_in_a_later_unchanged_segment(
 fn moving_a_foreign_question_to_a_new_replica_does_not_redirect_a_local_reply() {
     let q = Questions::new();
     q.answer("Yes to preview");
-    let other = (0..3)
-        .map(ReplicaId::from_u32)
-        .find(|&r| r != q.author && r != q.client.initial_binding().replica)
-        .unwrap();
-    let moved = encode_board_event(&BoardEvent {
-        id: q.question,
-        replica: other,
-        deps: vec![],
-        actor: ActorMeta::named("bob"),
-        op: open_op("release", "Launch production?"),
-    })
-    .unwrap();
+    let other = q.other_replica();
+    let moved = q.replacement(other);
     rewrite_board_segments(
         &q.setup.remote,
         "move question",

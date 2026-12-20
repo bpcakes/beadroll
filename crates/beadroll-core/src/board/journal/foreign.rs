@@ -9,10 +9,43 @@ enum Source {
     Archive,
 }
 
+type Digest = [u8; 32];
+
+enum Variants {
+    Single(Digest),
+    Canonical(BTreeSet<Digest>),
+    AmbiguousArchive,
+}
+
+impl Variants {
+    fn include(&mut self, digest: Digest, source: Source) {
+        match self {
+            Self::Single(prior) if *prior != digest => {
+                *self = match source {
+                    Source::Canonical => Self::Canonical(BTreeSet::from([*prior, digest])),
+                    Source::Archive => Self::AmbiguousArchive,
+                };
+            }
+            Self::Canonical(digests) => {
+                digests.insert(digest);
+            }
+            _ => {}
+        }
+    }
+
+    fn accepts(&self, digest: Digest) -> bool {
+        match self {
+            Self::Single(prior) => *prior == digest,
+            Self::Canonical(digests) => digests.contains(&digest),
+            Self::AmbiguousArchive => false,
+        }
+    }
+}
+
 struct PriorEvent {
     replica: ReplicaId,
     source: Source,
-    digest: Option<[u8; 32]>,
+    variants: Variants,
     deps: Vec<EventId>,
 }
 
@@ -64,15 +97,13 @@ impl ForeignHistory {
             let existing = self.records.entry(record.id).or_insert_with(|| PriorEvent {
                 replica,
                 source,
-                digest: Some(digest),
+                variants: Variants::Single(digest),
                 deps: Vec::new(),
             });
             if existing.source == source {
-                if existing.digest != Some(digest) {
-                    existing.digest = None;
-                    if replica != self.own {
-                        existing.replica = replica;
-                    }
+                existing.variants.include(digest, source);
+                if replica != self.own {
+                    existing.replica = replica;
                 }
                 existing.deps.extend(record.deps);
             }
@@ -94,7 +125,7 @@ impl ForeignHistory {
             if let Some(record) = self.records.remove(&id) {
                 self.roots.extend(record.deps);
                 if record.replica != self.own {
-                    observed.insert(id, record.digest);
+                    observed.insert(id, record.variants);
                 }
             }
         }
@@ -102,19 +133,50 @@ impl ForeignHistory {
     }
 }
 
-pub struct ForeignPast(BTreeMap<EventId, Option<[u8; 32]>>);
+pub struct ForeignPast(BTreeMap<EventId, Variants>);
 
 impl ForeignPast {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn has_canonical_conflicts(&self) -> bool {
+        self.0
+            .values()
+            .any(|entry| matches!(entry, Variants::Canonical(_)))
+    }
+
     pub fn conflict(&self, data: &[u8], replica: ReplicaId) -> Option<EventId> {
-        if self.0.is_empty() {
-            return None;
-        }
         data.split(|b| *b == b'\n').find_map(|line| {
             let ParsedLine::Home(record) = parse_board_line(line, replica) else {
                 return None;
             };
-            let digest = self.0.get(&record.id)?;
-            (*digest != Some(normal_content_digest(line))).then_some(record.id)
+            let variants = self.0.get(&record.id)?;
+            (!variants.accepts(normal_content_digest(line))).then_some(record.id)
         })
+    }
+
+    /// Dropping one distinct copy can turn a quarantined stand-in into a live target.
+    pub fn displaced_variant(
+        &self,
+        replica: ReplicaId,
+        prior: &[u8],
+        replacement: &[u8],
+    ) -> Option<EventId> {
+        let mut removed = BTreeMap::new();
+        for line in prior.split(|b| *b == b'\n') {
+            if let ParsedLine::Home(record) = parse_board_line(line, replica)
+                && matches!(self.0.get(&record.id), Some(Variants::Canonical(_)))
+            {
+                removed.insert(normal_content_digest(line), record.id);
+            }
+        }
+        for line in replacement.split(|b| *b == b'\n') {
+            if removed.is_empty() {
+                break;
+            }
+            removed.remove(&normal_content_digest(line));
+        }
+        removed.into_values().next()
     }
 }

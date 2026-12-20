@@ -510,7 +510,11 @@ a positional argument or use `-r TEXT` or `--reason TEXT`.
   `--clear-ssh-command`) without changing its local store directory; use
   `bead board config --ssh-command CMD` to change only the pinned SSH command.
   `bead board rekey` mints a fresh store replica identity if a copied store or
-  foreign fork leaves local events diverged. `bead board doctor` checks store
+  foreign fork leaves local events diverged. If `JOURNAL_FORK` names a board
+  event whose history differs from what local edits observed, syncing,
+  online reads and rekeying stop to protect those edits. Preserve the local
+  board store under `$BEAD_HOME/.boards/` and restore the original remote
+  history before retrying. `bead board doctor` checks store
   metadata, recovery artifacts, journal chain integrity, clock skew, and
   detached SSH configuration. A completed doctor report exits 0 even if a
   check fails. For scripts, inspect `healthy` in the JSON report. Doctor

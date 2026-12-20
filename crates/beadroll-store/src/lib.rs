@@ -32,10 +32,10 @@ pub use boards::{
     BoardIdentityMode, BoardLockStatus, BoardMeta, BoardReadSnapshot, BoardRegistry,
     BoardRegistryLock, BoardStore, BoardTransportLock, BoardWsLock, ColdReplayPolicy, ForceMode,
     ForgetTarget, HarnessLookup, HarnessProbe, InstallOutcome, InstallRequest, LeaveOutcome,
-    LockedCursorFile, PinnedBoardEvents, PinnedCursorDir, PublishedPin, PublishedState,
-    ReattachOutcome, ReattachRebind, ReattachRequest, RegistryEntry, RekeyClearUncertain,
-    RekeyRecoveryReport, RekeyStageSpec, RetainedStore, SESSION_CURSOR_MAX_AGE_MS, SegmentDigest,
-    SetDefault, StagedBoardDir, StagedQuarantineFile, TerminalPresence, UncertainPush,
+    LockedCursorFile, PinnedCursorDir, PublishedPin, PublishedState, ReattachOutcome,
+    ReattachRebind, ReattachRequest, RegistryEntry, RekeyClearUncertain, RekeyRecoveryReport,
+    RekeyStageSpec, RetainedStore, SESSION_CURSOR_MAX_AGE_MS, SegmentDigest, SetDefault,
+    StagedBoardDir, StagedQuarantineFile, TerminalPresence, UncertainPush,
     append_board_events_locked, board_lock_status, board_projection_path, board_segment_files,
     boards_root, bounded_board_archive_base, commit_board_inbox_delivery_locked,
     commit_board_inbox_delivery_with_caps_locked, cursor_file_name, cursors_dir,
@@ -45,7 +45,7 @@ pub use boards::{
     load_board_cursor_readonly, load_board_projection_locked_into, load_board_projection_readonly,
     load_board_snapshot_readonly, load_board_snapshot_readonly_reusing,
     load_board_snapshot_readonly_with_policy, load_board_snapshot_with_anchor_readonly,
-    parse_store_dir_name, pin_board_events, prune_stale_session_cursors_locked,
+    parse_store_dir_name, prune_stale_session_cursors_locked,
     read_board_replica_segments_with_repair_nofollow,
     read_board_replica_segments_with_repair_nofollow_into,
     read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
@@ -53,6 +53,7 @@ pub use boards::{
     rekey_cleanup_dir_name, rekey_stage_dir_name, save_board_cursor_locked, slugify_board_handle,
     stage_rekey_locked, validate_board_ssh_command,
 };
+pub use boards::{PinnedBoardEvents, pin_board_events};
 pub use discover::{
     derived_shaped, find_workspace, moved_workspaces, origin_name, tracked_config_warning,
     workspaces_named,

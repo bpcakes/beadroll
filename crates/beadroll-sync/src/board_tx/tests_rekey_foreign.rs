@@ -1,4 +1,4 @@
-use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
+use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, BoardProjection, encode_board_event};
 use beadroll_core::id::EventId;
 use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, ForceMode, layout, load_board_projection_readonly, uuid7};
@@ -20,6 +20,10 @@ struct ForeignForkFixture {
     t_gone: EventId,
     f2_alt_id: EventId,
     c_unrelated: EventId,
+}
+
+fn projection(store: &BoardStore) -> BoardProjection {
+    load_board_projection_readonly(store).unwrap()
 }
 
 fn seg1_bytes(store: &BoardStore) -> Vec<u8> {
@@ -162,7 +166,7 @@ fn rekey_after_foreign_fork_preserves_maximal_past_and_quarantines_vanished_targ
     assert_eq!(rekeyed.quarantined.len(), 1);
     let recovered_id = rekeyed.reemitted[0].new_id;
 
-    let proj = load_board_projection_readonly(&f.store_a).unwrap();
+    let proj = projection(&f.store_a);
     assert!(
         proj.pending().is_empty(),
         "old stranded suffix must be stripped"
