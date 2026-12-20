@@ -63,34 +63,7 @@ fn detached_links_are_exact_visible_and_retractable() {
     assert_eq!(messages[0]["options"][1]["label"], Json::from("No"));
     assert_eq!(messages[0]["recommend"], Json::from("b"));
     assert_eq!(&messages[1]["links"], links);
-    for cmd in ["pending", "inbox"] {
-        let mut args = vec!["board", cmd, "--as", "bob", "--local", "--fields", "links"];
-        if cmd == "inbox" {
-            args.push("--peek");
-        }
-        let items = cli.expect_json(args);
-        assert!(
-            items["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| &row["links"] == links),
-            "{items:?}"
-        );
-    }
-    let list = cli.expect_json([
-        "board",
-        "read",
-        "--fields",
-        "links",
-        "--resolve-links",
-        "--local",
-    ]);
-    assert_eq!(
-        list["threads"][0]["links"][0]["resolution"],
-        Json::from("unavailable")
-    );
-    assert!(list["threads"][0]["links"][1].get("resolution").is_none());
+    check_projected_links(&cli, links);
     cli.expect_json(["board", "retract", &json_id(&reply), "--as", "amy"]);
     assert!(read()["thread"]["messages"][1].get("links").is_none());
     cli.expect_json([
@@ -244,6 +217,11 @@ fn a_link_survives_two_key_changes_even_when_the_intermediate_key_has_no_rename(
             .stdout
             .contains(&format!("currently {current}"))
     );
+    assert!(
+        cli.run(["board", "read", "--resolve-links", "--local"])
+            .stdout
+            .contains(&format!("currently {current}"))
+    );
     let unrelated = cli
         .cmd(read)
         .env("BEAD_WORKSPACE", "different")
@@ -274,4 +252,35 @@ fn a_link_survives_two_key_changes_even_when_the_intermediate_key_has_no_rename(
         answer["thread"]["messages"][1]["links"][0]["resolution"],
         Json::from("missing")
     );
+}
+
+fn check_projected_links(cli: &BoardCli<'_>, links: &Json) {
+    for cmd in ["pending", "inbox"] {
+        let mut args = vec!["board", cmd, "--as", "bob", "--local", "--fields", "links"];
+        if cmd == "inbox" {
+            args.push("--peek");
+        }
+        let items = cli.expect_json(args);
+        assert!(
+            items["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| &row["links"] == links),
+            "{items:?}"
+        );
+    }
+    let list = cli.expect_json([
+        "board",
+        "read",
+        "--fields",
+        "links",
+        "--resolve-links",
+        "--local",
+    ]);
+    assert_eq!(
+        list["threads"][0]["links"][0]["resolution"],
+        Json::from("unavailable")
+    );
+    assert!(list["threads"][0]["links"][1].get("resolution").is_none());
 }

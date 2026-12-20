@@ -163,6 +163,9 @@ fn push_thread_summary(
     } else if let Some(root_msg) = root {
         let view = MessageView::full(&root_msg.body).checking(query.resolver);
         lines.push(view.preview("    "));
+        if query.resolver.is_some() {
+            view.push_links("    ", lines);
+        }
         row = view.with_fields(row);
     }
     row.into_value()

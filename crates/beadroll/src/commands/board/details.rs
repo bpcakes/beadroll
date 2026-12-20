@@ -1,8 +1,8 @@
 use beadroll_core::board::MessageDetails;
 use beadroll_core::json::Fields;
 
-use super::preview::first_line_preview;
 use super::links::{LinkResolver, link_line, link_value};
+use super::preview::first_line_preview;
 use crate::cli::visible_multiline;
 use crate::commands::{Line, Tone};
 
@@ -70,15 +70,19 @@ impl<'a> MessageView<'a> {
         Line::toned(Tone::Plain, indent).with(Tone::Verbatim, text)
     }
 
-    pub(super) fn push_lines(&self, indent: &str, lines: &mut Vec<Line>) {
-        for line in visible_multiline(self.text).split('\n') {
-            lines.push(Line::toned(Tone::Plain, indent).with(Tone::Verbatim, line));
-        }
+    pub(super) fn push_links(&self, indent: &str, lines: &mut Vec<Line>) {
         for link in &self.details.links {
             lines.push(
                 Line::toned(Tone::Plain, indent).with(Tone::Id, link_line(link, self.resolver)),
             );
         }
+    }
+
+    pub(super) fn push_lines(&self, indent: &str, lines: &mut Vec<Line>) {
+        for line in visible_multiline(self.text).split('\n') {
+            lines.push(Line::toned(Tone::Plain, indent).with(Tone::Verbatim, line));
+        }
+        self.push_links(indent, lines);
         for (index, option) in self.details.options.iter().enumerate() {
             let mut line = Line::toned(
                 Tone::Strong,
