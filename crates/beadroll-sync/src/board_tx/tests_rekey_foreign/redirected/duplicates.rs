@@ -232,3 +232,71 @@ fn duplicates_outside_the_observed_past_do_not_block_foreign_recovery() {
     assert_eq!(projection.message(other).unwrap().body, "Second");
     assert_eq!(projection.message(answer).unwrap().body, "Yes to preview");
 }
+
+#[test]
+fn rekey_cannot_abandon_a_published_answer_to_a_conflicted_question() {
+    let q = Questions::new();
+    let answer = q.answer("Yes to preview");
+    q.exchange();
+    let published = seg1_bytes(&q.client);
+    let other = q.other_replica();
+    let alternative = q.replacement(other);
+    let duplicate = q.local_file(other, "000001.jsonl");
+    // A client from before the guard installed the second variant.
+    std::fs::create_dir(duplicate.parent().unwrap()).unwrap();
+    std::fs::write(&duplicate, &alternative).unwrap();
+    let mut extended = alternative.clone();
+    extended.extend(
+        encode_board_event(&BoardEvent {
+            id: uuid7(&q.client.workspace().settings.clock),
+            replica: other,
+            deps: vec![q.question],
+            actor: ActorMeta::named("dana"),
+            op: open_op("other", "Unrelated"),
+        })
+        .unwrap(),
+    );
+    rewrite_board_segments(
+        &q.setup.remote,
+        "extend the competing segment",
+        &[
+            (q.author.as_str(), &[&q.original]),
+            (other.as_str(), &[&extended]),
+            (q.own().as_str(), &[&published]),
+        ],
+    );
+
+    let assert_rekey_refused = || {
+        for mode in [ForceMode::Safe, ForceMode::Force] {
+            let err = rekey_board(&q.client, mode, Deadline::Never).unwrap_err();
+            assert!(matches!(err, Error::JournalFork(_)), "{err}");
+            assert!(err.to_string().contains(&q.question.to_string()), "{err}");
+            assert_eq!(
+                q.client.lock_ws(Deadline::Never, None).unwrap().binding(),
+                q.client.initial_binding(),
+            );
+            assert!(!q.client.has_pending_rekey().unwrap());
+        }
+    };
+    assert_rekey_refused();
+    assert_eq!(std::fs::read(&duplicate).unwrap(), alternative);
+
+    let pulled = pull_board(&q.client, &mut BoardStateValidator::new(), Deadline::Never).unwrap();
+    assert!(pulled.forks.is_empty());
+    assert_eq!(std::fs::read(&duplicate).unwrap(), extended);
+    assert!(pulled.state.projection().message(q.question).is_none());
+    assert!(pulled.state.projection().message(answer).is_none());
+    assert_rekey_refused();
+
+    rewrite_board_segments(
+        &q.setup.remote,
+        "remove the original question and the published answer",
+        &[
+            (q.author.as_str(), &[&q.unrelated()]),
+            (other.as_str(), &[&extended]),
+        ],
+    );
+    q.assert_refused();
+    assert_eq!(seg1_bytes(&q.client), published);
+    assert_eq!(q.read_fresh("fresh"), ["Launch production?"]);
+}

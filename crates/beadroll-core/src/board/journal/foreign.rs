@@ -140,10 +140,10 @@ impl ForeignPast {
         self.0.is_empty()
     }
 
-    pub fn has_canonical_conflicts(&self) -> bool {
+    pub fn canonical_conflict(&self) -> Option<EventId> {
         self.0
-            .values()
-            .any(|entry| matches!(entry, Variants::Canonical(_)))
+            .iter()
+            .find_map(|(&id, entry)| matches!(entry, Variants::Canonical(_)).then_some(id))
     }
 
     pub fn conflict(&self, data: &[u8], replica: ReplicaId) -> Option<EventId> {

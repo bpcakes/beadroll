@@ -61,21 +61,19 @@ pub(super) fn check_foreign_history(
             return Err(changed_history(id));
         }
     }
-    if past.has_canonical_conflicts() {
-        let files = collect_local_segments(ws, events, |_, replica, _| {
-            Ok(replica != own || !scope.includes(replica))
-        })?;
+    if let Some(id) = past.canonical_conflict() {
+        // Published replies can remain on the former replica. Switching identities
+        // would leave them unprotected if a later pull promoted one of the variants.
+        if !scope.includes(own) {
+            return Err(changed_history(id));
+        }
+        let files = collect_local_segments(ws, events, |_, replica, _| Ok(replica != own))?;
         let empty = BTreeMap::new();
         for (replica, existing) in files {
             let segments = remote.get(&replica).unwrap_or(&empty);
-            let divergent = if scope.includes(replica) {
-                classify_replica_filename_relation(tip, replica, &existing, segments)?
-            } else {
-                None
-            };
+            let divergent = classify_replica_filename_relation(tip, replica, &existing, segments)?;
             let mut fork = ForkCheck {
                 replica,
-                scope,
                 existing: &existing,
                 segments,
                 past: &past,
@@ -89,7 +87,6 @@ pub(super) fn check_foreign_history(
 
 struct ForkCheck<'a> {
     replica: ReplicaId,
-    scope: BoardMergeScope,
     existing: &'a BTreeMap<String, String>,
     segments: &'a BTreeMap<String, (&'a str, &'a Oid)>,
     past: &'a ForeignPast,
@@ -99,7 +96,6 @@ struct ForkCheck<'a> {
 impl ForkCheck<'_> {
     fn check(&mut self, link: &mut Link<'_>, tip: &Oid, local: &LocalBlobs) -> Result<(), Error> {
         let ws = link.workspace();
-        let rekey = !self.scope.includes(self.replica);
         for (file, path) in self.existing {
             let incoming = self.segments.get(file).map(|&(_, oid)| oid);
             if let Some(oid) = incoming
@@ -110,7 +106,7 @@ impl ForkCheck<'_> {
 
             // Higher divergent files are removed before any replacements are installed.
             let archived = self.archive_from.as_ref().is_some_and(|from| file >= from);
-            if incoming.is_none() && !archived && !rekey {
+            if incoming.is_none() && !archived {
                 continue;
             }
             ws.settings.git.check()?;
@@ -119,7 +115,7 @@ impl ForkCheck<'_> {
                 Some(oid) if !archived => complete_board_prefix(&link.blob(tip, oid)?),
                 _ => Vec::new(),
             };
-            if !archived && !rekey {
+            if !archived {
                 if !matches!(
                     segment_change(
                         file,
