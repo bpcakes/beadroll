@@ -10,33 +10,53 @@ use crate::board::journal::BoardJournal;
 use crate::board::state::BoardProjection;
 use crate::id::EventId;
 
-#[test]
-fn unseen_retract_undo_delivers_once_without_double_delivery() {
+fn retraction_history(
+    now_ms: u64,
+    body: &str,
+    follow_up: Option<EventId>,
+    undo: EventId,
+) -> (EventId, EventId, Vec<BoardEvent>) {
     let r = rep("aaaaaaaa");
-    let now_ms = 30 * DAY_MS;
-    let georg = BoardCaller::by_handle("georg").unwrap();
     let t1 = id_at(now_ms - 5 * HOUR_MS, 1);
     let m1 = id_at(now_ms - 4 * HOUR_MS, 2);
     let ret1 = id_at(now_ms - 3 * HOUR_MS, 3);
+    let mut events = vec![
+        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
+        reply_ev(m1, r, vec![t1], actor("bob"), t1, body),
+        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
+    ];
+    if let Some(m2) = follow_up {
+        let reply = reply_ev(m2, r, vec![ret1], actor("carol"), t1, "after hidden");
+        events.push(reply);
+    }
+    let parent = follow_up.unwrap_or(ret1);
+    let restore = retract_ev(
+        undo,
+        r,
+        vec![parent],
+        actor("bob"),
+        m1,
+        RetractState::Active,
+    );
+    events.push(restore);
+    (t1, m1, events)
+}
+
+#[test]
+fn unseen_retract_undo_delivers_once_without_double_delivery() {
+    let now_ms = 30 * DAY_MS;
+    let georg = BoardCaller::by_handle("georg").unwrap();
     let undo1 = id_at(now_ms - 2 * HOUR_MS, 4);
 
-    let while_retracted = replay_events(&[
-        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
-        reply_ev(m1, r, vec![t1], actor("bob"), t1, "secret"),
-        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
-    ]);
+    let (t1, m1, events) = retraction_history(now_ms, "secret", None, undo1);
+    let while_retracted = replay_events(&events[..events.len() - 1]);
     let mut cursor = BoardCursor::empty(&georg, now_ms);
     let p1 = plan_default(&while_retracted, &cursor, &georg);
     assert_eq!(ids_of(&p1), vec![t1]);
     cursor.apply_delivery_delta(&while_retracted, &georg, &p1.deltas["main"], now_ms);
     assert!(cursor.threads[&t1].deferred_retracted.is_empty());
 
-    let after_undo = replay_events(&[
-        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
-        reply_ev(m1, r, vec![t1], actor("bob"), t1, "secret"),
-        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
-        retract_ev(undo1, r, vec![ret1], actor("bob"), m1, RetractState::Active),
-    ]);
+    let after_undo = replay_events(&events);
     let p2 = plan_default(&after_undo, &cursor, &georg);
     assert_eq!(ids_of(&p2), vec![m1]);
     cursor.apply_delivery_delta(&after_undo, &georg, &p2.deltas["main"], now_ms);
@@ -45,34 +65,20 @@ fn unseen_retract_undo_delivers_once_without_double_delivery() {
 
 #[test]
 fn read_past_retracted_message_delivers_once_on_undo_via_deferred_retracted() {
-    let r = rep("aaaaaaaa");
     let now_ms = 30 * DAY_MS;
     let georg = BoardCaller::by_handle("georg").unwrap();
-    let t1 = id_at(now_ms - 5 * HOUR_MS, 1);
-    let m1 = id_at(now_ms - 4 * HOUR_MS, 2);
-    let ret1 = id_at(now_ms - 3 * HOUR_MS, 3);
     let m2 = id_at(now_ms - 2 * HOUR_MS - 1_000, 5);
     let undo1 = id_at(now_ms - 2 * HOUR_MS, 4);
 
-    let passed_over = replay_events(&[
-        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
-        reply_ev(m1, r, vec![t1], actor("bob"), t1, "hidden"),
-        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
-        reply_ev(m2, r, vec![ret1], actor("carol"), t1, "after hidden"),
-    ]);
+    let (t1, m1, events) = retraction_history(now_ms, "hidden", Some(m2), undo1);
+    let passed_over = replay_events(&events[..events.len() - 1]);
     let mut cursor = BoardCursor::empty(&georg, now_ms);
     let p1 = plan_default(&passed_over, &cursor, &georg);
     assert_eq!(ids_of(&p1), vec![t1, m2]);
     cursor.apply_delivery_delta(&passed_over, &georg, &p1.deltas["main"], now_ms);
     assert!(cursor.threads[&t1].deferred_retracted.contains(&m1));
 
-    let undone = replay_events(&[
-        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
-        reply_ev(m1, r, vec![t1], actor("bob"), t1, "hidden"),
-        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
-        reply_ev(m2, r, vec![ret1], actor("carol"), t1, "after hidden"),
-        retract_ev(undo1, r, vec![m2], actor("bob"), m1, RetractState::Active),
-    ]);
+    let undone = replay_events(&events);
     let p2 = plan_default(&undone, &cursor, &georg);
     assert_eq!(ids_of(&p2), vec![m1]);
     cursor.apply_delivery_delta(&undone, &georg, &p2.deltas["main"], now_ms);
@@ -222,33 +228,19 @@ fn deferred_unknown_and_unassigned_unknown_deliver_once_after_upgrade() {
 
 #[test]
 fn concurrent_undo_between_plan_and_commit_delivers_message_without_loss() {
-    let r = rep("aaaaaaaa");
     let now_ms = 35 * DAY_MS;
     let georg = BoardCaller::by_handle("georg").unwrap();
-    let t1 = id_at(now_ms - 5 * HOUR_MS, 1);
-    let m1 = id_at(now_ms - 4 * HOUR_MS, 2);
-    let ret1 = id_at(now_ms - 3 * HOUR_MS, 3);
     let m2 = id_at(now_ms - 2 * HOUR_MS, 4);
     let undo1 = id_at(now_ms - HOUR_MS, 5);
 
-    let at_plan = replay_events(&[
-        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
-        reply_ev(m1, r, vec![t1], actor("bob"), t1, "temporarily hidden"),
-        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
-        reply_ev(m2, r, vec![ret1], actor("carol"), t1, "after hidden"),
-    ]);
+    let (t1, m1, events) = retraction_history(now_ms, "temporarily hidden", Some(m2), undo1);
+    let at_plan = replay_events(&events[..events.len() - 1]);
     let mut cursor = BoardCursor::empty(&georg, now_ms);
     let plan = plan_default(&at_plan, &cursor, &georg);
     assert_eq!(ids_of(&plan), vec![t1, m2]);
 
     // Between plan and commit, m1 is restored (undo1 comes after m2 so m2's digest is unchanged).
-    let at_commit = replay_events(&[
-        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
-        reply_ev(m1, r, vec![t1], actor("bob"), t1, "temporarily hidden"),
-        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
-        reply_ev(m2, r, vec![ret1], actor("carol"), t1, "after hidden"),
-        retract_ev(undo1, r, vec![m2], actor("bob"), m1, RetractState::Active),
-    ]);
+    let at_commit = replay_events(&events);
     cursor.apply_delivery_delta(&at_commit, &georg, &plan.deltas["main"], now_ms);
     assert!(cursor.threads[&t1].deferred_retracted.contains(&m1));
 
