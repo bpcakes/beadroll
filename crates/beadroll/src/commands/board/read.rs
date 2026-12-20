@@ -1,6 +1,6 @@
 mod list;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::board::{
     BoardMessage, BoardProjection, BoardThread, IdLookupError, TargetError, TargetMatch,
@@ -15,7 +15,7 @@ use beadroll_store::{BoardIdentity, BoardIdentityMode};
 use super::preview::kind_tone;
 use super::{
     BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
-    ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id,
+    ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id, fields,
     pull_for_read, select_board,
 };
 use crate::cli::visible_multiline;
@@ -40,28 +40,51 @@ pub(super) fn read_for_caller(
     Ok((snap, identity))
 }
 
-pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOutput, Failure> {
+pub(crate) fn read(
+    ctx: &BoardContext,
+    args: ReadArgs,
+    raw_fields: &[OsString],
+    output: crate::commands::OutputMode,
+) -> Result<BoardCommandOutput, Failure> {
+    let columns = fields::read_fields(&args.target, raw_fields)?;
     let selected = select_board(ctx, args.board.as_deref())?;
-    let snap = pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed)?;
-    if args.as_handle.is_some() {
-        let _ = derive_identity(
+    let show_viewer = args.as_handle.is_some()
+        || (output == crate::commands::OutputMode::Json
+            && columns
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|name| name == "awaiting_you")));
+    let (snap, viewer) = if show_viewer {
+        let (snap, identity) = read_for_caller(
             ctx,
             &selected,
-            snap.binding.replica,
+            args.pull,
             args.as_handle.as_deref(),
-            BoardIdentityMode::Read,
+            PullFallbackNotice::Detailed,
         )?;
-    }
+        (snap, Some(identity.actor.name))
+    } else {
+        (
+            pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed)?,
+            None,
+        )
+    };
     let prefix = snap.binding.prefix.as_str();
-
-    let reply = match args.target {
-        ReadTarget::Thread(raw) => {
-            let uid = annotate_stale_not_found(
-                resolve_thread_id_or_fail(&snap.projection, prefix, &raw),
-                &snap,
-            )?;
-            render_single_thread(&selected.alias, &snap, uid, args.limit)?
+    let explain = |error| {
+        let error = lookup_failure(error, &selected.alias, args.pull, snap.freshness, None);
+        if error.code == Code::ThreadNotFound && snap.freshness.is_stale() {
+            let warnings: Vec<_> = snap.warnings.iter().map(|w| w.message.as_str()).collect();
+            let details = Fields::new()
+                .with("stale", true)
+                .with_non_empty("warnings", warnings);
+            return error.with_details(details.into_value());
         }
+        error
+    };
+
+    let target = match args.target {
+        ReadTarget::Thread(raw) => Some(TargetMatch::Thread(
+            resolve_thread_id_or_fail(&snap.projection, prefix, &raw).map_err(explain)?,
+        )),
         ReadTarget::Channel(ch) => {
             if !is_valid_board_channel(&ch) {
                 return Err(Failure::new(
@@ -69,68 +92,74 @@ pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOut
                     format!("invalid channel name {ch:?}"),
                 ));
             }
-            render_thread_list(
-                &selected.alias,
-                &snap,
-                ThreadListQuery {
-                    channel: Some(&ch),
-                    kinds: &args.kinds,
-                    scope: args.scope,
-                    limit: args.limit,
-                },
-            )
+            Some(TargetMatch::Channel(ch))
         }
-        ReadTarget::Auto(raw) => match annotate_stale_not_found(
-            resolve_auto_target(&snap.projection, prefix, &raw),
-            &snap,
-        )? {
-            TargetMatch::Thread(uid) => {
-                render_single_thread(&selected.alias, &snap, uid, args.limit)?
+        ReadTarget::Auto(raw) => {
+            let target = resolve_auto_target(&snap.projection, prefix, &raw).map_err(explain)?;
+            if let Some(names) = &columns {
+                fields::check_resolved_fields(&target, names)?;
             }
-            TargetMatch::Channel(ch) => render_thread_list(
-                &selected.alias,
-                &snap,
-                ThreadListQuery {
-                    channel: Some(&ch),
-                    kinds: &args.kinds,
-                    scope: args.scope,
-                    limit: args.limit,
-                },
-            ),
-        },
-        ReadTarget::All => render_thread_list(
+            Some(target)
+        }
+        ReadTarget::All => None,
+    };
+    let list = |channel: Option<&str>| {
+        render_thread_list(
             &selected.alias,
             &snap,
             ThreadListQuery {
-                channel: None,
+                channel,
+                viewer: viewer.as_deref(),
                 kinds: &args.kinds,
                 scope: args.scope,
                 limit: args.limit,
             },
-        ),
+        )
+    };
+    let reply = match target {
+        Some(TargetMatch::Thread(uid)) => {
+            render_single_thread(&selected.alias, &snap, uid, args.limit, viewer.as_deref())?
+                .projected(columns, fields::THREAD.target)
+        }
+        Some(TargetMatch::Channel(channel)) => {
+            list(Some(&channel)).projected(columns, fields::READ.target)
+        }
+        None => list(None).projected(columns, fields::READ.target),
     };
     Ok(BoardCommandOutput::with_warnings(reply, snap.warnings))
 }
 
-fn annotate_stale_not_found<T>(
-    result: Result<T, Failure>,
-    snap: &ReadSnapshot,
-) -> Result<T, Failure> {
-    if !snap.freshness.is_stale() {
-        return result;
+pub(super) fn lookup_failure(
+    mut error: Failure,
+    alias: &str,
+    pull: PullMode,
+    freshness: super::Freshness,
+    thread_id: Option<&str>,
+) -> Failure {
+    if !matches!(error.code, Code::ThreadNotFound | Code::MessageNotFound) {
+        return error;
     }
-    result.map_err(|mut err| {
-        if err.code == Code::ThreadNotFound {
-            err.message
-                .push_str(" (local cache is stale; remote refresh failed)");
-            let warnings: Vec<String> = snap.warnings.iter().map(|w| w.message.clone()).collect();
-            let details = Fields::new().with("stale", true).with_non_empty("warnings", warnings);
-            err = err.with_details(details.into_value()).with_hint(
-                "local cache could not be refreshed; run `bead board sync` when the remote is reachable",
-            );
-        }
-        err
-    })
+    if freshness.is_stale() {
+        error
+            .message
+            .push_str(" (local cache is stale; remote refresh failed)");
+        return error.with_hint(format!(
+            "Run `bead board sync --board {alias}` when the remote is reachable."
+        ));
+    }
+    let local = if pull == PullMode::Local {
+        " --local"
+    } else {
+        ""
+    };
+    match thread_id {
+        Some(thread) => error.with_hint(format!(
+            "Verify the message ID with `bead board read --board {alias}{local} --thread {thread}`."
+        )),
+        None => error.with_hint(format!(
+            "List channels with `bead board channels --board {alias}{local}` or threads with `bead board read --board {alias}{local}`."
+        )),
+    }
 }
 
 pub(super) fn resolve_auto_target(
@@ -149,6 +178,7 @@ pub(super) fn resolve_auto_target(
             Err(ambiguous_thread_failure(projection, prefix, raw, &uids))
         }
         Err(TargetError::AmbiguousTarget { threads, channel }) => {
+            let count = crate::commands::counted(threads.len(), "thread ID", "thread IDs");
             let thread_ids: Vec<String> = threads
                 .iter()
                 .map(|&uid| display_thread_id(projection, prefix, uid))
@@ -161,7 +191,7 @@ pub(super) fn resolve_auto_target(
             Err(Failure::new(
                 Code::AmbiguousTarget,
                 format!(
-                    "target {raw:?} matches both channel {channel:?} and thread ID(s); pass `--channel {channel}` or `--thread ID`"
+                    "target {raw:?} matches both channel {channel:?} and {count}. Pass `--channel {channel}` or `--thread ID`"
                 ),
             )
             .with_details(details))
@@ -243,6 +273,15 @@ fn ambiguous_id_failure(
     )
 }
 
+fn mark_viewer(line: &mut Line, handles: &[String], viewer: Option<&str>) -> Option<bool> {
+    let viewer = viewer?;
+    let requested = handles.iter().any(|handle| handle == viewer);
+    if requested {
+        line.push(Tone::Warning, "  [awaiting you]");
+    }
+    Some(requested)
+}
+
 pub(super) fn thread_latest_at_ms(projection: &BoardProjection, thread: &BoardThread) -> u64 {
     let mut latest = thread.uid.millis();
     for &msg_uid in &thread.message_order {
@@ -263,6 +302,7 @@ fn render_single_thread(
     snap: &ReadSnapshot,
     uid: EventId,
     limit: Option<usize>,
+    viewer: Option<&str>,
 ) -> Result<Reply, Failure> {
     let prefix = snap.binding.prefix.as_str();
     let projection = &snap.projection;
@@ -300,6 +340,7 @@ fn render_single_thread(
     if !awaiting.is_empty() {
         header = header.with(Tone::Who, format!("  awaiting: {}", awaiting.join(", ")));
     }
+    let awaiting_you = mark_viewer(&mut header, &awaiting, viewer);
     if root_retracted {
         header = header.with(Tone::Warning, "  [root retracted]");
     }
@@ -330,6 +371,7 @@ fn render_single_thread(
         .with("kind", thread.kind())
         .with("root_retracted", root_retracted)
         .with("awaiting", awaiting)
+        .with_some("awaiting_you", awaiting_you)
         .with("messages", message_values)
         .with("total_messages", total_messages as i64)
         .with("has_more", has_more)

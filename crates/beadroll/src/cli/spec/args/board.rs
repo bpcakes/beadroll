@@ -3,6 +3,8 @@ mod write;
 use super::super::{
     ArgSpec, BoardCommand, CommandId, CommandSpec, Nargs, command, flag, positional,
 };
+use super::FIELDS;
+use crate::commands::board::fields;
 use write::{
     BOARD_ASK, BOARD_ESCALATE, BOARD_POST, BOARD_REPLY, BOARD_RETRACT, BOARD_STATUS_TRANSITION,
 };
@@ -131,8 +133,10 @@ const BOARD_CONFIG: &[ArgSpec] = &[
     BOARD_OPT,
 ];
 
-const BOARD_LIST: &[ArgSpec] =
-    &[flag(&["-a", "--all"], "all").help("include retained unjoined board stores")];
+const BOARD_LIST: &[ArgSpec] = &[
+    flag(&["-a", "--all"], "all").help("include retained unjoined board stores"),
+    FIELDS.help("keep only these JSON fields per board or retained store (repeat or use commas)"),
+];
 
 const BOARD_LEAVE: &[ArgSpec] = &[
     positional("alias", Nargs::One)
@@ -189,6 +193,7 @@ const BOARD_PENDING: &[ArgSpec] = &[
         .append()
         .metavar("KIND")
         .help("filter pending threads by kind (repeat or use commas)"),
+    FIELDS.help("keep only these JSON fields per pending item (repeat or use commas)"),
     LOCAL_FLAG,
 ];
 
@@ -205,6 +210,9 @@ const BOARD_INBOX: &[ArgSpec] = &[
             "maximum unread items to deliver (0 for unlimited; 32 KiB body budget still applies)",
         ),
     flag(&["--peek"], "peek").help("show unread items without advancing your inbox cursor"),
+    FIELDS
+        .requires("peek")
+        .help("keep only these JSON fields per item (requires --peek, repeat or use commas)"),
     LOCAL_FLAG,
 ];
 
@@ -212,6 +220,7 @@ const BOARD_CHANNELS: &[ArgSpec] = &[
     BOARD_OPT,
     flag(&["-a", "--all"], "all")
         .help("include channels with only resolved, archived, or retracted threads"),
+    FIELDS.help("keep only these JSON fields per channel (repeat or use commas)"),
     LOCAL_FLAG,
 ];
 
@@ -229,11 +238,16 @@ const BOARD_READ: &[ArgSpec] = &[
         .exclusive_group("read_target")
         .help("read one thread by short id or UUID"),
     BOARD_OPT,
-    AS_OPT,
+    AS_OPT
+        .help("highlight requests awaiting this lowercase handle and include awaiting_you in JSON"),
     opt(&["--kind"], "kind")
         .append()
         .metavar("KIND")
         .help("filter threads by kind (repeat or use commas)"),
+    FIELDS.help(
+        "keep JSON fields per thread summary or on the selected thread (repeat or use commas). \
+         Select messages to include the full message objects",
+    ),
     flag(&["-a", "--all"], "all").help("include resolved, archived, and retracted-root threads"),
     opt(&["--limit"], "limit")
         .non_negative_int(None)
@@ -319,7 +333,8 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BoardCommand::List,
         "list joined boards (and retained stores with --all)",
         BOARD_LIST,
-    ),
+    )
+    .project_target(fields::LIST),
     sub(
         BoardCommand::Leave,
         "unregister a board alias or forget a local board store",
@@ -359,6 +374,7 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         "list threads currently awaiting your response",
         BOARD_PENDING,
     )
+    .project_target(fields::PENDING)
     .aliases(&["queue"]),
     sub(
         BoardCommand::Prime,
@@ -369,17 +385,20 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BoardCommand::Inbox,
         "deliver unread board items in causal-prefix order",
         BOARD_INBOX,
-    ),
+    )
+    .project_target(fields::INBOX),
     sub(
         BoardCommand::Channels,
         "list channels on the board",
         BOARD_CHANNELS,
-    ),
+    )
+    .project_target(fields::CHANNELS),
     sub(
         BoardCommand::Read,
         "read threads in a channel or all messages in a thread",
         BOARD_READ,
-    ),
+    )
+    .project_target(fields::READ),
     sub(
         BoardCommand::Wait,
         "wait for or stream board messages and thread state changes",

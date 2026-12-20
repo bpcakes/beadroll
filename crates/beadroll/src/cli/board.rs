@@ -21,7 +21,7 @@ use super::spec::{
 };
 use super::{Printed, RunLifetime, env, help, rendered, with_tempdir};
 use crate::commands::board::{self, BoardContext};
-use crate::commands::{Failure, Outcome, OutputMode};
+use crate::commands::{Failure, Outcome, OutputMode, parse_fields};
 
 #[derive(Debug)]
 pub(crate) struct BoardCliContext {
@@ -217,7 +217,9 @@ pub(crate) fn run(
         BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
         BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),
         BoardCommand::Channels => call.execute(|ctx| board::channels(ctx, args::channels(ns)?)),
-        BoardCommand::Read => call.execute(|ctx| board::read(ctx, args::read(ns)?)),
+        BoardCommand::Read => {
+            call.execute(|ctx| board::read(ctx, args::read(ns)?, ns.texts("fields"), output_mode))
+        }
         BoardCommand::Wait => call.execute(|ctx| {
             let mut warn_emitter =
                 BoundedStderr::new(ctx.detached.git.clone(), output_mode, colors.stderr);
@@ -269,6 +271,14 @@ impl BoardInvocation<'_> {
     ) -> Result<Option<Printed>, Failure> {
         let (prepared, _signals) = prepare(self.settings, self.run_lifetime)?;
         self.ns.validate_bounds()?;
+        // Read resolves its own projection after distinguishing a channel from a thread.
+        let projection = match self.ns.spec.project_target {
+            Some(spec) if spec.variants.is_empty() => {
+                parse_fields(self.ns.texts("fields"), spec.fields)?
+                    .map(|fields| (fields, spec.target))
+            }
+            _ => None,
+        };
         let ctx = BoardContext::new(
             prepared.original,
             prepared.detached,
@@ -276,7 +286,12 @@ impl BoardInvocation<'_> {
             self.globals.actor,
             std::os::unix::process::parent_id(),
         );
-        let output = action(&ctx)?;
+        let mut output = action(&ctx)?;
+        if let Some((fields, target)) = projection
+            && let Outcome::Structured(reply) = output.outcome
+        {
+            output.outcome = reply.projected(Some(fields), target).into();
+        }
         let limits = cancellable_output(self.ns).then(|| {
             ctx.detached
                 .git

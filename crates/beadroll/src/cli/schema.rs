@@ -1,3 +1,5 @@
+mod human;
+
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
@@ -10,9 +12,7 @@ use super::spec::{
     Action, ArgRole, ArgSpec, ArgValue, COMMANDS, CommandId, CommandSpec, Nargs, TokenLookup,
     join_path, resolve_command_tokens_in,
 };
-use crate::commands::{
-    Failure, Line, ProjectTarget, ProjectionSpec, ProjectionVariant, Reply, Tone, VERSION,
-};
+use crate::commands::{Failure, ProjectTarget, ProjectionSpec, ProjectionVariant, Reply, VERSION};
 
 pub(crate) fn run(command_tokens: &[OsString]) -> Result<Reply, Failure> {
     run_in(&COMMANDS, command_tokens)
@@ -66,7 +66,7 @@ fn run_in(commands: &'static [CommandSpec], command_tokens: &[OsString]) -> Resu
         .map(|(name, spec)| command_schema(name, spec))
         .collect();
     let error_values: Vec<Value> = Code::ALL.into_iter().map(error_schema).collect();
-    let lines = render_human(&selected);
+    let lines = human::render_human(&selected);
     let result = Fields::new()
         .with("version", VERSION)
         .with("format", FORMAT)
@@ -75,30 +75,6 @@ fn run_in(commands: &'static [CommandSpec], command_tokens: &[OsString]) -> Resu
         .with("error_codes", error_values)
         .into_value();
     Ok(Reply::new(result, lines))
-}
-
-fn render_human(commands: &[(String, &CommandSpec)]) -> Vec<Line> {
-    let mut lines = vec![Line::toned(
-        Tone::Strong,
-        format!(
-            "bead {VERSION} schema (format {FORMAT}): {} command(s), {} error codes — use --json \
-             for machine-readable output.",
-            commands.len(),
-            Code::ALL.len()
-        ),
-    )];
-    let width = commands
-        .iter()
-        .map(|(name, _)| name.len())
-        .max()
-        .unwrap_or(0)
-        .max(10);
-    for (name, spec) in commands {
-        lines.push(
-            Line::toned(Tone::Id, format!("  {name:<width$}  ")).with(Tone::Plain, spec.help),
-        );
-    }
-    lines
 }
 
 fn command_schema(name: &str, spec: &CommandSpec) -> Value {
@@ -142,35 +118,30 @@ fn project_target_schema(spec: ProjectionSpec) -> Value {
         .copied()
         .map(projection_variant_schema)
         .collect();
-    projection_fields(spec.target, spec.fields)
+    projection_fields(Fields::new(), spec.target, spec.fields)
         .with_non_empty("variants", variants)
         .into_value()
 }
 
 fn projection_variant_schema(variant: ProjectionVariant) -> Value {
-    let mut fields = Fields::new().with("when", variant.when);
-    match variant.target {
-        ProjectTarget::Root => {
-            fields = fields.with("kind", "root");
-        }
-        ProjectTarget::ArrayKey(key) => {
-            fields = fields.with("kind", "array_key").with("key", key);
-        }
-    }
-    fields
-        .with("fields", flatten_fields(variant.fields))
-        .into_value()
+    projection_fields(
+        Fields::new().with("when", variant.when),
+        variant.target,
+        variant.fields,
+    )
+    .into_value()
 }
 
-fn projection_fields(target: ProjectTarget, groups: &[&[&str]]) -> Fields {
-    let fields = flatten_fields(groups);
+fn projection_fields(fields: Fields, target: ProjectTarget, groups: &[&[&str]]) -> Fields {
     match target {
-        ProjectTarget::Root => Fields::new().with("kind", "root").with("fields", fields),
-        ProjectTarget::ArrayKey(key) => Fields::new()
-            .with("kind", "array_key")
-            .with("key", key)
-            .with("fields", fields),
+        ProjectTarget::Root => fields.with("kind", "root"),
+        ProjectTarget::ArrayKey(key) => fields.with("kind", "array_key").with("key", key),
+        ProjectTarget::ArrayKeys(keys) => fields
+            .with("kind", "array_keys")
+            .with("keys", keys.to_vec()),
+        ProjectTarget::ObjectKey(key) => fields.with("kind", "object_key").with("key", key),
     }
+    .with("fields", flatten_fields(groups))
 }
 
 fn flatten_fields<'a>(groups: &[&[&'a str]]) -> Vec<&'a str> {

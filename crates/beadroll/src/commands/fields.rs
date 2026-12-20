@@ -48,6 +48,8 @@ pub(crate) const CONTEXT_FIELDS: &[&[&str]] = &[&[
 pub(crate) enum ProjectTarget {
     Root,
     ArrayKey(&'static str),
+    ArrayKeys(&'static [&'static str]),
+    ObjectKey(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,11 +115,22 @@ pub(crate) fn parse_fields(
     if raw.is_empty() {
         return Ok(None);
     }
+    let examples = || {
+        allowed
+            .iter()
+            .flat_map(|group| group.iter().copied())
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     let parts = split_args(raw);
     if parts.is_empty() {
         return Err(Failure::new(
             Code::Validation,
-            "--fields needs at least one field name, such as id,title,status",
+            format!(
+                "--fields needs at least one field name, such as {}",
+                examples()
+            ),
         ));
     }
     let mut seen = BTreeSet::new();
@@ -128,30 +141,36 @@ pub(crate) fn parse_fields(
             return Err(Failure::new(
                 Code::Validation,
                 format!(
-                    "invalid field name {}; use field names such as id,title,status",
-                    repr_str(&name)
-                ),
-            ));
-        }
-        if !allowed.iter().any(|group| group.contains(&name.as_str())) {
-            let known: Vec<&str> = allowed
-                .iter()
-                .flat_map(|group| group.iter().copied())
-                .collect();
-            return Err(Failure::new(
-                Code::Validation,
-                format!(
-                    "unknown field {}; valid fields: {}",
+                    "invalid field name {}. Use names such as {}",
                     repr_str(&name),
-                    known.join(", ")
+                    examples(),
                 ),
             ));
         }
+        require_field(&name, allowed)?;
         if seen.insert(name.clone()) {
             fields.push(name);
         }
     }
     Ok(Some(fields))
+}
+
+pub(super) fn require_field(name: &str, allowed: &[&[&str]]) -> Result<(), Failure> {
+    if allowed.iter().any(|group| group.contains(&name)) {
+        return Ok(());
+    }
+    let known: Vec<&str> = allowed
+        .iter()
+        .flat_map(|group| group.iter().copied())
+        .collect();
+    Err(Failure::new(
+        Code::Validation,
+        format!(
+            "unknown field {}; valid fields: {}",
+            repr_str(name),
+            known.join(", ")
+        ),
+    ))
 }
 
 fn valid_field_name(name: &str) -> bool {
@@ -162,32 +181,43 @@ fn valid_field_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-pub(crate) fn project_value(value: Value, fields: &[String], target: ProjectTarget) -> Value {
-    match (target, value) {
-        (ProjectTarget::Root, Value::Array(items)) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| project_object(item, fields))
-                .collect(),
-        ),
-        (ProjectTarget::Root, obj @ Value::Object(_)) => project_object(obj, fields),
-        (ProjectTarget::ArrayKey(key), Value::Object(mut members)) => {
-            if let Some(Value::Array(items)) = members.get_mut(key) {
-                let projected: Vec<Value> = std::mem::take(items)
-                    .into_iter()
-                    .map(|item| project_object(item, fields))
-                    .collect();
-                *items = projected;
-            }
-            Value::Object(members)
+pub(crate) fn project_value(mut value: Value, fields: &[String], target: ProjectTarget) -> Value {
+    match (target, &mut value) {
+        (ProjectTarget::Root, Value::Array(items)) => project_rows(items, fields),
+        (ProjectTarget::Root, obj) => project_object(obj, fields),
+        (ProjectTarget::ArrayKey(key), Value::Object(members)) => {
+            project_array(members, key, fields)
         }
-        (_, other) => other,
+        (ProjectTarget::ArrayKeys(keys), Value::Object(members)) => {
+            for key in keys {
+                project_array(members, key, fields);
+            }
+        }
+        (ProjectTarget::ObjectKey(key), Value::Object(members)) => {
+            if let Some(item) = members.get_mut(key) {
+                project_object(item, fields);
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
+fn project_array(members: &mut Object, key: &str, fields: &[String]) {
+    if let Some(Value::Array(items)) = members.get_mut(key) {
+        project_rows(items, fields);
     }
 }
 
-fn project_object(value: Value, fields: &[String]) -> Value {
-    let Value::Object(mut members) = value else {
-        return value;
+fn project_rows(items: &mut [Value], fields: &[String]) {
+    for item in items {
+        project_object(item, fields);
+    }
+}
+
+fn project_object(value: &mut Value, fields: &[String]) {
+    let Value::Object(members) = value else {
+        return;
     };
     let mut out = Object::with_capacity(fields.len().min(members.len()));
     for field in fields {
@@ -195,7 +225,7 @@ fn project_object(value: Value, fields: &[String]) -> Value {
             out.insert(field.clone(), val);
         }
     }
-    Value::from(out)
+    **members = out;
 }
 
 pub(crate) fn parse_sort(raw: Option<&OsStr>) -> Result<SortOrder, Failure> {
