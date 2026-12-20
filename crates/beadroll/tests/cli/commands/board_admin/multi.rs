@@ -1,5 +1,10 @@
+use std::time::Duration;
+
 use beadroll_store::layout;
-use beadroll_test_support::{Json, parse_json};
+use beadroll_test_support::{
+    Gate, Json, ProcessGroup, Spawned, git_on_path, json_find, parse_json, shell_quoted,
+};
+use rustix::process::Signal;
 
 use super::super::board_fixture::remote_ref_oid;
 use super::BoardCli;
@@ -86,6 +91,135 @@ fn all_board_sync_publishes_to_each_remote_and_reports_partial_failure() {
         doc["error"]["details"]["failed"].as_array().unwrap().len(),
         2
     );
+}
+
+#[test]
+fn all_board_sync_redacts_git_warnings_in_success_and_partial_results() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("all-sync-warning");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "ops", "ops", "msg");
+    cli.init_named_board(&root, "team", "team", "msg");
+    let path = sandbox.git_shim(
+        "failed-maintenance",
+        format!(
+            r#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = repack ]; then
+    echo 'fatal: https://user:PRIVATE@example.invalid/repo.git?token=PRIVATE' >&2
+    exit 1
+  fi
+done
+exec {} "$@"
+"#,
+            shell_quoted(git_on_path()),
+        ),
+    );
+    let sync = |extra: &[&str]| {
+        cli.expect_json([
+            "board",
+            "post",
+            "general",
+            "hi",
+            "--board",
+            "ops",
+            "--offline",
+            "--as",
+            "ada",
+        ]);
+        let run = cli
+            .cmd(
+                ["board", "sync", "--all-boards"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+            .env("BEAD_REPACK_LOOSE", "1")
+            .env("PATH", &path)
+            .run();
+        assert!(!run.stdout.contains("PRIVATE"), "{run:?}");
+        assert!(!run.stderr.contains("PRIVATE"), "{run:?}");
+        assert!(
+            run.stderr.contains("https://example.invalid/repo.git"),
+            "{run:?}"
+        );
+        run
+    };
+    let success = sync(&["--json"]).assert_json();
+    let warnings = &success["boards"][0]["warnings"];
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("https://example.invalid/repo.git")
+    );
+    assert!(
+        success["warnings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("ops: ")
+    );
+    sync(&[]).assert_ok();
+
+    let team = cli.store_path(&cli.board_dir_name("team"));
+    std::fs::write(team.join(layout::BOARD_BINDING), b"{").unwrap();
+    let partial = sync(&["--json"]);
+    partial.assert_exit(1);
+    let doc = parse_json(&partial.stderr).unwrap();
+    assert_eq!(&doc["error"]["details"]["boards"][0]["warnings"], warnings);
+}
+
+#[test]
+fn all_board_commands_honor_signals_while_opening_a_damaged_last_board() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("interrupt-all");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "ops", "ops", "msg");
+    cli.init_named_board(&root, "team", "team", "msg");
+    let team = cli.store_path(&cli.board_dir_name("team"));
+    std::fs::write(team.join(layout::BOARD_BINDING), b"{").unwrap();
+    let machine = crate::this_build(&sandbox, "interrupt");
+    let limit = Duration::from_secs(10);
+    for (sub, signal) in [("sync", Signal::INT), ("doctor", Signal::TERM)] {
+        let gate = Gate::new(&sandbox, sub);
+        let command = cli
+            .pinned(&machine, ["board", sub, "--all-boards", "--json"])
+            .failpoints(&gate.at("board.before-open@nth(2)"))
+            .command();
+        let mut child = Spawned::start(command, ProcessGroup::Inherited);
+        child.wait_for(&gate.ready(), limit);
+        child.signal(signal).unwrap();
+        gate.open();
+        let run = child.communicate(limit);
+        run.assert_exit(130);
+        assert!(run.stdout.is_empty(), "{run:?}");
+        assert!(!run.stderr.contains("incomplete"), "{run:?}");
+    }
+}
+
+#[test]
+fn doctor_reports_ssh_pins_without_exposing_private_arguments() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("doctor-ssh");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "ops", "ops", "msg");
+    cli.init_named_board(&root, "team", "team", "msg");
+    let ssh = "ssh -o 'ProxyCommand=proxy --token PRIVATE'";
+    cli.expect_json(["board", "config", "--board", "ops", "--ssh-command", ssh]);
+    let config = cli.expect_json(["board", "config", "--board", "ops"]);
+    assert_eq!(config["board"]["ssh_command"].as_str(), Some(ssh));
+    let single = cli.expect_json(["board", "doctor", "--board", "ops"]);
+    let all = cli.expect_json(["board", "doctor", "--all-boards"]);
+    assert_eq!(single, all["boards"][0]);
+    assert!(!format!("{all:?}").contains("PRIVATE"));
+    let pinned = &json_find(&single["checks"], "name", "binding")["details"];
+    assert_eq!(pinned["ssh_command"].as_str(), Some("<redacted>"));
+    assert_eq!(pinned["ssh_command_pinned"], Json::Bool(true));
+    let plain = &json_find(&all["boards"][1]["checks"], "name", "binding")["details"];
+    assert_eq!(plain["ssh_command"], Json::Null);
+    assert_eq!(plain["ssh_command_pinned"], Json::Bool(false));
+    let human = cli.run(["board", "doctor", "--all-boards"]);
+    human.assert_ok();
+    assert!(!human.stdout.contains("PRIVATE") && !human.stderr.contains("PRIVATE"));
 }
 
 #[test]

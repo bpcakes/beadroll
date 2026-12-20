@@ -9,7 +9,7 @@ use beadroll_sync::{
 
 use super::{
     BoardCommandOutput, BoardContext, BoardSelect, RekeyArgs, SelectedBoard, WhoamiArgs,
-    derive_identity, joined_boards, publication_name, select_board, u64_value,
+    derive_identity, for_each_joined_board, publication_name, select_board, u64_value,
 };
 use crate::commands::{ExitKind, Failure, Line, Reply, Retryability, Tone, counted};
 
@@ -42,8 +42,11 @@ pub(crate) fn sync(ctx: &BoardContext, select: BoardSelect) -> Result<BoardComma
     let mut failures = Vec::new();
     let mut warnings = Vec::new();
     let mut lines = Vec::new();
-    for (alias, board) in joined_boards(ctx)? {
-        match board.and_then(|selected| sync_one(&selected)) {
+    for_each_joined_board(ctx, |alias, board| {
+        match board
+            .map_err(redact_sync_error)
+            .and_then(|selected| sync_one(&selected))
+        {
             Ok(result) => {
                 warnings.extend(
                     result
@@ -62,7 +65,8 @@ pub(crate) fn sync(ctx: &BoardContext, select: BoardSelect) -> Result<BoardComma
             Err(error) if error.exit_kind() == ExitKind::Interrupted => return Err(error),
             Err(error) => failures.push((alias, error)),
         }
-    }
+        Ok(())
+    })?;
     let fields = Fields::new().with("boards", successes);
     if let Some((_, first)) = failures
         .iter()
@@ -76,13 +80,11 @@ pub(crate) fn sync(ctx: &BoardContext, select: BoardSelect) -> Result<BoardComma
             Retryability::NotRetryable
         };
         let mut summary: Vec<String> = lines.iter().map(Line::text).collect();
-        summary.extend(warnings.iter().map(|message| redact_urls_in_text(message)));
+        summary.extend(warnings);
         let mut failed = Vec::new();
         for (alias, error) in failures {
-            let message = redact_urls_in_text(&error.message);
-            let hint = error.hint().map(redact_urls_in_text);
-            let mut reason = format!("{alias} failed: {message}");
-            if let Some(hint) = &hint {
+            let mut reason = format!("{alias} failed: {}", error.message);
+            if let Some(hint) = error.hint() {
                 reason.push_str(&format!(" ({hint})"));
             }
             summary.push(reason);
@@ -90,9 +92,9 @@ pub(crate) fn sync(ctx: &BoardContext, select: BoardSelect) -> Result<BoardComma
                 Fields::new()
                     .with("alias", alias)
                     .with("code", error.code.as_str())
-                    .with("message", message)
+                    .with("message", error.message.as_str())
                     .with("retryable", error.is_retryable())
-                    .with_some("hint", hint)
+                    .with_some("hint", error.hint())
                     .with_some("details", error.details().cloned())
                     .into_value(),
             );
@@ -111,6 +113,25 @@ pub(crate) fn sync(ctx: &BoardContext, select: BoardSelect) -> Result<BoardComma
     Ok(BoardCommandOutput::with_config_warnings(
         fields, lines, warnings,
     ))
+}
+
+fn redact_sync_error(mut error: Failure) -> Failure {
+    let message = redact_urls_in_text(&error.message);
+    if message != error.message {
+        error.message = message;
+        error.raw = None;
+    }
+    if let Some(hint) = error.hint().map(redact_urls_in_text) {
+        error = error.with_hint(hint);
+    }
+    error
+}
+
+fn sync_warnings(warnings: &[String]) -> Vec<String> {
+    warnings
+        .iter()
+        .map(|warning| redact_urls_in_text(warning))
+        .collect()
 }
 
 fn sync_one(selected: &SelectedBoard) -> Result<Synced, Failure> {
@@ -163,7 +184,7 @@ fn sync_one(selected: &SelectedBoard) -> Result<Synced, Failure> {
             Ok(Synced {
                 fields,
                 lines,
-                warnings: outcome.warnings,
+                warnings: sync_warnings(&outcome.warnings),
             })
         }
         Err(fail) => Err(sync_failure(&selected.alias, *fail)),
@@ -171,14 +192,14 @@ fn sync_one(selected: &SelectedBoard) -> Result<Synced, Failure> {
 }
 
 fn sync_failure(alias: &str, fail: BoardExchangeFailure) -> Failure {
-    let mut failure = Failure::from(fail.error);
+    let mut failure = redact_sync_error(Failure::from(fail.error));
+    let warnings = sync_warnings(&fail.warnings);
     let details = Fields::new()
         .with("alias", alias)
         .with("publication", publication_name(fail.publication))
         .with("pulled", fail.pulled)
         .with_non_empty("forks", fail.forks)
-        .with_some("rebuilt", fail.rebuilt)
-        .with_non_empty("warnings", fail.warnings.clone());
+        .with_some("rebuilt", fail.rebuilt);
     let suffix = match fail.publication {
         BoardPublication::Confirmed => {
             " (push confirmed on remote; local cleanup or acknowledgment did not complete)"
@@ -189,9 +210,9 @@ fn sync_failure(alias: &str, fail: BoardExchangeFailure) -> Failure {
     if !suffix.is_empty() {
         failure.message.push_str(suffix);
     }
-    if !fail.warnings.is_empty() {
+    if !warnings.is_empty() {
         failure.message.push_str("; warnings: ");
-        failure.message.push_str(&fail.warnings.join("; "));
+        failure.message.push_str(&warnings.join("; "));
     }
     if failure.exit_kind() != ExitKind::Interrupted && failure.hint().is_none() {
         match fail.publication {
@@ -208,7 +229,7 @@ fn sync_failure(alias: &str, fail: BoardExchangeFailure) -> Failure {
             BoardPublication::Unconfirmed => {}
         }
     }
-    failure.with_details(details.into_value())
+    failure.with_details(details.with_non_empty("warnings", warnings).into_value())
 }
 
 pub(crate) fn rekey(ctx: &BoardContext, args: RekeyArgs) -> Result<BoardCommandOutput, Failure> {
@@ -315,4 +336,45 @@ pub(crate) fn whoami(ctx: &BoardContext, args: WhoamiArgs) -> Result<BoardComman
         fields.into_value(),
         lines,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use beadroll_sync::{Error, MergeProgress};
+
+    use super::*;
+
+    #[test]
+    fn sync_failure_redacts_git_urls_in_the_message_hint_and_nested_warnings() {
+        let url = "https://user:PRIVATE@example.invalid/repo.git?token=PRIVATE";
+        let failed = BoardExchangeFailure {
+            error: Error::WithHint {
+                source: Box::new(Error::GitError(format!("push failed for {url}"))),
+                hint: format!("check {url}"),
+            },
+            publication: BoardPublication::Unconfirmed,
+            pulled: 0,
+            progress: MergeProgress::Untouched,
+            forks: Vec::new(),
+            rebuilt: None,
+            binding: None,
+            warnings: vec![format!("cleanup failed for {url}")],
+        };
+        let error = sync_failure("ops", failed);
+        assert!(!error.message.contains("PRIVATE"));
+        assert_eq!(error.hint(), Some("check https://example.invalid/repo.git"));
+        let warnings = error
+            .details()
+            .unwrap()
+            .get("warnings")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let warning = warnings[0].as_str().unwrap();
+        assert_eq!(
+            warning,
+            "cleanup failed for https://example.invalid/repo.git"
+        );
+        assert!(error.message.contains(warning));
+    }
 }

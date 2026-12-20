@@ -165,11 +165,9 @@ fn check_binding(alias: &str, binding: &BoardBinding) -> CheckEntry {
             .with("remote", safe_remote(binding))
             .with(
                 "ssh_command",
-                match &binding.ssh_command {
-                    Some(cmd) => Value::from(cmd.as_str()),
-                    None => Value::Null,
-                },
+                binding.ssh_command.as_ref().map(|_| "<redacted>"),
             )
+            .with("ssh_command_pinned", binding.ssh_command.is_some())
             .into_value(),
     )
 }

@@ -261,17 +261,20 @@ impl BoardScope {
     }
 }
 
-fn joined_boards(
+fn for_each_joined_board(
     ctx: &BoardContext,
-) -> Result<impl ExactSizeIterator<Item = (String, Result<SelectedBoard, Failure>)> + '_, Failure> {
+    mut visit: impl FnMut(String, Result<SelectedBoard, Failure>) -> Result<(), Failure>,
+) -> Result<(), Failure> {
     let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+    ctx.detached.git.check_cancel()?;
     if registry.boards.is_empty() {
         return Err(Failure::new(
             Code::NotJoined,
             "no boards joined; run `bead board init --remote URL` or `bead board join REMOTE`",
         ));
     }
-    Ok(registry.boards.into_iter().map(move |(alias, entry)| {
+    for (alias, entry) in registry.boards {
+        ctx.detached.failpoints.hit("board.before-open");
         let board = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)
             .map(|store| SelectedBoard {
                 alias: alias.clone(),
@@ -280,8 +283,11 @@ fn joined_boards(
                 machine_handle: registry.handle.clone(),
             })
             .map_err(Failure::from);
-        (alias, board)
-    }))
+        ctx.detached.git.check_cancel()?;
+        visit(alias, board)?;
+    }
+    ctx.detached.git.check_cancel()?;
+    Ok(())
 }
 
 pub(crate) fn select_boards(
@@ -296,12 +302,11 @@ pub(crate) fn select_boards(
             warnings: Vec::new(),
         }),
         BoardSelect::All => {
-            let joined = joined_boards(ctx)?;
-            let mut boards = Vec::with_capacity(joined.len());
+            let mut boards = Vec::new();
             let mut skipped = Vec::new();
             let mut warnings = Vec::new();
             let mut first_err: Option<Failure> = None;
-            for (alias, board) in joined {
+            for_each_joined_board(ctx, |alias, board| {
                 match board {
                     Ok(selected) => boards.push(selected),
                     Err(err) => record_skipped_board(
@@ -313,7 +318,8 @@ pub(crate) fn select_boards(
                         &mut first_err,
                     )?,
                 }
-            }
+                Ok(())
+            })?;
             if boards.is_empty()
                 && let Some(err) = first_err
             {

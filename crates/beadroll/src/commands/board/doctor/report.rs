@@ -3,7 +3,8 @@ use beadroll_git::redact_urls_in_text;
 
 use super::{CheckEntry, CheckStatus, inspect};
 use crate::commands::board::{
-    BoardCommandOutput, BoardContext, BoardSelect, SelectedBoard, joined_boards, select_board,
+    BoardCommandOutput, BoardContext, BoardSelect, SelectedBoard, for_each_joined_board,
+    select_board,
 };
 use crate::commands::{ExitKind, Failure, Line, Reply, Tone, counted};
 
@@ -108,7 +109,7 @@ pub(crate) fn doctor(
     let mut summary = Summary::default();
     let mut boards = Vec::new();
     let mut lines = Vec::new();
-    for (alias, board) in joined_boards(ctx)? {
+    for_each_joined_board(ctx, |alias, board| {
         let result = match board.and_then(|selected| report(ctx, selected)) {
             Ok(report) => report,
             Err(error) if error.exit_kind() == ExitKind::Interrupted => return Err(error),
@@ -123,7 +124,8 @@ pub(crate) fn doctor(
         summary.ok += result.summary.ok;
         summary.warn += result.summary.warn;
         summary.error += result.summary.error;
-    }
+        Ok(())
+    })?;
     lines.push(Line::from("All boards · ").then(summary.verdict()));
     let value = Fields::new()
         .with("healthy", summary.error == 0)
