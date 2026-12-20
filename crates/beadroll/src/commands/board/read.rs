@@ -303,8 +303,7 @@ fn render_single_thread(
         let Some(msg) = projection.message(msg_uid) else {
             continue;
         };
-        message_values.push(message_to_json(projection, prefix, msg));
-        push_message_lines(&mut lines, projection, prefix, msg);
+        message_values.push(render_message(projection, prefix, msg, &mut lines));
     }
     if has_more {
         lines.push(Line::toned(
@@ -341,84 +340,63 @@ fn render_single_thread(
     Ok(Reply::new(result, lines))
 }
 
-fn message_to_json(projection: &BoardProjection, prefix: &str, msg: &BoardMessage) -> Value {
+fn render_message(
+    projection: &BoardProjection,
+    prefix: &str,
+    msg: &BoardMessage,
+    lines: &mut Vec<Line>,
+) -> Value {
     let id = display_message_id(projection, prefix, msg.uid);
+    let at = event_time(msg.at_ms);
+    let retraction = msg.retract_winner().filter(|(_, head)| head.is_retracted());
+    let mut head_line = Line::toned(Tone::Plain, "  ")
+        .with(Tone::Id, &id)
+        .with(Tone::Plain, "  ")
+        .with(Tone::Who, &msg.actor.name)
+        .with(Tone::Dim, format!("  {at}"));
     let mut fields = Fields::new()
         .with("id", id)
         .with("uid", msg.uid.to_string())
         .with("is_root", msg.is_root())
         .with("author", msg.actor.name.as_str())
         .with("at_ms", msg.at_ms as i64)
-        .with("at", event_time(msg.at_ms))
-        .with("retracted", msg.is_retracted());
-    if let Some(agent) = &msg.actor.agent {
-        fields = fields.with("agent", agent.as_str());
-    }
-    if let Some(project) = &msg.actor.project {
-        fields = fields.with("project", project.as_str());
-    }
+        .with("at", at)
+        .with("retracted", retraction.is_some())
+        .with_some("agent", msg.actor.agent.as_deref())
+        .with_some("project", msg.actor.project.as_deref());
     if let Some(reply_to) = msg.reply_to {
         let reply_id = display_message_id(projection, prefix, reply_to);
+        head_line = head_line.with(Tone::Dim, format!("  (reply to {reply_id})"));
         fields = fields
             .with("reply_to", reply_id)
             .with("reply_to_uid", reply_to.to_string());
     }
-    if let Some((_, head)) = msg.retract_winner()
-        && head.is_retracted()
-    {
-        fields = fields
-            .with("body", Value::Null)
-            .with("retracted_by", head.by.as_str())
-            .with("retracted_at_ms", head.at_ms as i64)
-            .with("retracted_at", event_time(head.at_ms));
-        if let Some(reason) = &head.reason {
-            fields = fields.with("retract_reason", reason.as_str());
-        }
-    } else {
-        fields = fields
-            .with("body", msg.body.as_str())
-            .with("mentions", msg.mentions.clone());
-    }
-    fields.into_value()
-}
-
-fn push_message_lines(
-    lines: &mut Vec<Line>,
-    projection: &BoardProjection,
-    prefix: &str,
-    msg: &BoardMessage,
-) {
-    let id = display_message_id(projection, prefix, msg.uid);
-    let mut head_line = Line::toned(Tone::Plain, "  ")
-        .with(Tone::Id, id)
-        .with(Tone::Plain, "  ")
-        .with(Tone::Who, &msg.actor.name)
-        .with(Tone::Dim, format!("  {}", event_time(msg.at_ms)));
-    if let Some(reply_to) = msg.reply_to {
-        let reply_id = display_message_id(projection, prefix, reply_to);
-        head_line = head_line.with(Tone::Dim, format!("  (reply to {reply_id})"));
-    }
     lines.push(head_line);
 
-    if let Some((_, head)) = msg.retract_winner()
-        && head.is_retracted()
-    {
+    if let Some((_, head)) = retraction {
+        let retracted_at = event_time(head.at_ms);
         let reason = head
             .reason
             .as_deref()
             .map_or(String::new(), |r| format!(": {r}"));
         lines.push(Line::toned(
             Tone::Dim,
-            format!(
-                "    [retracted by {} at {}{reason}]",
-                head.by,
-                event_time(head.at_ms)
-            ),
+            format!("    [retracted by {} at {retracted_at}{reason}]", head.by),
         ));
+        fields = fields
+            .with("body", Value::Null)
+            .with("retracted_by", head.by.as_str())
+            .with("retracted_at_ms", head.at_ms as i64)
+            .with("retracted_at", retracted_at)
+            .with_some("retract_reason", head.reason.as_deref());
     } else {
         let sanitized = visible_multiline(&msg.body);
         for body_line in sanitized.split('\n') {
             lines.push(Line::toned(Tone::Plain, "    ").with(Tone::Verbatim, body_line));
         }
+        fields = fields
+            .with("body", msg.body.as_str())
+            .with("mentions", msg.mentions.clone());
     }
+    fields.into_value()
 }
