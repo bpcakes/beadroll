@@ -3,6 +3,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
 use super::{RequestViewer, limit_notice, thread_latest_at_ms};
+use crate::commands::board::details::MessageView;
 use crate::commands::board::preview::{first_line_preview, kind_tone};
 use crate::commands::board::{ListScope, ReadSnapshot, display_thread_id};
 use crate::commands::{Line, Reply, Tone, counted};
@@ -124,14 +125,13 @@ fn push_thread_summary(
         .with("latest_at_ms", latest_at_ms as i64)
         .with("latest_at", latest_at.as_str());
     if let Some(root_msg) = root {
-        row = row.with("author", root_msg.actor.name.as_str()).with(
-            "body",
-            if root_retracted {
-                Value::Null
-            } else {
-                Value::from(root_msg.body.as_str())
-            },
-        );
+        let body = root_msg.visible_body();
+        row = row
+            .with("author", root_msg.actor.name.as_str())
+            .with("body", body);
+        if let Some(body) = body {
+            row = MessageView::full(body).with_fields(row);
+        }
     }
 
     let mut line = Line::toned(Tone::Id, &short_id)

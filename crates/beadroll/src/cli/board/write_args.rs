@@ -4,7 +4,8 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 use beadroll_core::board::{
-    BOARD_MAX_BODY_BYTES, BOARD_MAX_REASON_BYTES, DEFAULT_THREAD_KIND, RetractState,
+    BOARD_MAX_BODY_BYTES, BOARD_MAX_REASON_BYTES, DEFAULT_THREAD_KIND, MessageDetails,
+    QuestionOption, RetractState,
 };
 use beadroll_core::code::Code;
 use beadroll_git::{Env, IoError};
@@ -17,7 +18,7 @@ use super::args::{force_mode, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
-    AwaitAction, AwaitArgs, PostArgs, ReplyArgs, RetractArgs, StatusTransitionArgs,
+    AwaitAction, AwaitArgs, BoardContext, PostArgs, ReplyArgs, RetractArgs, StatusTransitionArgs,
 };
 
 fn write_mode(ns: &Namespace) -> BoardWriteMode {
@@ -220,10 +221,29 @@ fn parse_kind_opt(ns: &Namespace, default_kind: &str) -> Result<String, Failure>
     Ok(kind)
 }
 
-pub(super) fn post(ns: &Namespace, caller_cwd: &Path, git_env: &Env) -> Result<PostArgs, Failure> {
+fn message_body(ns: &Namespace, ctx: &BoardContext) -> Result<String, Failure> {
+    let mut details = MessageDetails::default();
+    for raw in ns.texts("option") {
+        let value = utf8(raw, "--option")?;
+        let (key, label) = value
+            .split_once('=')
+            .ok_or_else(|| Failure::new(Code::Validation, "--option expects KEY=LABEL"))?;
+        details.options.push(QuestionOption {
+            key: key.to_owned(),
+            label: label.to_owned(),
+        });
+    }
+    details.recommend = opt_text(ns, "recommend", "--recommend")?;
+    let body = read_body(ns, &ctx.original.cwd, &ctx.detached.git)?;
+    details
+        .append_to(body)
+        .map_err(|error| Failure::new(Code::Validation, error.to_string()))
+}
+
+pub(super) fn post(ns: &Namespace, ctx: &BoardContext) -> Result<PostArgs, Failure> {
     let channel = opt_text(ns, "channel", "CHANNEL")?
         .ok_or_else(|| Failure::new(Code::Usage, "missing required CHANNEL"))?;
-    let body = read_body(ns, caller_cwd, git_env)?;
+    let body = message_body(ns, ctx)?;
     let kind = parse_kind_opt(ns, DEFAULT_THREAD_KIND)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
     Ok(PostArgs {
@@ -237,13 +257,9 @@ pub(super) fn post(ns: &Namespace, caller_cwd: &Path, git_env: &Env) -> Result<P
     })
 }
 
-pub(super) fn reply(
-    ns: &Namespace,
-    caller_cwd: &Path,
-    git_env: &Env,
-) -> Result<ReplyArgs, Failure> {
+pub(super) fn reply(ns: &Namespace, ctx: &BoardContext) -> Result<ReplyArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
-    let body = read_body(ns, caller_cwd, git_env)?;
+    let body = message_body(ns, ctx)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
     let await_mode = match (ns.flag("keep_awaiting"), ns.flag("clear_awaiting")) {
         (true, true) => {

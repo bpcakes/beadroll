@@ -1,5 +1,6 @@
 mod admin;
 mod config;
+mod details;
 mod doctor;
 pub(crate) mod fields;
 mod hook;

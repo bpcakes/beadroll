@@ -7,6 +7,15 @@ const ASK_OPT: ArgSpec = opt(&["--ask"], "ask")
     .append()
     .metavar("HANDLE")
     .help("request a response from HANDLE (repeat --ask or use commas, never \"all\")");
+const OPTION: ArgSpec = opt(&["--option"], "option")
+    .append()
+    .metavar("KEY=LABEL")
+    .help("offer 2 to 9 choices in order (repeat with a unique lowercase key for each)");
+const RECOMMEND: ArgSpec = opt(&["--recommend"], "recommend")
+    .once()
+    .requires("option")
+    .metavar("KEY")
+    .help("mark an offered option as recommended without choosing it");
 const BODY_TEXT: ArgSpec = positional("text", Nargs::Optional)
     .metavar("TEXT")
     .exclusive_group("body_source")
@@ -41,6 +50,8 @@ pub(super) const BOARD_POST: &[ArgSpec] = &[
         .metavar("KIND")
         .help("thread kind (blocker, approval, decision, question, fyi, or custom)"),
     ASK_OPT,
+    OPTION,
+    RECOMMEND,
     OFFLINE_FLAG,
 ];
 
@@ -54,6 +65,8 @@ pub(super) const BOARD_REPLY: &[ArgSpec] = &[
         .metavar("MSG_ID")
         .help("specific message id (thread id or m-...) being replied to"),
     ASK_OPT,
+    OPTION,
+    RECOMMEND,
     flag(&["--keep-awaiting"], "keep_awaiting")
         .exclusive_group("await_mode")
         .help("leave existing awaiting tags untouched instead of answering your matched tags"),

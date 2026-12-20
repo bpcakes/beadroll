@@ -5,6 +5,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
+use super::details::MessageView;
 use super::preview::{first_line_preview, kind_tone};
 use super::requests::{RequestViewer, read_for_viewer};
 use super::{
@@ -187,7 +188,7 @@ fn render_pending_reply(
 
 fn row_to_value(row: PendingRow) -> Value {
     let handoffs: Vec<Value> = row.handoffs.iter().copied().map(Value::from).collect();
-    Fields::new()
+    let mut fields = Fields::new()
         .with("board", row.board.as_str())
         .with("id", row.short_id.as_str())
         .with("uid", row.uid.to_string())
@@ -201,8 +202,11 @@ fn row_to_value(row: PendingRow) -> Value {
         .with("handoffs", handoffs)
         .with("replies", row.replies as i64)
         .with("body", row.body.as_deref().map_or(Value::Null, Value::from))
-        .with_some("author", row.author.as_deref())
-        .into_value()
+        .with_some("author", row.author.as_deref());
+    if let Some(body) = &row.body {
+        fields = MessageView::full(body).with_fields(fields);
+    }
+    fields.into_value()
 }
 
 fn push_row_lines(row: &PendingRow, scope: BoardScope, lines: &mut Vec<Line>) {

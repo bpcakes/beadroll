@@ -12,6 +12,7 @@ use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, load_board_cursor_readonly};
 use beadroll_sync::commit_board_inbox;
 
+use super::details::MessageView;
 use super::preview::kind_tone;
 use super::read::read_for_caller;
 use super::{
@@ -19,7 +20,6 @@ use super::{
     PullMode, ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id,
     record_skipped_board, select_boards, u64_value,
 };
-use crate::cli::visible_multiline;
 use crate::commands::{Delivered, ExitKind, Failure, Line, Tone, counted};
 
 const INBOX_COMMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -377,7 +377,24 @@ fn render_inbox_item(
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    push_inbox_item_lines(item, &thread_id, &event_short_id, scope, lines);
+    let view = item.body_preview.as_deref().map(|body| {
+        if item.truncated {
+            MessageView::literal(body)
+        } else {
+            MessageView::full(body)
+        }
+    });
+    push_inbox_item_lines(
+        item,
+        &thread_id,
+        &event_short_id,
+        view.as_ref(),
+        scope,
+        lines,
+    );
+    if let Some(view) = view {
+        row = view.with_fields(row);
+    }
     row.with_some("added_handles", added_opt.map(<[_]>::to_vec))
         .with_some("body", item.body_preview.as_deref())
         .into_value()
@@ -387,6 +404,7 @@ fn push_inbox_item_lines(
     item: &InboxItem,
     thread_id: &str,
     event_short_id: &str,
+    view: Option<&MessageView<'_>>,
     scope: BoardScope,
     lines: &mut Vec<Line>,
 ) {
@@ -415,10 +433,8 @@ fn push_inbox_item_lines(
 
     match &item.kind {
         InboxItemKind::ThreadOpen { .. } | InboxItemKind::Reply { .. } => {
-            if let Some(body) = &item.body_preview {
-                for body_line in visible_multiline(body).split('\n') {
-                    lines.push(Line::toned(Tone::Plain, "  ").with(Tone::Verbatim, body_line));
-                }
+            if let Some(view) = view {
+                view.push_lines("  ", lines);
             }
             if item.truncated {
                 lines.push(Line::from(format!(

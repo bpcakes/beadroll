@@ -111,13 +111,7 @@ fn format_visible(text: &str, mode: VisibleMode) -> String {
     for c in text.chars() {
         let code = u32::from(c);
         let preserved_whitespace = mode == VisibleMode::MultiLine && matches!(c, '\n' | '\t');
-        let control = !preserved_whitespace
-            && (code <= 0x1f
-                || (0x7f..=0x9f).contains(&code)
-                || matches!(code, 0x061c | 0x2028 | 0x2029 | 0x200e | 0x200f)
-                || (0x202a..=0x202e).contains(&code)
-                || (0x2066..=0x2069).contains(&code));
-        if !control {
+        if preserved_whitespace || !beadroll_core::text::is_terminal_control(c) {
             out.push(c);
         } else if code < 0x100 {
             out.push_str(&format!("\\x{code:02x}"));
