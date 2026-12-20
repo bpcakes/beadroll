@@ -367,3 +367,5 @@ fn rekey_after_foreign_fork_conservatively_quarantines_vanished_bridge() {
     assert_eq!(ex.publication, BoardPublication::Confirmed);
     assert!(ex.state.projection().pending().is_empty());
 }
+
+mod redirected;

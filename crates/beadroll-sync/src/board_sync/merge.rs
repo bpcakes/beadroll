@@ -1,3 +1,4 @@
+mod foreign;
 mod preflight;
 
 use std::collections::BTreeMap;
@@ -328,7 +329,8 @@ pub(crate) fn merge_board_segments(
 ) -> Result<BoardMergeResult, Error> {
     let ws = link.workspace();
     link.reload_memo();
-    let local_by_replica = collect_local_segments(ws, |path, replica, _| {
+    let events = beadroll_store::pin_board_events(ws)?;
+    let local_by_replica = collect_local_segments(ws, &events, |path, replica, _| {
         if !scope.includes(replica) {
             return Ok(false);
         }
@@ -341,6 +343,16 @@ pub(crate) fn merge_board_segments(
     })?;
     let local = link.local_board_blobs(BlobUse::Comparison, binding.object_format)?;
     let remote_by_replica = collect_remote_segments(ws, tip, listing, scope)?;
+    foreign::check_foreign_history(
+        link,
+        tip,
+        binding.replica,
+        &remote_by_replica,
+        &local,
+        &local_by_replica,
+        &events,
+    )?;
+    drop(events);
     let mut work = MergeWork {
         acc,
         unflushed: Unflushed::new(),

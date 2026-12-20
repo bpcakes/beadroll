@@ -1,3 +1,7 @@
+mod foreign;
+
+pub use foreign::{ForeignHistory, ForeignPast};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
