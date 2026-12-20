@@ -1,28 +1,15 @@
 use beadroll_core::projection::{decode_state, project};
 use beadroll_core::state::{ClaimLocation, State, Tip, WorkTip};
-use beadroll_test_support::events::{Event, id, journal, state, uid};
+use beadroll_test_support::events::{id, journal, state, uid};
 use beadroll_test_support::{Json, json};
 
-use crate::fixtures::{chained, init};
-
-fn at(branch: &str, commit: &str) -> Json {
-    json!({"branch": branch, "commit": commit})
-}
+use super::builders::tips::{at, base_events, claim_online as claim, created_at, event, placed};
 
 fn tracker(created: Option<Json>, later: &[(&str, &str, Json, Option<Json>)]) -> State {
-    let placed = |event: Event, place: &Option<Json>| match place {
-        Some(place) => event.with("where", place.clone()).json(),
-        None => event.json(),
-    };
-    let init = init(0);
-    let create = chained(1, "create").data(json!({"key": "ex-one", "fields": {"title": "one"}}));
-    let mut events = vec![init.json(), placed(create, &created)];
+    let mut events = created_at(created);
     for (n, (thread, op, data, place)) in (2u64..).zip(later) {
-        let event = chained(n, op)
-            .actor(json!({"agent": "test", "thread": (*thread)}))
-            .issue(&id(1))
-            .data(data.clone());
-        events.push(placed(event, place));
+        let next = event(n, "a", thread, &[n - 1], op, data.clone());
+        events.push(placed(next, place.clone()));
     }
     state(&events)
 }
@@ -33,10 +20,6 @@ fn judged(st: &State) -> (bool, Option<Tip<'_>>) {
         issue.hydrated().unwrap().held_on_last_branch(),
         issue.tip_since_created(),
     )
-}
-
-fn claim(generation: i64) -> Json {
-    json!({"mode": "online", "generation": generation})
 }
 
 fn comment() -> Json {
@@ -400,24 +383,16 @@ fn holder_work_tip_ignores_superseded_holder_and_clears_on_reopen() {
 
 #[test]
 fn holder_work_tip_round_trips_in_outline_projection_without_texts() {
-    let init = init(0);
-    let create = chained(1, "create")
-        .data(json!({"key": "ex-one", "fields": {"title": "one"}}))
-        .with("where", at("main", "m0"))
-        .json();
-    let claimed = chained(2, "claim")
-        .actor(json!({"agent": "test", "thread": "a"}))
-        .issue(&id(1))
-        .data(claim(1))
-        .with("where", at("feat/work", "c1"))
-        .json();
-    let hygiene = chained(3, "comment")
-        .actor(json!({"agent": "test", "thread": "b"}))
-        .issue(&id(1))
-        .data(comment())
-        .with("where", at("main", "m1"))
-        .json();
-    let projected = project(journal(&[init.json(), create, claimed, hygiene])).unwrap();
+    let mut events = base_events();
+    events.push(placed(
+        event(2, "a", "a", &[1], "claim", claim(1)),
+        Some(at("feat/work", "c1")),
+    ));
+    events.push(placed(
+        event(3, "a", "b", &[2], "comment", comment()),
+        Some(at("main", "m1")),
+    ));
+    let projected = project(journal(&events)).unwrap();
     let (encoded, _) = projected.encode(0);
     let outline = decode_state(&encoded.state).unwrap();
     let issue = outline.issue(uid(1)).unwrap();

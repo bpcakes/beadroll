@@ -265,3 +265,100 @@ pub(crate) mod actors {
         replay(add_all(rows)).unwrap()
     }
 }
+
+pub(super) mod tips {
+    use beadroll_core::projection::{Extended, Projection, Record};
+    use beadroll_test_support::events::{claim_data, id};
+
+    use super::*;
+    use crate::fixtures::{chained, init};
+
+    pub(crate) fn at(branch: &str, commit: &str) -> Json {
+        json!({"branch": branch, "commit": commit})
+    }
+
+    pub(crate) fn placed(event: Event, place: Option<Json>) -> Json {
+        match place {
+            Some(place) => event.with("where", place).json(),
+            None => event.json(),
+        }
+    }
+
+    pub(crate) fn claim_online(generation: i64) -> Json {
+        claim_data("online", generation).into()
+    }
+
+    pub(crate) fn claim_offline(generation: i64) -> Json {
+        claim_data("offline", generation).into()
+    }
+
+    pub(crate) fn online() -> Json {
+        claim_online(1)
+    }
+
+    pub(crate) fn offline() -> Json {
+        claim_offline(1)
+    }
+
+    pub(crate) fn takeover(claim_id: &str, generation: i64) -> Json {
+        json!({
+            "mode": "online",
+            "generation": generation,
+            "takeover": claim_id,
+            "reason": "continuing",
+        })
+    }
+
+    pub(crate) fn base_events() -> Vec<Json> {
+        created_at(Some(at("main", "m0")))
+    }
+
+    pub(crate) fn created_at(place: Option<Json>) -> Vec<Json> {
+        let create =
+            chained(1, "create").data(json!({"key": "ex-one", "fields": {"title": "one"}}));
+        vec![init(0).json(), placed(create, place)]
+    }
+
+    pub(crate) fn event(
+        n: u64,
+        replica: &str,
+        thread: &str,
+        deps: &[u64],
+        op: &str,
+        data: Json,
+    ) -> Event {
+        let dep_ids: Vec<_> = deps.iter().copied().map(id).collect();
+        Event::new(&id(n), op)
+            .replica(replica)
+            .deps(&dep_ids)
+            .actor(json!({"agent": "test", "thread": thread}))
+            .issue(&id(1))
+            .data(data)
+    }
+
+    pub(crate) fn extend_with(
+        proj: Projection,
+        texts: &[u8],
+        extra: &[(&str, Json)],
+    ) -> Projection {
+        let records = extra
+            .iter()
+            .map(|(replica, value)| Record {
+                value: value.clone(),
+                replica: (*replica).to_owned(),
+                origin: "extra".to_owned(),
+                order: JournalOrder::Sequenced,
+            })
+            .collect();
+        let mut extension = proj.prepare_extension(records);
+        for (uid, place) in extension.wanted_texts().to_vec() {
+            extension
+                .read_texts(uid, place, place.bytes_in(texts).unwrap())
+                .unwrap();
+        }
+        match extension.apply().unwrap() {
+            Extended::Applied(next) => *next,
+            Extended::Replay => panic!("expected incremental projection extension"),
+        }
+    }
+}

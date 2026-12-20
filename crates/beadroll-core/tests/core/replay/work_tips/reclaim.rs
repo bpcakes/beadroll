@@ -1,6 +1,11 @@
-use super::{
-    JournalOrder, Json, Projection, WorkTip, at, base_events, claim_offline, claim_online, event,
-    extend_with, id, journal, json, placed, project, takeover, uid,
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::projection::{Projection, project};
+use beadroll_core::state::WorkTip;
+use beadroll_test_support::events::{id, journal, uid};
+use beadroll_test_support::{Json, json};
+
+use crate::replay::builders::tips::{
+    at, base_events, claim_offline, claim_online, event, extend_with, placed, takeover,
 };
 
 fn operator() -> Json {
