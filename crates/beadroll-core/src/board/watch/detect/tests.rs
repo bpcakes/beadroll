@@ -73,6 +73,16 @@ fn first_compound_ask_records_each_receipt_only_when_advanced() {
     };
     assert!(seed.delivered_escalate_ops.is_empty());
     assert!(!seed.awaiting.caller_actionable);
+    let WatchAdvance::Await {
+        op_delivery: Some((delivered, digest)),
+        initial_thread_state: None,
+        ..
+    } = &ask.advance
+    else {
+        panic!("expected the ask to deliver the operation without reseeding")
+    };
+    assert_eq!(*delivered, op_id);
+    assert_eq!(Some(*digest), projection.ancestry().ancestry_digest(op_id));
 
     let mut existing = state.clone();
     existing.watched_threads.insert(thread, seed.clone());
