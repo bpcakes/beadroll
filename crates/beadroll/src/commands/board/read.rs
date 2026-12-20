@@ -156,6 +156,7 @@ pub(super) fn resolve_auto_target(
             Err(ambiguous_thread_failure(projection, prefix, raw, &uids))
         }
         Err(TargetError::AmbiguousTarget { threads, channel }) => {
+            let count = crate::commands::counted(threads.len(), "thread ID", "thread IDs");
             let thread_ids: Vec<String> = threads
                 .iter()
                 .map(|&uid| display_thread_id(projection, prefix, uid))
@@ -168,7 +169,7 @@ pub(super) fn resolve_auto_target(
             Err(Failure::new(
                 Code::AmbiguousTarget,
                 format!(
-                    "target {raw:?} matches both channel {channel:?} and thread ID(s); pass `--channel {channel}` or `--thread ID`"
+                    "target {raw:?} matches both channel {channel:?} and {count}. Pass `--channel {channel}` or `--thread ID`"
                 ),
             )
             .with_details(details))

@@ -155,6 +155,32 @@ fn read_projects_summaries_or_thread_details_after_resolving_the_target() {
 }
 
 #[test]
+fn read_projection_preserves_ambiguous_target_recovery() {
+    let sandbox = crate::sandbox();
+    let (cli, tid) = query_board(&sandbox);
+    cli.expect_json(["board", "post", &tid, "Topic", "--as", "alice", "--offline"]);
+    let read = ["board", "read", &tid, "--local", "--fields", "id"];
+    let error = cli.cmd(read).run_json();
+    error.assert_exit(1).assert_error_code("AMBIGUOUS_TARGET");
+    let doc = beadroll_test_support::parse_json(&error.stderr).unwrap();
+    assert_eq!(
+        doc["error"]["details"]["threads"][0].as_str(),
+        Some(tid.as_str())
+    );
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("and 1 thread ID.")
+    );
+    let detail = cli.expect_json([
+        "board", "read", "--thread", &tid, "--fields", "id", "--local",
+    ]);
+    assert_eq!(keys(&detail["thread"]), ["id"]);
+    assert_eq!(detail["thread"]["id"].as_str(), Some(tid.as_str()));
+}
+
+#[test]
 fn read_marks_requests_awaiting_the_selected_handle_until_answered() {
     let sandbox = crate::sandbox();
     let (cli, tid) = query_board(&sandbox);
