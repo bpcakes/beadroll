@@ -193,7 +193,8 @@ pub(crate) fn run(
     match cmd {
         BoardCommand::Onboard => {
             ns.validate_bounds()?;
-            let output = board::onboard(args::onboard(ns)?);
+            let width = super::layout::width(call.settings.var("COLUMNS"));
+            let output = board::onboard(args::onboard(ns)?, width);
             emit_board_output(output, output_mode, colors, None)
         }
         BoardCommand::Hook => {

@@ -1,6 +1,7 @@
 use beadroll_core::json::{Fields, Value};
 
 use super::{BoardAgent, BoardCommandOutput, OnboardArgs};
+use crate::cli::layout::paragraph_lines;
 use crate::commands::{Line, Reply, Tone};
 
 pub(crate) const BOARD_SANDBOX_HINT: &str = "Codex and Antigravity sandboxes block outbound \
@@ -125,7 +126,28 @@ fn guide_for(agent: BoardAgent) -> AgentGuide {
     }
 }
 
-pub(crate) fn onboard(args: OnboardArgs) -> BoardCommandOutput {
+fn snippet_lines(lines: &mut Vec<Line>, snippet: &str, width: Option<usize>) {
+    // Only reflow JSON whitespace. A hook command must stay inside one string literal.
+    let columns = width.unwrap_or(usize::MAX);
+    let mut emit = |text: &str, indent: usize| {
+        let indent = indent.min(columns.saturating_sub(text.len()));
+        lines.push(Line::toned(Tone::Verbatim, format!("{:indent$}{text}", "")));
+    };
+    for line in snippet.lines() {
+        let content = line.trim_start();
+        let indent = line.len() - content.len();
+        if line.len() > columns
+            && let Some((key, value)) = content.split_once(": ")
+        {
+            emit(&format!("{key}:"), indent);
+            emit(value, indent + 2);
+        } else {
+            emit(content, indent);
+        }
+    }
+}
+
+pub(crate) fn onboard(args: OnboardArgs, width: Option<usize>) -> BoardCommandOutput {
     let selected: Vec<BoardAgent> = match args.agent {
         Some(agent) => vec![agent],
         None => BoardAgent::ALL.to_vec(),
@@ -133,17 +155,13 @@ pub(crate) fn onboard(args: OnboardArgs) -> BoardCommandOutput {
     let guides: Vec<AgentGuide> = selected.into_iter().map(guide_for).collect();
 
     let mut agent_values = Vec::with_capacity(guides.len());
-    let mut lines = vec![
-        Line::toned(
-            Tone::Heading,
-            "bead board onboarding (hands-off snippets; no harness files are modified)",
-        ),
-        Line::toned(
-            Tone::Dim,
-            "Hooks are bounded (8s default), PullOnly, never write cursors, and always exit 0. \
-             Start sessions with `bead board prime` and read full messages with `bead board inbox`.",
-        ),
-    ];
+    let mut lines = vec![Line::toned(Tone::Heading, "Board onboarding")];
+    lines.extend(paragraph_lines(
+        "These hands-off snippets leave your harness files unchanged. Hooks only pull, never \
+         write cursors, and always exit 0. The default timeout is 8s. Start sessions with \
+         `bead board prime` and read full messages with `bead board inbox`.",
+        width,
+    ));
 
     for guide in &guides {
         let mut entry = Fields::new()
@@ -160,15 +178,12 @@ pub(crate) fn onboard(args: OnboardArgs) -> BoardCommandOutput {
         agent_values.push(entry.into_value());
 
         lines.push(Line::new());
-        lines.push(
-            Line::toned(Tone::Strong, guide.title)
-                .with(Tone::Dim, format!(" ({})", guide.config_path)),
-        );
-        for snippet_line in guide.snippet.lines() {
-            lines.push(Line::toned(Tone::Verbatim, format!("  {snippet_line}")));
-        }
+        lines.push(Line::toned(Tone::Strong, guide.title));
+        lines.push(Line::toned(Tone::Id, guide.config_path));
+        snippet_lines(&mut lines, guide.snippet, width);
         if let Some(hint) = guide.sandbox_hint {
-            lines.push(Line::toned(Tone::Warning, "  Sandbox hint: ").with(Tone::Plain, hint));
+            lines.push(Line::toned(Tone::Warning, "Sandbox hint:"));
+            lines.extend(paragraph_lines(hint, width));
         }
     }
 

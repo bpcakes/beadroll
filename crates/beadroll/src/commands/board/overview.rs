@@ -12,12 +12,79 @@ use super::{
     BOARD_SANDBOX_HINT, BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PrimeArgs,
     PullFallbackNotice, pull_for_read, select_board,
 };
-use crate::commands::{Failure, Line, Reply, Tone};
+use crate::cli::layout::{self, Block, Row, lay_out_lines, paragraph_lines, row};
+use crate::commands::{Failure, Line, Reply, Tone, counted};
 
 const NO_SECRETS_REMINDER: &str = "Every board channel is shared across everyone with Git read \
     access to the board remote. Never post secrets, API tokens, credentials, or personal data. \
     Retraction hides content on clients that apply it, but cannot erase Git history — rotate \
     exposed secrets and retire the board ref or repository if history must be purged.";
+
+const COMMANDS: &[Row<'static>] = &[
+    row(
+        "",
+        "bead board pending",
+        "list threads awaiting you (alias: queue)",
+    ),
+    row(
+        "",
+        "bead board inbox",
+        "deliver unread items, or use --peek to preview",
+    ),
+    row("", "bead board channels", "list active channels"),
+    row("", "bead board read [TARGET]", "read a channel or thread"),
+    row(
+        "",
+        "bead board wait [TARGET]",
+        "wait for activity or use --inbox for unread items",
+    ),
+    row(
+        "",
+        "bead board post CHANNEL TEXT",
+        "open a thread and request action with --ask HANDLE",
+    ),
+    row(
+        "",
+        "bead board reply ID TEXT",
+        "answer requests or use --keep-awaiting",
+    ),
+    row(
+        "",
+        "bead board ask ID HANDLE...",
+        "request a response or clear requests with --clear",
+    ),
+    row(
+        "",
+        "bead board escalate ID",
+        "mark a blocker or set a different --kind",
+    ),
+    row(
+        "",
+        "bead board resolve ID",
+        "resolve a thread and clear requests",
+    ),
+    row(
+        "",
+        "bead board retract MSG_ID",
+        "hide a message or restore it with --undo",
+    ),
+    row("", "bead board whoami", "check your handle and ownership"),
+    row(
+        "",
+        "bead board sync",
+        "exchange board events with the remote",
+    ),
+    row(
+        "",
+        "bead board doctor",
+        "diagnose store health and SSH configuration",
+    ),
+    row(
+        "",
+        "bead board onboard",
+        "show hook snippets and sandbox settings",
+    ),
+];
 
 pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
@@ -80,47 +147,33 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         .with("sandbox_hint", BOARD_SANDBOX_HINT)
         .into_value();
 
-    let lines = vec![
-        Line::toned(
-            Tone::Heading,
-            "bead board workflow: read once, then coordinate.",
-        ),
-        Line::toned(Tone::Plain, "Board ")
-            .with(Tone::Id, &selected.alias)
-            .with(Tone::Plain, " · you are ")
-            .with(Tone::Who, &identity.actor.name)
-            .with(Tone::Dim, format!(" (ownership: {ownership})")),
-        Line::toned(
-            Tone::Plain,
-            format!(
-                "Standing: {pending_count} pending awaiting you, {unread_count} unread, {open_threads} open thread(s) ({total_threads} total)."
+    let width = layout::width(ctx.original.var("COLUMNS"));
+    let standing = format!(
+        "{pending_count} pending awaiting you, {unread_count} unread, {} ({total_threads} total).",
+        counted(open_threads, "open thread", "open threads"),
+    );
+    let mut lines = vec![Line::toned(Tone::Heading, "bead board workflow")];
+    lines.extend(lay_out_lines(
+        &[Block::Rows(&[
+            row("Board", &selected.alias, ""),
+            row(
+                "You",
+                &identity.actor.name,
+                &format!("{ownership} ownership"),
             ),
-        ),
-        Line::new(),
-        Line::toned(Tone::Strong, "Commands"),
-        Line::from(
-            "  bead board pending                list items awaiting your response (alias: queue)",
-        ),
-        Line::from("  bead board inbox                  deliver unread items in causal order"),
-        Line::from(
-            "  bead board post CHANNEL TEXT      open a thread (--ask HANDLE to request action)",
-        ),
-        Line::from(
-            "  bead board reply ID TEXT          reply to a thread (--ask / --keep-awaiting)",
-        ),
-        Line::from("  bead board resolve ID [REASON]    resolve a thread and clear awaiting tags"),
-        Line::from("  bead board channels               list active channels"),
-        Line::from("  bead board read [TARGET]          read a channel or thread"),
-        Line::from("  bead board whoami                 check your resolved handle and ownership"),
-        Line::from("  bead board sync                   exchange board events with the remote"),
-        Line::from("  bead board doctor                 diagnose store health and SSH config"),
-        Line::from(
-            "  bead board onboard                print hands-off harness snippets and sandbox hints",
-        ),
-        Line::new(),
-        Line::toned(Tone::Warning, "Shared visibility: ").with(Tone::Plain, NO_SECRETS_REMINDER),
-        Line::toned(Tone::Dim, "Sandbox note: ").with(Tone::Plain, BOARD_SANDBOX_HINT),
-    ];
+            row("Standing", "", &standing),
+        ])],
+        width,
+    ));
+    lines.push(Line::new());
+    lines.push(Line::toned(Tone::Strong, "Commands"));
+    lines.extend(lay_out_lines(&[Block::Rows(COMMANDS)], width));
+    lines.push(Line::new());
+    lines.push(Line::toned(Tone::Warning, "Shared visibility:"));
+    lines.extend(paragraph_lines(NO_SECRETS_REMINDER, width));
+    lines.push(Line::new());
+    lines.push(Line::toned(Tone::Strong, "Sandbox note:"));
+    lines.extend(paragraph_lines(BOARD_SANDBOX_HINT, width));
     Ok(BoardCommandOutput::with_warnings(
         Reply::new(result, lines),
         snap.warnings,
@@ -166,8 +219,9 @@ pub(crate) fn channels(
         }
     }
 
+    let width = layout::width(ctx.original.var("COLUMNS"));
     let mut channel_values = Vec::new();
-    let mut lines = Vec::new();
+    let mut summaries = Vec::new();
     for (channel, summary) in by_channel {
         if args.scope == ListScope::Active && summary.open == 0 {
             continue;
@@ -179,39 +233,51 @@ pub(crate) fn channels(
             .with("archived", summary.archived as i64)
             .with("retracted", summary.retracted as i64)
             .with("messages", summary.messages as i64);
-        if summary.latest_at_ms > 0 {
+        let latest = if summary.latest_at_ms > 0 {
+            let time = event_time(summary.latest_at_ms);
             entry = entry
                 .with("latest_at_ms", summary.latest_at_ms as i64)
-                .with("latest_at", event_time(summary.latest_at_ms));
-        }
+                .with("latest_at", time.as_str());
+            if width.is_some_and(|columns| columns < time.len() + 2) {
+                time.replace('T', " ")
+            } else {
+                time
+            }
+        } else {
+            String::from("no timestamp")
+        };
         channel_values.push(entry.into_value());
 
-        let mut meta = format!("{} open", summary.open);
+        let mut counts = vec![
+            counted(summary.messages, "message", "messages"),
+            format!("{} open", summary.open),
+        ];
         if args.scope == ListScope::All {
-            if summary.resolved > 0 {
-                meta.push_str(&format!(", {} resolved", summary.resolved));
-            }
-            if summary.archived > 0 {
-                meta.push_str(&format!(", {} archived", summary.archived));
-            }
-            if summary.retracted > 0 {
-                meta.push_str(&format!(", {} retracted", summary.retracted));
+            for (count, label) in [
+                (summary.resolved, "resolved"),
+                (summary.archived, "archived"),
+                (summary.retracted, "retracted"),
+            ] {
+                if count > 0 {
+                    counts.push(format!("{count} {label}"));
+                }
             }
         }
-        lines.push(
-            Line::toned(Tone::Id, channel)
-                .with(Tone::Plain, format!("  {meta}"))
-                .with(Tone::Dim, format!("  ({} message(s))", summary.messages)),
-        );
+        summaries.push((channel, latest, counts.join("   ")));
     }
 
+    let rows: Vec<_> = summaries
+        .iter()
+        .map(|(channel, latest, counts)| row(channel, latest, counts))
+        .collect();
+    let mut lines = lay_out_lines(&[Block::Rows(&rows)], width);
     if lines.is_empty() {
         let msg = if args.scope == ListScope::Active {
             "No active channels (pass --all to include resolved, archived, or retracted threads)."
         } else {
             "No channels on this board yet."
         };
-        lines.push(Line::toned(Tone::Dim, msg));
+        lines.extend(paragraph_lines(msg, width));
     }
 
     let result = Fields::new()

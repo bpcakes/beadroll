@@ -2,10 +2,57 @@ use std::sync::Arc;
 
 use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, LockCreate, LockedFile, layout};
-use beadroll_test_support::{Json, Machine, json_find};
+use beadroll_test_support::{Json, Machine, json_find, parse_json};
 
 use super::super::board_fixture::BoardCli;
 use super::{cursor_entries, detached_settings, init_board, make_bare_remote, store_dir_for};
+
+#[test]
+fn narrow_onboarding_preserves_hook_snippets_and_keeps_instructions_legible() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("onboard-widths");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    let args = ["board", "onboard"];
+    let json = cli.expect_json(args);
+
+    for columns in [20, 40, 80] {
+        let run = cli.cmd(args).env("COLUMNS", columns.to_string()).run();
+        run.assert_ok();
+        let page = &run.stdout;
+        for guide in json["agents"].as_array().unwrap() {
+            let path = guide["config_path"].as_str().unwrap();
+            let (_, section) = page.split_once(path).unwrap();
+            let end = section.find("\n}").unwrap() + 2;
+            let snippet = parse_json(guide["snippet"].as_str().unwrap()).unwrap();
+            assert_eq!(parse_json(&section[..end]).unwrap(), snippet, "{path}");
+        }
+        for line in page.lines() {
+            if line.chars().count() > columns {
+                assert!(
+                    line.split_whitespace().count() == 1 || line.starts_with("\"bead board hook "),
+                    "{columns}: {line:?}"
+                );
+            }
+        }
+        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("exit 0") && words.contains("bead board inbox"),
+            "{words}"
+        );
+        assert!(words.contains("inbox --local --peek"), "{words}");
+        let json_at_width = cli
+            .cmd(args)
+            .env("COLUMNS", columns.to_string())
+            .expect_json();
+        assert_eq!(json, json_at_width);
+    }
+
+    let colored = cli.cmd(args.into_iter().chain(["--color", "always"])).run();
+    colored.assert_ok();
+    assert!(colored.stdout.contains("\x1b["));
+    assert!(!colored.stdout.contains("\x1b[2m"), "{}", colored.stdout);
+    assert!(!cli.home.exists());
+}
 
 #[test]
 fn board_onboard_prints_hands_off_snippets_and_sandbox_hints_for_all_four_harnesses() {
