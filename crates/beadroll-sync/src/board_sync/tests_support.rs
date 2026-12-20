@@ -25,15 +25,25 @@ static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct TestDir(PathBuf);
 
-pub(super) struct BoardSetup {
-    pub(super) remote: PathBuf,
-    pub(super) checkout: PathBuf,
-    pub(super) home: PathBuf,
+pub(crate) struct BoardSetup {
+    pub(crate) remote: PathBuf,
+    pub(crate) checkout: PathBuf,
+    pub(crate) home: PathBuf,
     pub(super) settings: Arc<Settings>,
 }
 
 impl BoardSetup {
-    fn init(&self) -> BoardInitOutcome {
+    fn new(remote: PathBuf, checkout: PathBuf, home: PathBuf) -> Self {
+        let settings = detached_settings(&home, &checkout, None);
+        Self {
+            remote,
+            checkout,
+            home,
+            settings,
+        }
+    }
+
+    pub(crate) fn init(&self) -> BoardInitOutcome {
         init_board(
             Arc::clone(&self.settings),
             default_init_req(&self.remote, &self.checkout),
@@ -41,8 +51,16 @@ impl BoardSetup {
         .unwrap()
     }
 
-    fn join(&self, settings: Arc<Settings>) -> BoardJoinOutcome {
+    pub(crate) fn join(&self, settings: Arc<Settings>) -> BoardJoinOutcome {
         join_board(settings, default_join_req(&self.remote, &self.checkout)).unwrap()
+    }
+
+    pub(crate) fn join_home(&self, home: &Path) -> BoardJoinOutcome {
+        self.join(detached_settings(home, &self.checkout, None))
+    }
+
+    pub(crate) fn with_failpoints(&self, failpoints: &str) -> Arc<Settings> {
+        detached_settings(&self.home, &self.checkout, Some(failpoints))
     }
 }
 
@@ -66,14 +84,7 @@ impl TestDir {
     fn board_setup(&self, home_name: &str) -> BoardSetup {
         let checkout = init_sha1_checkout(self.path());
         let remote = init_remote(self.path(), "origin", ObjectFormat::Sha1);
-        let home = self.path().join(home_name);
-        let settings = detached_settings(&home, &checkout, None);
-        BoardSetup {
-            remote,
-            checkout,
-            home,
-            settings,
-        }
+        BoardSetup::new(remote, checkout, self.path().join(home_name))
     }
 
     pub(super) fn init_board(&self) -> (BoardInitOutcome, BoardSetup) {
@@ -81,7 +92,7 @@ impl TestDir {
         (setup.init(), setup)
     }
 
-    pub(super) fn peer_home(&self) -> PathBuf {
+    pub(crate) fn peer_home(&self) -> PathBuf {
         self.path().join("home-b")
     }
 
@@ -91,6 +102,17 @@ impl TestDir {
         let init = setup.init();
         let joined = setup.join(peer);
         (init, joined, setup)
+    }
+
+    pub(crate) fn tx_board_setup(&self, home_name: &str) -> BoardSetup {
+        let remote = init_remote(self.path(), "origin", ObjectFormat::Sha1);
+        let checkout = init_sha1_checkout(self.path());
+        BoardSetup::new(remote, checkout, self.path().join(home_name))
+    }
+
+    pub(crate) fn init_tx_board(&self) -> (BoardInitOutcome, BoardSetup) {
+        let setup = self.tx_board_setup("home");
+        (setup.init(), setup)
     }
 }
 

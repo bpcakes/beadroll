@@ -6,17 +6,14 @@ use std::time::Duration;
 
 use beadroll_core::board::{ActorMeta, DEFAULT_BOARD_REF};
 use beadroll_core::code::Code;
-use beadroll_git::{Cancel, Deadline, ObjectFormat};
+use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardStore, board_projection_path, load_board_projection_readonly};
 use beadroll_test_support::{alongside, git_command, wait_until};
 
 use super::{BoardStateValidator, BoardTxPlan, BoardWriteMode, emit_board_event, mutate_board};
 use crate::Error;
-use crate::board_sync::tests_support::{
-    TestDir, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, open_op,
-};
-use crate::board_sync::{BoardPublication, init_board, join_board, pull_board};
+use crate::board_sync::tests_support::{TestDir, detached_settings, open_op};
+use crate::board_sync::{BoardPublication, pull_board};
 
 fn store_with_failpoints(
     home: &Path,
@@ -54,10 +51,7 @@ fn rejected_board_plan_preserves_the_callers_error_and_drops_state_after_unlock(
     }
 
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let settings = detached_settings(&dir.path().join("home"), &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, _) = dir.init_tx_board();
     let (result, drops) = super::tests_drops::observe_board(&init.store, || {
         super::try_mutate_board(
             super::BoardWriteTarget {
@@ -82,14 +76,10 @@ fn rejected_board_plan_preserves_the_callers_error_and_drops_state_after_unlock(
 #[test]
 fn online_confirmed_offline_unconfirmed_and_pre_write_pull_fallback_only_on_unreachable() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home_a = dir.path().join("home-a");
-    let home_b = dir.path().join("home-b");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&home_b, &checkout, None);
-    let init_a = init_board(settings_a, default_init_req(&remote, &checkout)).unwrap();
-    let join_b = join_board(settings_b, default_join_req(&remote, &checkout)).unwrap();
+    let setup = dir.tx_board_setup("home-a");
+    let settings_b = detached_settings(&dir.peer_home(), &setup.checkout, None);
+    let init_a = setup.init();
+    let join_b = setup.join(settings_b);
     let actor = ActorMeta::named("alice");
 
     // 1. Online write publishes and returns Confirmed.
@@ -146,8 +136,8 @@ fn online_confirmed_offline_unconfirmed_and_pre_write_pull_fallback_only_on_unre
 
     // 3. Pre-write PullOnly RemoteUnreachable falls back to local append with warning & Unconfirmed.
     let unreachable_store = store_with_failpoints(
-        &home_a,
-        &checkout,
+        &setup.home,
+        &setup.checkout,
         &init_a.store,
         Some("fetch.result=error(REMOTE_UNREACHABLE)"),
         None,
@@ -190,17 +180,13 @@ fn online_confirmed_offline_unconfirmed_and_pre_write_pull_fallback_only_on_unre
 #[test]
 fn strict_pre_append_failures_abort_before_appending() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let settings = detached_settings(&home, &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_tx_board();
     let actor = ActorMeta::named("alice");
 
     // 1. Pre-cancelled context fails BEFORE appending.
     let cancel = Arc::new(Cancel::new().unwrap());
     cancel.cancel();
-    let mut base = (*detached_settings(&home, &checkout, None)).clone();
+    let mut base = (*detached_settings(&setup.home, &setup.checkout, None)).clone();
     base.git = base.git.with_deadline(Deadline::Never, Arc::clone(&cancel));
     let cancelled_store = BoardStore::open(
         Arc::new(base),
@@ -227,7 +213,7 @@ fn strict_pre_append_failures_abort_before_appending() {
     // 2. Endpoint validation failure (e.g. manifest missing after remote ref deletion) fails BEFORE append.
     let del = git_command()
         .arg("--git-dir")
-        .arg(&remote)
+        .arg(&setup.remote)
         .args(["update-ref", "-d", DEFAULT_BOARD_REF])
         .output()
         .unwrap();
@@ -250,8 +236,8 @@ fn strict_pre_append_failures_abort_before_appending() {
 
     // 3. WorkspaceMismatch failpoint fails BEFORE append.
     let mismatch_store = store_with_failpoints(
-        &home,
-        &checkout,
+        &setup.home,
+        &setup.checkout,
         &init.store,
         Some("fetch.result=error(WORKSPACE_MISMATCH)"),
         None,
@@ -276,11 +262,9 @@ fn strict_pre_append_failures_abort_before_appending() {
 #[test]
 fn post_append_cache_failure_and_push_uncertain_preserve_saved_id() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let settings = detached_settings(&home, &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_tx_board();
+    let home = setup.home;
+    let checkout = setup.checkout;
     let actor = ActorMeta::named("alice");
 
     // 1. Replace board-projection with a directory so post-append cache save fails, yet ID is preserved
@@ -365,11 +349,7 @@ fn post_append_cache_failure_and_push_uncertain_preserve_saved_id() {
 #[test]
 fn cancellation_after_push_starts_returns_unknown_and_preserves_saved_id() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let settings = detached_settings(&home, &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_tx_board();
     let actor = ActorMeta::named("alice");
 
     let shim_dir = dir.path().join("git-shim");
@@ -396,7 +376,7 @@ fn cancellation_after_push_starts_returns_unknown_and_preserves_saved_id() {
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let cancel = Arc::new(Cancel::new().unwrap());
-    let mut base = (*detached_settings(&home, &checkout, None)).clone();
+    let mut base = (*detached_settings(&setup.home, &setup.checkout, None)).clone();
     let mut vars = base.git.vars().clone();
     let mut path_val = OsString::from(shim_dir.as_os_str());
     path_val.push(":");

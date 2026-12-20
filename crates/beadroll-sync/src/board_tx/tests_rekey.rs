@@ -2,7 +2,7 @@ use std::path::Path;
 
 use beadroll_core::board::{ActorMeta, BoardEvent, encode_board_event};
 use beadroll_core::id::EventId;
-use beadroll_git::{Deadline, ObjectFormat, Oid};
+use beadroll_git::{Deadline, Oid};
 use beadroll_store::{
     BoardStore, ForceMode, PublishedState, UncertainPush, append_board_events_locked, layout,
     rekey_stage_dir_name, uuid7,
@@ -12,13 +12,8 @@ use super::{
     BoardRekeyCompletion, BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::{
-    TestDir, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, open_op, reply_op,
-};
-use crate::board_sync::{
-    BoardPublication, NoopBoardValidator, exchange_board, init_board, join_board, pull_board,
-};
+use crate::board_sync::tests_support::{TestDir, detached_settings, open_op, reply_op};
+use crate::board_sync::{BoardPublication, NoopBoardValidator, exchange_board, pull_board};
 
 fn reopen_with_failpoints(
     home: &Path,
@@ -48,20 +43,9 @@ struct ForkedOwnFixture {
 
 fn setup_forked_own_replica() -> ForkedOwnFixture {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home_a = dir.path().join("home-a");
-    let home_b = dir.path().join("home-b");
-    let init_a = init_board(
-        detached_settings(&home_a, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        detached_settings(&home_b, &checkout, None),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let setup = dir.tx_board_setup("home-a");
+    let init_a = setup.init();
+    let join_b = setup.join_home(&dir.peer_home());
     let shared_replica = init_a.store.initial_binding().replica;
     let actor = ActorMeta::named("alice");
 
@@ -133,8 +117,8 @@ fn setup_forked_own_replica() -> ForkedOwnFixture {
 
     ForkedOwnFixture {
         _dir: dir,
-        checkout,
-        home_a,
+        checkout: setup.checkout,
+        home_a: setup.home,
         store_a: init_a.store,
         shared_replica,
         remote_div_id,
@@ -318,11 +302,7 @@ fn inject_remote_chain_break_and_inflight_uncertain(
 #[test]
 fn rekey_handles_uncertain_push_guard_and_remote_own_chain_break_without_segment_fork() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let settings = detached_settings(&home, &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_tx_board();
     let old_replica = init.store.initial_binding().replica;
     let actor = ActorMeta::named("alice");
 
@@ -335,7 +315,12 @@ fn rekey_handles_uncertain_push_guard_and_remote_own_chain_break_without_segment
         |_, _| Ok((open_op("alpha", "first"), ())),
     )
     .unwrap();
-    inject_remote_chain_break_and_inflight_uncertain(&init.store, &remote, &actor, &first.binding);
+    inject_remote_chain_break_and_inflight_uncertain(
+        &init.store,
+        &setup.remote,
+        &actor,
+        &first.binding,
+    );
     let refused = rekey_board(&init.store, ForceMode::Safe, Deadline::Never).unwrap_err();
     assert!(matches!(
         refused,
@@ -346,8 +331,8 @@ fn rekey_handles_uncertain_push_guard_and_remote_own_chain_break_without_segment
     // is still on disk: subsequent exchange_board MUST complete pending recovery first instead of
     // aborting on a stale uncertain-push marker!
     let crash_store = reopen_with_failpoints(
-        &home,
-        &checkout,
+        &setup.home,
+        &setup.checkout,
         &init.store,
         Some("rekey.after-commit@nth(1)=error(IO)"),
     );

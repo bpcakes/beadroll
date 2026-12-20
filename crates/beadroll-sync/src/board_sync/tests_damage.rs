@@ -79,7 +79,7 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
 
     let gate = Gate::from_path(root.join("rebind-fetched"));
     let fp = gate.at("fetch.fetched");
-    let settings_rebind = detached_settings(&setup.home, &setup.checkout, Some(&fp));
+    let settings_rebind = setup.with_failpoints(&fp);
     let remote_str = setup.remote.to_str().unwrap().to_owned();
     let cwd_bg = setup.checkout;
     let done = Arc::new(AtomicBool::new(false));

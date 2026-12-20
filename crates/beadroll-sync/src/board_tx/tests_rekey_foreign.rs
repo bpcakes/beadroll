@@ -1,6 +1,6 @@
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
 use beadroll_core::id::EventId;
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, ForceMode, layout, load_board_projection_readonly, uuid7};
 use beadroll_test_support::board::rewrite_board_segments;
 
@@ -8,11 +8,8 @@ use super::{
     BoardRekeyCompletion, BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::{
-    TestDir, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, open_op, reply_op,
-};
-use crate::board_sync::{BoardPublication, exchange_board, init_board, join_board, pull_board};
+use crate::board_sync::tests_support::{TestDir, detached_settings, open_op, reply_op};
+use crate::board_sync::{BoardPublication, exchange_board, pull_board};
 
 struct ForeignForkFixture {
     _dir: TestDir,
@@ -93,29 +90,11 @@ fn seed_before_foreign_fork(
 
 fn setup_foreign_fork_fixture() -> ForeignForkFixture {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home_a = dir.path().join("home-a");
-    let init_a = init_board(
-        detached_settings(&home_a, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        detached_settings(&dir.path().join("home-b"), &checkout, None),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_c = join_board(
-        detached_settings(&dir.path().join("home-c"), &checkout, None),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_d = join_board(
-        detached_settings(&dir.path().join("home-d"), &checkout, None),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let setup = dir.tx_board_setup("home-a");
+    let init_a = setup.init();
+    let join_b = setup.join_home(&dir.peer_home());
+    let join_c = setup.join_home(&dir.path().join("home-c"));
+    let join_d = setup.join_home(&dir.path().join("home-d"));
 
     let (t1, t_gone, b_bytes) =
         seed_before_foreign_fork(&init_a.store, &join_b.store, &join_c.store);
@@ -137,7 +116,7 @@ fn setup_foreign_fork_fixture() -> ForeignForkFixture {
     );
     let d_bytes = seg1_bytes(&join_d.store);
     rewrite_board_segments(
-        &remote,
+        &setup.remote,
         "forked foreign",
         &[
             (join_b.store.initial_binding().replica.as_str(), &[&b_bytes]),
@@ -151,8 +130,8 @@ fn setup_foreign_fork_fixture() -> ForeignForkFixture {
 
     ForeignForkFixture {
         _dir: dir,
-        checkout,
-        home_a,
+        checkout: setup.checkout,
+        home_a: setup.home,
         store_a: init_a.store,
         t1,
         t_gone,
@@ -320,18 +299,9 @@ fn rekey_post_rename_binding_flush_error_returns_pending_recovery_with_committed
 #[test]
 fn rekey_after_foreign_fork_conservatively_quarantines_vanished_bridge() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let init_a = init_board(
-        detached_settings(&dir.path().join("home-a"), &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        detached_settings(&dir.path().join("home-b"), &checkout, None),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let setup = dir.tx_board_setup("home-a");
+    let init_a = setup.init();
+    let join_b = setup.join_home(&dir.peer_home());
 
     // Bob opens `t1`, then appends `bridge` on top of `t1`. Alice pulls and replies to `t1` with
     // `deps = [bridge]`. When `bridge` is later forked away from Bob's journal, Alice's only
@@ -375,7 +345,7 @@ fn rekey_after_foreign_fork_conservatively_quarantines_vanished_bridge() {
     .unwrap();
     b_forked.extend_from_slice(&alt_line);
     rewrite_board_segments(
-        &remote,
+        &setup.remote,
         "forked foreign",
         &[(
             join_b.store.initial_binding().replica.as_str(),

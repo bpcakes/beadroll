@@ -25,7 +25,7 @@ fn unlocked_push_racing_offline_append_never_marks_appended_bytes_published() {
 
     let gate = Gate::from_path(root.join("push-before"));
     let fp = gate.at("push.before");
-    let settings_push = detached_settings(&setup.home, &setup.checkout, Some(&fp));
+    let settings_push = setup.with_failpoints(&fp);
     let store_push = BoardStore::open_alias(Arc::clone(&settings_push), "company").unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let done_bg = Arc::clone(&done);

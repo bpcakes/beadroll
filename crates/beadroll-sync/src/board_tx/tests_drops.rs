@@ -8,7 +8,7 @@ use beadroll_core::board::{
     DEFAULT_THREAD_KIND, encode_board_event,
 };
 use beadroll_core::id::EventId;
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 use beadroll_store::{
     BoardStore, ForceMode, LockState, append_board_events_locked, layout,
     load_board_projection_locked_into, uuid7,
@@ -19,10 +19,8 @@ use super::{
     BoardStateValidator, BoardWriteMode, commit_board_inbox, emit_board_event, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::{
-    TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout,
-};
-use crate::board_sync::{exchange_board, init_board, pull_board};
+use crate::board_sync::tests_support::TestDir;
+use crate::board_sync::{exchange_board, pull_board};
 use crate::tx::{DropProbe, with_board_lock_deferred};
 
 struct BoardObservation {
@@ -104,13 +102,9 @@ pub(super) fn observe_board<T>(
     (result, drops.projections)
 }
 
-fn setup_board(failpoints: Option<&str>) -> (TestDir, Box<BoardStore>) {
+fn setup_board() -> (TestDir, Box<BoardStore>) {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let settings = detached_settings(&home, &checkout, failpoints);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, _) = dir.init_tx_board();
     (dir, init.store)
 }
 
@@ -125,7 +119,7 @@ fn open_op(body: &str) -> BoardOp {
 
 #[test]
 fn board_drop_probe_detects_direct_projection_drop_inside_ws_lock() {
-    let (_dir, store) = setup_board(None);
+    let (_dir, store) = setup_board();
     let ((), states) = observe_board(&store, || {
         let mut journal = BoardJournal::new();
         let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
@@ -139,7 +133,7 @@ fn board_drop_probe_detects_direct_projection_drop_inside_ws_lock() {
 
 #[test]
 fn deferred_board_lock_drops_projection_and_replay_journal_strictly_after_ws_lock_release() {
-    let (_dir, store) = setup_board(None);
+    let (_dir, store) = setup_board();
     let (res, drops) = observe_board_all(&store, || {
         with_board_lock_deferred(&store, Deadline::Never, None, |ws_lock, deferred| {
             let guard = deferred.board_projection_locked(ws_lock)?;
@@ -154,7 +148,7 @@ fn deferred_board_lock_drops_projection_and_replay_journal_strictly_after_ws_loc
 
 #[test]
 fn pull_and_exchange_with_state_validator_drop_board_projection_after_unlocking() {
-    let (_dir, store) = setup_board(None);
+    let (_dir, store) = setup_board();
     let actor = ActorMeta::named("alice");
 
     let (post, post_states) = observe_board(&store, || {
@@ -194,7 +188,7 @@ fn pull_and_exchange_with_state_validator_drop_board_projection_after_unlocking(
 
 #[test]
 fn failed_exchange_on_own_chain_break_and_failed_write_drop_projection_after_unlocking() {
-    let (_dir, store) = setup_board(None);
+    let (_dir, store) = setup_board();
     let actor = ActorMeta::named("alice");
     let first = emit_board_event(
         &store,
@@ -246,7 +240,7 @@ fn failed_exchange_on_own_chain_break_and_failed_write_drop_projection_after_unl
     assert_eq!(ex_states, [LockState::Unlocked]);
 
     // Also test unplaced own predecessor (missing dependency) fails Exchange and drops outside lock.
-    let (_dir2, store2) = setup_board(None);
+    let (_dir2, store2) = setup_board();
     let missing_dep = EventId::from_u128(0x0195_0000_0001_7000_8000_0000_0000_0099);
     let stranded_id = uuid7(&store2.workspace().settings.clock);
     let stranded_line = encode_board_event(&BoardEvent {
@@ -275,7 +269,7 @@ fn failed_exchange_on_own_chain_break_and_failed_write_drop_projection_after_unl
 
 #[test]
 fn rekey_drops_surviving_and_refreshed_board_projections_after_unlocking() {
-    let (_dir, store) = setup_board(None);
+    let (_dir, store) = setup_board();
     let actor = ActorMeta::named("alice");
     emit_board_event(
         &store,
@@ -307,14 +301,7 @@ fn rekey_drops_surviving_and_refreshed_board_projections_after_unlocking() {
 #[test]
 fn mid_replay_segment_read_error_still_drops_partial_board_journal_outside_ws_lock() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, setup) = dir.init_tx_board();
     let rep_dir = init
         .store
         .dir()
@@ -339,7 +326,7 @@ fn mid_replay_segment_read_error_still_drops_partial_board_journal_outside_ws_lo
     let gate = Gate::from_path(dir.path().join("mid-read-gate"));
     let fp = format!("journal.before-read@nth(2)={}", gate.action());
     let gated_store = BoardStore::open(
-        detached_settings(&home, &checkout, Some(&fp)),
+        setup.with_failpoints(&fp),
         init.store.dir_name(),
         &init.store.initial_binding().generation,
     )
@@ -370,7 +357,7 @@ fn mid_replay_segment_read_error_still_drops_partial_board_journal_outside_ws_lo
 
 #[test]
 fn commit_board_inbox_drops_projection_and_journal_outside_ws_lock_on_miss_and_error() {
-    let (_dir, store) = setup_board(None);
+    let (_dir, store) = setup_board();
     let actor = ActorMeta::named("alice");
     let emitted = emit_board_event(
         &store,

@@ -92,7 +92,7 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
     let cancel = Arc::new(Cancel::new().unwrap());
     let gate = Gate::from_path(root.join("push-after-ok-dirty"));
     let fp = gate.at("push.after-ok");
-    let mut settings_mut = (*detached_settings(&setup.home, &setup.checkout, Some(&fp))).clone();
+    let mut settings_mut = (*setup.with_failpoints(&fp)).clone();
     settings_mut.git = settings_mut.git.with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),
@@ -402,7 +402,7 @@ fn exchange_cancel_after_fetch_and_offline_pull_both_keep_publication_dirty() {
     let cancel = Arc::new(Cancel::new().unwrap());
     let gate = Gate::from_path(root.join("fetch-fetched-cancel"));
     let fp = gate.at("fetch.fetched");
-    let mut settings_mut = (*detached_settings(&setup.home, &setup.checkout, Some(&fp))).clone();
+    let mut settings_mut = (*setup.with_failpoints(&fp)).clone();
     settings_mut.git = settings_mut.git.with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),

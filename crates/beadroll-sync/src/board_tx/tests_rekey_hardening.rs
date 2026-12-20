@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use beadroll_core::board::{ActorMeta, BoardOp, RetractState, ThreadStatus};
 use beadroll_core::id::EventId;
-use beadroll_git::{Cancel, Deadline, ObjectFormat};
+use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardStore, ForceMode, layout, load_board_projection_readonly};
 use beadroll_test_support::board::rewrite_board_segments;
 use beadroll_test_support::{Gate, wait_until};
@@ -12,23 +12,13 @@ use super::{
     BoardRekeyCompletion, BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::{
-    TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout, open_op,
-    reply_op,
-};
-use crate::board_sync::{BoardPublication, exchange_board, init_board};
+use crate::board_sync::tests_support::{TestDir, detached_settings, open_op, reply_op};
+use crate::board_sync::{BoardPublication, exchange_board};
 
 #[test]
 fn rekey_rotated_old_replica_crash_after_commit_still_allows_immediate_offline_write() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, setup) = dir.init_tx_board();
     let old_rep = init.store.initial_binding().replica;
     let actor = ActorMeta::named("alice");
 
@@ -73,7 +63,7 @@ fn rekey_rotated_old_replica_crash_after_commit_still_allows_immediate_offline_w
     .event_id;
 
     rewrite_board_segments(
-        &remote,
+        &setup.remote,
         "rotated remote segments",
         &[(old_rep.as_str(), &[&a_bytes, &b_bytes])],
     );
@@ -82,8 +72,8 @@ fn rekey_rotated_old_replica_crash_after_commit_still_allows_immediate_offline_w
     // during offline recovery so re-emitted C' is placed and an immediate offline write succeeds!
     let crash_store = BoardStore::open(
         detached_settings(
-            &home,
-            &checkout,
+            &setup.home,
+            &setup.checkout,
             Some("rekey.after-commit@nth(1)=error(IO)"),
         ),
         init.store.dir_name(),
@@ -128,14 +118,7 @@ fn rekey_rotated_old_replica_crash_after_commit_still_allows_immediate_offline_w
 #[test]
 fn rekey_post_commit_meta_flush_failure_returns_pending_merge() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, setup) = dir.init_tx_board();
     let actor = ActorMeta::named("alice");
     let offline = emit_board_event(
         &init.store,
@@ -150,8 +133,8 @@ fn rekey_post_commit_meta_flush_failure_returns_pending_merge() {
     // preserving the committed replica and reemitted mapping.
     let meta_fail_store = BoardStore::open(
         detached_settings(
-            &home,
-            &checkout,
+            &setup.home,
+            &setup.checkout,
             Some("dir-flush:meta.json@nth(1)=errno(EIO)"),
         ),
         init.store.dir_name(),
@@ -183,14 +166,7 @@ fn rekey_post_commit_meta_flush_failure_returns_pending_merge() {
 #[test]
 fn emit_board_event_rejects_cross_thread_reply_to_and_missing_targets_before_appending() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, _) = dir.init_tx_board();
     let actor = ActorMeta::named("alice");
 
     let t1 = emit_board_event(
@@ -270,19 +246,12 @@ fn emit_board_event_rejects_cross_thread_reply_to_and_missing_targets_before_app
 #[test]
 fn cancellation_during_first_segment_dir_flush_aborts_before_writing_bytes() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, setup) = dir.init_tx_board();
 
     let gate = Gate::from_path(dir.path().join("flush-gate"));
     let cancel = Arc::new(Cancel::new().unwrap());
     let fp = format!("dir-flush:000001.jsonl={}", gate.action());
-    let mut settings = (*detached_settings(&home, &checkout, Some(&fp))).clone();
+    let mut settings = (*setup.with_failpoints(&fp)).clone();
     settings.git = settings
         .git
         .with_deadline(Deadline::Never, Arc::clone(&cancel));
@@ -327,14 +296,7 @@ fn cancellation_during_first_segment_dir_flush_aborts_before_writing_bytes() {
 #[test]
 fn cancellation_at_rekey_before_commit_aborts_without_swapping_binding() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, setup) = dir.init_tx_board();
     let old_rep = init.store.initial_binding().replica;
     emit_board_event(
         &init.store,
@@ -348,7 +310,7 @@ fn cancellation_at_rekey_before_commit_aborts_without_swapping_binding() {
     let gate = Gate::from_path(dir.path().join("rekey-commit-gate"));
     let cancel = Arc::new(Cancel::new().unwrap());
     let fp = format!("rekey.before-commit={}", gate.action());
-    let mut settings = (*detached_settings(&home, &checkout, Some(&fp))).clone();
+    let mut settings = (*setup.with_failpoints(&fp)).clone();
     settings.git = settings
         .git
         .with_deadline(Deadline::Never, Arc::clone(&cancel));

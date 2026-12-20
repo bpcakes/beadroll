@@ -9,7 +9,7 @@ use beadroll_core::board::{
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::{Cancel, Deadline, ObjectFormat};
+use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardStore, ForceMode, load_board_projection_readonly};
 use beadroll_test_support::{Gate, wait_until};
 
@@ -19,10 +19,8 @@ use super::{
     mutate_board, plan_thread_status, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::{
-    TestDir, default_init_req, default_join_req, detached_settings, init_remote, init_sha1_checkout,
-};
-use crate::board_sync::{BoardPublication, init_board, join_board, pull_board};
+use crate::board_sync::tests_support::{TestDir, detached_settings};
+use crate::board_sync::{BoardPublication, pull_board};
 
 fn open_op(body: &str) -> BoardOp {
     BoardOp::ThreadOpen {
@@ -36,11 +34,7 @@ fn open_op(body: &str) -> BoardOp {
 #[test]
 fn concurrent_rekey_between_append_and_exchange_never_returns_confirmed_for_old_id() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let settings = detached_settings(&home, &checkout, None);
-    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (init, _) = dir.init_tx_board();
     let actor = ActorMeta::named("alice");
 
     // Step 1: Durably append event E on replica R1 (simulating append_under_ws_lock completing).
@@ -81,14 +75,7 @@ fn concurrent_rekey_between_append_and_exchange_never_returns_confirmed_for_old_
 #[test]
 fn interrupted_exchange_after_concurrent_rekey_downgrades_confirmed_to_unknown() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, setup) = dir.init_tx_board();
     let actor = ActorMeta::named("alice");
 
     // Step 1: Durably append event E on replica R1 offline.
@@ -112,8 +99,7 @@ fn interrupted_exchange_after_concurrent_rekey_downgrades_confirmed_to_unknown()
     // on cancellation; Writer A MUST downgrade Confirmed -> Unknown with SyncConflict warning!
     let gate = Gate::from_path(dir.path().join("push-gate"));
     let cancel = Arc::new(Cancel::new().unwrap());
-    let mut settings =
-        (*detached_settings(&home, &checkout, Some(&gate.at("push.after-ok")))).clone();
+    let mut settings = (*setup.with_failpoints(&gate.at("push.after-ok"))).clone();
     settings.git = settings
         .git
         .with_deadline(Deadline::Never, Arc::clone(&cancel));
@@ -177,14 +163,7 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
     // Real end-to-end check: block `git rev-parse --resolve-git-dir` on an unread FIFO until the
     // short git deadline fires; mutate_board must fail and append NOTHING.
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, setup) = dir.init_tx_board();
 
     let stall_fifo = dir.path().join("stall.fifo");
     assert!(
@@ -223,7 +202,7 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
     perms.set_mode(0o755);
     std::fs::set_permissions(&wrapper, perms).unwrap();
 
-    let mut stalled_settings = (*detached_settings(&home, &checkout, None)).clone();
+    let mut stalled_settings = (*detached_settings(&setup.home, &setup.checkout, None)).clone();
     let cur_path = std::env::var_os("PATH").unwrap_or_default();
     let mut paths = vec![fake_bin];
     paths.extend(std::env::split_paths(&cur_path));
@@ -261,20 +240,9 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
 #[test]
 fn online_noop_after_offline_mutation_publishes_pending_local_write() {
     let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home_a = dir.path().join("home-a");
-    let home_b = dir.path().join("home-b");
-    let init_a = init_board(
-        detached_settings(&home_a, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        detached_settings(&home_b, &checkout, None),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let setup = dir.tx_board_setup("home-a");
+    let init_a = setup.init();
+    let join_b = setup.join_home(&dir.peer_home());
     let actor = ActorMeta::named("alice");
 
     let opened = emit_board_event(
