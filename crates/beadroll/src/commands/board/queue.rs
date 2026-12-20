@@ -4,17 +4,26 @@ use beadroll_core::board::AwaitAnswerKind;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
+use beadroll_store::BoardSnoozes;
 
 use super::details::MessageView;
 use super::preview::kind_tone;
 use super::requests::{RequestViewer, read_for_viewer};
 use super::{
-    BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, ReadSnapshot,
-    display_thread_id, record_skipped_board, select_boards, u64_value,
+    BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PendingView,
+    ReadSnapshot, display_thread_id, record_skipped_board, select_boards, u64_value,
 };
 use crate::commands::{Failure, Line, OutputMode, Reply, Tone, counted};
 
+struct PendingResults {
+    view: PendingView,
+    rows: Vec<PendingRow>,
+    snoozed: usize,
+    unavailable: bool,
+}
+
 struct PendingRow {
+    until: Option<u64>,
     board: String,
     short_id: String,
     uid: EventId,
@@ -43,11 +52,21 @@ fn collect_board_pending(
     snap: &ReadSnapshot,
     viewer: &RequestViewer,
     kinds: &[String],
-    rows: &mut Vec<PendingRow>,
+    reminders: Option<&BoardSnoozes>,
+    results: &mut PendingResults,
 ) {
     let prefix = snap.binding.prefix.as_str();
     for item in snap.projection.pending_for(viewer.handle()) {
         if !kinds.is_empty() && !kinds.contains(&item.kind.to_ascii_lowercase()) {
+            continue;
+        }
+        let until = reminders.and_then(|state| state.until(&snap.projection, &item));
+        if until.is_some() {
+            results.snoozed += 1;
+            if results.view == PendingView::Active {
+                continue;
+            }
+        } else if results.view == PendingView::Snoozed && reminders.is_some() {
             continue;
         }
         let Some(thread) = snap.projection.thread(item.thread_uid) else {
@@ -63,7 +82,8 @@ fn collect_board_pending(
             .into_iter()
             .collect();
         let root = snap.projection.message(item.thread_uid);
-        rows.push(PendingRow {
+        results.rows.push(PendingRow {
+            until,
             board: alias.to_owned(),
             short_id,
             uid: item.thread_uid,
@@ -92,7 +112,12 @@ pub(crate) fn pending(
     let scope = selected.scope;
     let mut skipped = selected.skipped;
     let mut warnings = selected.warnings;
-    let mut rows: Vec<PendingRow> = Vec::new();
+    let mut results = PendingResults {
+        view: args.view,
+        rows: Vec::new(),
+        snoozed: 0,
+        unavailable: false,
+    };
     let mut board_names: Vec<String> = Vec::new();
     let mut freshness = Freshness::Fresh;
     let mut single_handle: Option<String> = None;
@@ -129,7 +154,21 @@ pub(crate) fn pending(
         if scope == BoardScope::Single {
             single_handle = Some(viewer.handle().to_owned());
         }
-        collect_board_pending(&board.alias, &snap, &viewer, &args.kinds, &mut rows);
+        let reminders = super::snooze::reminders(
+            board,
+            &viewer.identity.caller,
+            ctx.detached.clock.real_ms(),
+            &mut warnings,
+        );
+        results.unavailable |= reminders.is_none();
+        collect_board_pending(
+            &board.alias,
+            &snap,
+            &viewer,
+            &args.kinds,
+            reminders.as_ref(),
+            &mut results,
+        );
     }
 
     if board_names.is_empty()
@@ -138,7 +177,7 @@ pub(crate) fn pending(
         return Err(err);
     }
 
-    rows.sort_unstable_by(|a, b| {
+    results.rows.sort_unstable_by(|a, b| {
         a.kind_rank
             .cmp(&b.kind_rank)
             .then_with(|| a.earliest_at_ms.cmp(&b.earliest_at_ms))
@@ -147,7 +186,7 @@ pub(crate) fn pending(
     });
 
     let reply = render_pending_reply(
-        rows,
+        results,
         scope,
         board_names,
         single_handle.as_deref(),
@@ -158,13 +197,19 @@ pub(crate) fn pending(
 }
 
 fn render_pending_reply(
-    rows: Vec<PendingRow>,
+    results: PendingResults,
     scope: BoardScope,
     board_names: Vec<String>,
     single_handle: Option<&str>,
     freshness: Freshness,
     skipped: &[super::SkippedBoard],
 ) -> Reply {
+    let PendingResults {
+        view,
+        rows,
+        snoozed,
+        unavailable,
+    } = results;
     let mut lines = Vec::new();
     let count = rows.len();
     let item_values: Vec<Value> = rows
@@ -172,16 +217,25 @@ fn render_pending_reply(
         .map(|row| render_row(row, scope, &mut lines))
         .collect();
     if lines.is_empty() {
-        let msg = match single_handle {
-            Some(handle) => format!("No pending items awaiting {handle}."),
-            None => "No pending items across joined boards.".to_owned(),
+        let msg = match (view, single_handle) {
+            (PendingView::Snoozed, _) => "No snoozed requests.".to_owned(),
+            (PendingView::Active, _) if snoozed > 0 => "No active requests.".to_owned(),
+            (PendingView::Active, Some(handle)) => format!("No pending items awaiting {handle}."),
+            (PendingView::Active, None) => "No pending items across joined boards.".to_owned(),
         };
         lines.push(Line::from(msg));
     }
 
+    if view == PendingView::Active && snoozed > 0 {
+        lines.push(Line::from(format!(
+            "{snoozed} snoozed. Add --snoozed to review."
+        )));
+    }
     let fields = Fields::new()
         .with("items", item_values)
         .with("count", count as i64)
+        .with("snoozed", snoozed as i64)
+        .with_some("snoozes_unavailable", unavailable.then_some(true))
         .with("stale", freshness.is_stale());
     scope.reply(fields, lines, board_names, single_handle, skipped)
 }
@@ -198,6 +252,8 @@ fn render_row(row: PendingRow, scope: BoardScope, lines: &mut Vec<Line>) -> Valu
         .with("status", row.status)
         .with("earliest_at_ms", u64_value(row.earliest_at_ms))
         .with("earliest_at", event_time(row.earliest_at_ms))
+        .with_some("snoozed_until_ms", row.until.map(u64_value))
+        .with_some("snoozed_until", row.until.map(event_time))
         .with("requesters", row.requesters)
         .with("requests", row.requests)
         .with("handoffs", handoffs)
@@ -228,6 +284,12 @@ fn row_header(row: &PendingRow, scope: BoardScope) -> Line {
     if row.replies > 0 {
         let replies = counted(row.replies, "reply", "replies");
         header = header.with(Tone::Dim, format!("  ({replies})"));
+    }
+    if let Some(until) = row.until {
+        header = header.with(
+            Tone::Plain,
+            format!("  snoozed until {}", event_time(until)),
+        );
     }
     header
 }

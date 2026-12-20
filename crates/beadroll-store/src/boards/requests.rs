@@ -63,18 +63,7 @@ impl BoardRequestScope {
         tags: &[ActionableTag],
     ) -> BoardRequestTokens {
         let mut hash = self.0.clone();
-        let mut record = |kind: u8, id: EventId| {
-            hash.update([kind]);
-            hash.update(id.as_u128().to_be_bytes());
-            // Each ancestry digest covers the original event bytes and their transitive history.
-            hash.update(
-                projection
-                    .ancestry()
-                    .ancestry_digest(id)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
-        };
+        let mut record = |kind, id| include_event(&mut hash, projection, kind, id);
         for &id in &thread.message_order {
             record(b'm', id);
             if let Some(message) = projection.message(id) {
@@ -99,7 +88,25 @@ impl BoardRequestScope {
     }
 }
 
-fn include_tag(hash: &mut Sha256, tag: &ActionableTag) {
+pub(super) fn include_event(
+    hash: &mut Sha256,
+    projection: &BoardProjection,
+    kind: u8,
+    id: EventId,
+) {
+    hash.update([kind]);
+    hash.update(id.as_u128().to_be_bytes());
+    // Each ancestry digest covers the original event bytes and their transitive history.
+    hash.update(
+        projection
+            .ancestry()
+            .ancestry_digest(id)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+}
+
+pub(super) fn include_tag(hash: &mut Sha256, tag: &ActionableTag) {
     hash.update(tag.handoff.as_str());
     hash.update(tag.event_id.as_u128().to_be_bytes());
 }

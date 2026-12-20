@@ -191,8 +191,23 @@ pub(crate) struct ReadArgs {
     pub(crate) pull: PullMode,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PendingView {
+    Active,
+    Snoozed,
+}
+
+#[derive(Debug)]
+pub(crate) struct SnoozeArgs {
+    pub(crate) board: Option<String>,
+    pub(crate) as_handle: Option<OsString>,
+    pub(crate) thread_id: String,
+    pub(crate) duration: Option<Duration>,
+}
+
 #[derive(Debug)]
 pub(crate) struct PendingArgs {
+    pub(crate) view: PendingView,
     pub(crate) select: BoardSelect,
     pub(crate) as_handle: Option<OsString>,
     pub(crate) kinds: Vec<String>,

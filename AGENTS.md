@@ -131,6 +131,9 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
     `unassigned_unknown` (plus optional `unassigned_unknown_overflow_digest`), and per-thread
     `threads.<thread_uid>.heads` (each carrying transitive `ancestry_digest`),
     `deferred_retracted`, and `deferred_unknown` (plus optional per-thread overflow digests).
+  - `snoozes.json` (machine-local only, never pushed). This checksummed list holds up to
+    4,096 reminders scoped by store generation, caller and thread UID. Readers take no locks.
+    Updates hold `ws.lock` and replace the file atomically.
   - Disposable build-scoped caches outside Format 2: `board-projection` (single-file checksummed
     snapshot cache, un-fsynced atomic replacement under `ws.lock`), `hook-pull-attempt` (un-fsynced
     atomic pull-throttle timestamp for `bead board hook`), and `sync.git/` (`journal-memo`).

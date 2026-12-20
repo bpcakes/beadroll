@@ -17,8 +17,8 @@ use crate::commands::Failure;
 use crate::commands::board::{
     BoardAgent, BoardContext, BoardSelect, ChannelsArgs, ConfigArgs, FieldChange, HookArgs,
     InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs,
-    ListScope, OnboardArgs, PendingArgs, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs,
-    RekeyArgs, SearchArgs, WhoamiArgs, select_issues,
+    ListScope, OnboardArgs, PendingArgs, PendingView, PrimeArgs, PullMode, ReadArgs, ReadTarget,
+    RebindArgs, RekeyArgs, SearchArgs, SnoozeArgs, WhoamiArgs, select_issues,
 };
 
 pub(super) fn utf8(value: &OsStr, label: &str) -> Result<String, Failure> {
@@ -281,10 +281,37 @@ pub(super) fn parse_board_select(ns: &Namespace) -> Result<BoardSelect, Failure>
 
 pub(super) fn pending(ns: &Namespace) -> Result<PendingArgs, Failure> {
     Ok(PendingArgs {
+        view: if ns.flag("snoozed") {
+            PendingView::Snoozed
+        } else {
+            PendingView::Active
+        },
         select: parse_board_select(ns)?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         kinds: parse_kinds(ns)?,
         pull: pull_mode(ns),
+    })
+}
+
+pub(super) fn snooze(ns: &Namespace) -> Result<SnoozeArgs, Failure> {
+    let duration = if ns.flag("clear") {
+        None
+    } else {
+        let raw = required_text(ns, "duration", "--for")?;
+        let duration = super::duration::parse(&raw, "--for")?;
+        if duration.is_zero() {
+            return Err(Failure::new(
+                Code::Validation,
+                "--for must be greater than zero",
+            ));
+        }
+        Some(duration)
+    };
+    Ok(SnoozeArgs {
+        board: opt_text(ns, "board", "--board")?,
+        as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+        thread_id: required_text(ns, "thread_id", "THREAD_ID")?,
+        duration,
     })
 }
 
