@@ -23,7 +23,7 @@ use super::poll::{
 use super::setup::{PendingBoard, WaitBoardTarget};
 use crate::commands::Failure;
 use crate::commands::board::{
-    BoardContext, BoardScope, Freshness, PullMode, SkippedBoard, StreamMode,
+    BoardContext, BoardScope, Freshness, PullMode, SkippedBoard, StreamMode, WaitTimeout,
 };
 use recovery::retry_pending_boards;
 
@@ -52,6 +52,7 @@ pub(super) struct WatchSession {
     pub(super) pull_mode: PullMode,
     pub(super) interval: Duration,
     pub(super) overall_deadline: Deadline,
+    pub(super) timeout: WaitTimeout,
     pub(super) stream_mode: StreamMode,
     pub(super) skipped: Vec<SkippedBoard>,
     pub(super) next_wake_hint: Option<Duration>,
@@ -70,7 +71,21 @@ pub(super) fn wait_next_tick(session: &WatchSession) -> Result<(), Failure> {
         .map_or(session.interval, |hint| hint.min(session.interval));
     let wake = Deadline::after(sleep_for);
     let cancel = session.context.detached.git.cancellation().map(Arc::as_ref);
-    sleep_poll_interval(wake, session.overall_deadline, cancel)
+    sleep_poll_interval(wake, session.overall_deadline, cancel).map_err(|mut err| {
+        if err.code == Code::Timeout
+            && let WaitTimeout::Finite(duration) = session.timeout
+        {
+            let target = match &session.filter {
+                WaitFilter::All => "matching event".to_owned(),
+                WaitFilter::Inbox => "inbox event".to_owned(),
+                WaitFilter::Channel(ch) => format!("event in channel {ch}"),
+                WaitFilter::Thread { thread_uid, .. } => format!("event on thread {thread_uid}"),
+            };
+            err.message =
+                format!("board wait timed out after {duration:?} waiting for the next {target}");
+        }
+        err
+    })
 }
 
 pub(super) fn poll_session_boards(

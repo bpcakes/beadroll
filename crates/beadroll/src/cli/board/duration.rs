@@ -9,18 +9,15 @@ const MINUTE: u128 = 60 * SECOND;
 const HOUR: u128 = 60 * MINUTE;
 const DAY: u128 = 24 * HOUR;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Syntax {
-    Hook,
-    Wait,
-}
-
 pub(super) fn parse_hook(raw: &str) -> Result<Duration, Failure> {
-    parse(raw, "--timeout", Syntax::Hook)
-}
-
-pub(super) fn parse_wait(raw: &str, flag: &str) -> Result<Duration, Failure> {
-    parse(raw, flag, Syntax::Wait)
+    let duration = parse(raw, "--timeout")?;
+    if duration.is_zero() || duration > Duration::from_hours(24) {
+        return Err(Failure::new(
+            Code::Validation,
+            format!("--timeout {raw:?} must be greater than 0 and at most 24h"),
+        ));
+    }
+    Ok(duration)
 }
 
 fn take_while<'a>(rest: &mut &'a str, predicate: fn(&u8) -> bool) -> &'a str {
@@ -30,22 +27,15 @@ fn take_while<'a>(rest: &mut &'a str, predicate: fn(&u8) -> bool) -> &'a str {
     prefix
 }
 
-fn parse(raw: &str, flag: &str, syntax: Syntax) -> Result<Duration, Failure> {
-    let invalid = || match syntax {
-        Syntax::Hook => Failure::new(
-            Code::Usage,
-            format!("invalid {flag} {raw:?}: expected a positive duration such as 8s or 500ms"),
-        ),
-        Syntax::Wait => Failure::new(
+pub(super) fn parse(raw: &str, flag: &str) -> Result<Duration, Failure> {
+    let invalid = || {
+        Failure::new(
             Code::Validation,
             format!("invalid {flag} duration {raw:?}: expected e.g. 500ms, 15s, 30m, 1h, or 1m30s"),
-        ),
+        )
     };
-    let overflow = || match syntax {
-        Syntax::Hook => Failure::new(Code::Usage, format!("{flag} {raw:?} is out of range")),
-        Syntax::Wait => invalid(),
-    };
-
+    let overflow = || Failure::new(Code::Validation, format!("{flag} {raw:?} is out of range"));
+    let raw = raw.trim();
     let mut rest = raw;
     let mut total = 0u128;
     loop {
@@ -53,57 +43,40 @@ fn parse(raw: &str, flag: &str, syntax: Syntax) -> Result<Duration, Failure> {
         let whole = take_while(&mut rest, u8::is_ascii_digit);
         let fraction = if let Some(after_dot) = rest.strip_prefix('.') {
             rest = after_dot;
-            let digits = take_while(&mut rest, u8::is_ascii_digit);
-            if syntax == Syntax::Hook && digits.is_empty() {
-                return Err(invalid());
-            }
-            digits
+            take_while(&mut rest, u8::is_ascii_digit)
         } else {
             ""
         };
-        if whole.is_empty() && (fraction.is_empty() || syntax == Syntax::Hook) {
+        if whole.is_empty() && fraction.is_empty() {
             return Err(invalid());
         }
         let unit = take_while(&mut rest, u8::is_ascii_alphabetic);
-        let mut scale = match unit {
+        let scale = match unit {
             "" if first && rest.is_empty() => SECOND,
             "ms" => SECOND / 1000,
             "s" => SECOND,
             "m" => MINUTE,
             "h" => HOUR,
-            "d" if syntax == Syntax::Wait => DAY,
+            "d" => DAY,
             _ => return Err(invalid()),
         };
-        if syntax == Syntax::Hook && !rest.is_empty() {
-            return Err(invalid());
-        }
         if !whole.is_empty() {
             let number: u128 = whole.parse().map_err(|_| overflow())?;
             total = total
                 .checked_add(number.checked_mul(scale).ok_or_else(overflow)?)
                 .ok_or_else(overflow)?;
         }
-        // Wait truncates after nine digits. Hook uses every whole-nanosecond place.
-        for (index, digit) in fraction.bytes().enumerate() {
-            scale /= 10;
-            if scale == 0 || (syntax == Syntax::Wait && index == 9) {
-                break;
-            }
-            total = total
-                .checked_add(u128::from(digit - b'0') * scale)
-                .ok_or_else(overflow)?;
-        }
+        // Work from the least significant digit to keep fractional nanoseconds
+        // until they can no longer contribute, even for long decimal strings.
+        let nanos = fraction.bytes().rev().fold(0, |tail, digit| {
+            (u128::from(digit - b'0') * scale + tail) / 10
+        });
+        total = total.checked_add(nanos).ok_or_else(overflow)?;
         if rest.is_empty() {
             break;
         }
     }
 
-    if syntax == Syntax::Hook && !(1..=DAY).contains(&total) {
-        return Err(Failure::new(
-            Code::Usage,
-            format!("{flag} {raw:?} must be greater than 0 and at most 24h"),
-        ));
-    }
     let secs = u64::try_from(total / SECOND).map_err(|_| overflow())?;
     Ok(Duration::new(secs, (total % SECOND) as u32))
 }

@@ -1,20 +1,20 @@
 use beadroll_core::board::watch::{WaitFilter, WatchEvent, WatchEventPayload};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
 use crate::cli::{visible, visible_multiline};
 use crate::commands::board::{BoardScope, Freshness, SkippedBoard, u64_value};
-use crate::commands::{Failure, Line, Reply, Tone};
+use crate::commands::{Line, Reply, Tone};
 
-pub(super) fn event_type_name(payload: &WatchEventPayload) -> &'static str {
+fn event_label(payload: &WatchEventPayload) -> (&'static str, Tone) {
     match payload {
-        WatchEventPayload::Message { .. } => "message",
-        WatchEventPayload::Await { .. } => "await",
-        WatchEventPayload::Escalate { .. } => "escalate",
-        WatchEventPayload::Status { .. } => "status",
-        WatchEventPayload::Retract { .. } => "retract",
-        WatchEventPayload::Restore { .. } => "restore",
+        WatchEventPayload::Message { .. } => ("message", Tone::Plain),
+        WatchEventPayload::Await { .. } => ("await", Tone::Warning),
+        WatchEventPayload::Escalate { .. } => ("escalate", Tone::Urgent),
+        WatchEventPayload::Status { .. } => ("status", Tone::Strong),
+        WatchEventPayload::Retract { .. } => ("retract", Tone::Warning),
+        WatchEventPayload::Restore { .. } => ("restore", Tone::Strong),
     }
 }
 
@@ -28,7 +28,7 @@ pub(super) fn event_to_value(event: &WatchEvent) -> Value {
         .map(Value::from)
         .collect();
     let fields = Fields::new()
-        .with("type", event_type_name(&event.payload))
+        .with("type", event_label(&event.payload).0)
         .with("board", event.board_alias.as_str())
         .with("thread_id", event.thread_id.as_str())
         .with("thread_uid", event.thread_uid.to_string())
@@ -181,11 +181,6 @@ fn with_opt_reply_to(fields: Fields, reply_to: Option<&(String, EventId)>) -> Fi
     }
 }
 
-pub(super) fn encode_ndjson_line(event: &WatchEvent) -> Result<String, Failure> {
-    let val = event_to_value(event);
-    Ok(json::write(&val, Format::COMPACT)?)
-}
-
 pub(super) struct BatchReplyContext<'a> {
     pub(super) events: &'a [WatchEvent],
     pub(super) filter: &'a WaitFilter,
@@ -218,14 +213,12 @@ pub(super) fn render_batch_reply(ctx: BatchReplyContext<'_>) -> Reply {
 }
 
 fn push_event_lines(event: &WatchEvent, scope: BoardScope, lines: &mut Vec<Line>) {
-    let mut header = Line::toned(
-        Tone::Warning,
-        format!("[{}]", event_type_name(&event.payload)),
-    )
-    .with(Tone::Plain, " ")
-    .with(Tone::Id, &event.thread_id);
+    let (label, tone) = event_label(&event.payload);
+    let mut header = Line::toned(tone, format!("[{label}]"))
+        .with(Tone::Plain, " ")
+        .with(Tone::Id, &event.thread_id);
     if scope == BoardScope::Multi {
-        header = header.with(Tone::Dim, format!(" [{}]", event.board_alias));
+        header = header.with(Tone::Plain, format!(" [{}]", event.board_alias));
     }
     header = header.with(Tone::Strong, format!("  {}", visible(&event.channel)));
 
@@ -337,7 +330,7 @@ fn push_invalidation_lines(mut header: Line, event: &WatchEvent, lines: &mut Vec
 
 fn with_msg_id(header: Line, id: &str, thread_id: &str) -> Line {
     if id != thread_id {
-        header.with(Tone::Dim, format!("  ({id})"))
+        header.with(Tone::Id, format!("  ({id})"))
     } else {
         header
     }
@@ -366,7 +359,7 @@ fn push_body_lines(body: &str, lines: &mut Vec<Line>) {
 fn push_opt_reason(reason: Option<&str>, lines: &mut Vec<Line>) {
     if let Some(reason) = reason {
         lines.push(Line::toned(
-            Tone::Dim,
+            Tone::Plain,
             format!("  reason: {}", visible(reason)),
         ));
     }

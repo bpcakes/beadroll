@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::watch::WaitFilter;
-use beadroll_core::board::{BoardCaller, BoardProjection, TargetMatch};
+use beadroll_core::board::{BoardCaller, BoardProjection, TargetMatch, looks_like_thread_id};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
@@ -314,6 +314,20 @@ pub(super) fn resolve_wait_filter(
                 generation: board.binding.generation.clone(),
                 thread_uid: uid,
             }
+        }
+        WaitTarget::Auto(raw) if args.select == BoardSelect::All => {
+            if prepared
+                .iter()
+                .any(|board| looks_like_thread_id(&board.binding.prefix, raw))
+            {
+                return Err(Failure::new(
+                    Code::Usage,
+                    format!(
+                        "{raw:?} looks like a thread ID; specify --board ALIAS or use --channel {raw} with --all-boards"
+                    ),
+                ));
+            }
+            WaitFilter::Channel(raw.clone())
         }
         WaitTarget::Auto(raw) => {
             let Some(board) = prepared.first() else {

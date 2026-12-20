@@ -1,13 +1,14 @@
 #[cfg(test)]
 mod tests;
 
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use beadroll_core::code::Code;
+use beadroll_core::json::{self, Format, Value};
 use beadroll_git::{Deadline, Env};
 use rustix::event::PollFlags;
 use rustix::fs::FileType;
@@ -312,6 +313,7 @@ impl BoundedStderr {
 
 struct StdoutSink {
     git_env: Env,
+    format: Format,
     stdout_writer: Option<CancellableFdWriter>,
     warnings: BoundedStderr,
 }
@@ -337,10 +339,9 @@ fn write_stdout(
 }
 
 impl StreamSink for StdoutSink {
-    fn write_line(&mut self, line: &str) -> Result<StreamWrite, Failure> {
-        let mut bytes = Vec::with_capacity(line.len() + 1);
-        bytes.extend_from_slice(line.as_bytes());
-        write_stdout(&mut self.stdout_writer, &self.git_env, bytes)
+    fn write_event(&mut self, event: Value) -> Result<StreamWrite, Failure> {
+        let line = json::write(&event, self.format)?;
+        write_stdout(&mut self.stdout_writer, &self.git_env, line.into_bytes())
     }
 
     fn warn(&mut self, warning: &Failure) {
@@ -355,6 +356,10 @@ pub(crate) fn run_stream(
 ) -> Result<(), Failure> {
     let git_env = streamed.git_env().clone();
     let mut sink = StdoutSink {
+        format: Format {
+            ascii: io::stdout().is_terminal(),
+            ..Format::COMPACT
+        },
         warnings: BoundedStderr::new(git_env.clone(), output, stderr_color),
         git_env,
         stdout_writer: None,

@@ -7,7 +7,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use super::Page;
 use crate::cli::paint::When;
-use crate::cli::spec::{ArgSpec, CommandSpec, Nargs, find_in};
+use crate::cli::spec::{ArgSpec, BoardCommand, CommandId, CommandSpec, Nargs, find_in};
 use crate::commands::OutputMode;
 
 pub(in crate::cli) struct GlobalSpec {
@@ -109,7 +109,9 @@ pub(super) fn globals_from(matches: &ArgMatches) -> Globals {
         chain.push(sub);
         current = sub;
     }
-    let output = if chain.iter().any(|m| m.get_flag("json")) {
+    let output = if chain.iter().any(|m| m.get_flag("json"))
+        || matches!(current.try_get_one::<bool>("stream"), Ok(Some(true)))
+    {
         OutputMode::Json
     } else {
         OutputMode::Human
@@ -139,6 +141,7 @@ pub(super) fn scan_fallback_in(
     let mut page = Page::Top;
     let mut path: Vec<&'static CommandSpec> = Vec::new();
     let mut help_seen = false;
+    let mut stream_seen = false;
     let mut globals = Globals::default();
     let mut index = 0;
     while index < args.len() {
@@ -170,6 +173,9 @@ pub(super) fn scan_fallback_in(
                 index += 1;
             }
             Some(active) => {
+                if active.id == CommandId::BoardSub(BoardCommand::Wait) && token == "--stream" {
+                    stream_seen = true;
+                }
                 if let Some(arg) = value_arg(active, token) {
                     let consumed = consumes_next(arg, args.get(index + 1).map(OsString::as_os_str));
                     index += usize::from(consumed) + 1;
@@ -189,6 +195,9 @@ pub(super) fn scan_fallback_in(
                 }
             }
         }
+    }
+    if stream_seen && !help_seen {
+        globals.output = OutputMode::Json;
     }
     (page, globals)
 }

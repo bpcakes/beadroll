@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use beadroll_core::board::is_valid_board_channel;
 use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
 
 use super::args::{opt_text, parse_board_select, pull_mode};
-use super::duration::parse_wait;
+use super::duration::parse as parse_duration;
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{BoardSelect, StreamMode, WaitArgs, WaitTarget, WaitTimeout};
@@ -16,7 +17,7 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(super) fn wait(ns: &Namespace) -> Result<WaitArgs, Failure> {
     let select = parse_board_select(ns)?;
-    let mut target = parse_wait_target(ns)?;
+    let target = parse_wait_target(ns)?;
     let after = parse_after(ns)?;
     let cursor_file = parse_cursor_file(ns)?;
     let timeout = match opt_text(ns, "timeout", "--timeout")? {
@@ -40,31 +41,13 @@ pub(super) fn wait(ns: &Namespace) -> Result<WaitArgs, Failure> {
                 "--after requires a single thread target and cannot be used with --all-boards",
             ));
         }
-        match target {
-            WaitTarget::Thread(_) => {
-                return Err(Failure::new(
-                    Code::Usage,
-                    "--thread cannot be used with --all-boards; specify --board ALIAS",
-                ));
+        match &target {
+            WaitTarget::Thread(_) => return Err(single_board_required()),
+            WaitTarget::Auto(raw) if EventId::parse(raw).is_some() => {
+                return Err(single_board_required());
             }
-            WaitTarget::Auto(raw) => {
-                if raw.contains('/') {
-                    if !is_valid_board_channel(&raw) {
-                        return Err(Failure::new(
-                            Code::InvalidChannel,
-                            format!("invalid channel name {raw:?}"),
-                        ));
-                    }
-                    target = WaitTarget::Channel(raw);
-                } else {
-                    return Err(Failure::new(
-                        Code::Usage,
-                        "positional TARGET without '/' cannot be used with --all-boards; pass \
-                         --channel CH or --board ALIAS",
-                    ));
-                }
-            }
-            WaitTarget::All | WaitTarget::Inbox | WaitTarget::Channel(_) => {}
+            WaitTarget::Auto(raw) => validate_channel(raw)?,
+            _ => {}
         }
     }
 
@@ -112,6 +95,23 @@ pub(super) fn wait(ns: &Namespace) -> Result<WaitArgs, Failure> {
     })
 }
 
+fn single_board_required() -> Failure {
+    Failure::new(
+        Code::Usage,
+        "watching a thread requires a single board; specify --board ALIAS instead of --all-boards",
+    )
+}
+
+fn validate_channel(channel: &str) -> Result<(), Failure> {
+    if !is_valid_board_channel(channel) {
+        return Err(Failure::new(
+            Code::InvalidChannel,
+            format!("invalid channel name {channel:?}"),
+        ));
+    }
+    Ok(())
+}
+
 fn parse_wait_target(ns: &Namespace) -> Result<WaitTarget, Failure> {
     let raw_target = opt_text(ns, "target", "TARGET")?;
     let channel = opt_text(ns, "channel", "--channel")?;
@@ -126,12 +126,7 @@ fn parse_wait_target(ns: &Namespace) -> Result<WaitTarget, Failure> {
             Ok(WaitTarget::Auto(raw))
         }
         (None, Some(ch), None, false) => {
-            if !is_valid_board_channel(&ch) {
-                return Err(Failure::new(
-                    Code::InvalidChannel,
-                    format!("invalid channel name {ch:?}"),
-                ));
-            }
+            validate_channel(&ch)?;
             Ok(WaitTarget::Channel(ch))
         }
         (None, None, Some(id), false) => {
@@ -177,7 +172,7 @@ fn parse_timeout(raw: &str) -> Result<WaitTimeout, Failure> {
     if trimmed.eq_ignore_ascii_case("inf") {
         return Ok(WaitTimeout::Infinite);
     }
-    let duration = parse_wait(trimmed, "--timeout")?;
+    let duration = parse_duration(trimmed, "--timeout")?;
     if duration.is_zero() {
         return Err(Failure::new(
             Code::Validation,
@@ -195,7 +190,7 @@ fn parse_interval(raw: &str) -> Result<Duration, Failure> {
             "--interval must be a finite duration greater than zero",
         ));
     }
-    let duration = parse_wait(trimmed, "--interval")?;
+    let duration = parse_duration(trimmed, "--interval")?;
     if duration.is_zero() {
         return Err(Failure::new(
             Code::Validation,
@@ -221,22 +216,26 @@ mod tests {
             ("1d", 86_400_000),
             (".5s", 500),
             ("1.s", 1_000),
-            ("0.0000000001m", 0),
+            (" 5s ", 5_000),
         ] {
             for flag in ["--timeout", "--interval"] {
                 assert_eq!(
-                    parse_wait(text, flag).unwrap(),
+                    parse_duration(text, flag).unwrap(),
                     Duration::from_millis(millis),
                     "{flag} {text}"
                 );
             }
         }
+        assert_eq!(
+            parse_interval("0.0000000001m").unwrap(),
+            Duration::from_nanos(6)
+        );
         assert_eq!(parse_interval(" 1m30s ").unwrap(), Duration::from_secs(90));
         assert_eq!(parse_timeout("inf").unwrap(), WaitTimeout::Infinite);
         assert_eq!(parse_timeout("INF").unwrap(), WaitTimeout::Infinite);
 
-        for bad in ["", "-5s", "10x", "1m30", "abc", ".", "1.2.3s", "5s "] {
-            assert!(parse_wait(bad, "--timeout").is_err(), "{bad:?}");
+        for bad in ["", "-5s", "10x", "1m30", "abc", ".", "1.2.3s", "5 s"] {
+            assert!(parse_duration(bad, "--timeout").is_err(), "{bad:?}");
         }
         assert_eq!(parse_interval("0").unwrap_err().code, Code::Validation);
         assert_eq!(parse_interval("0ms").unwrap_err().code, Code::Validation);

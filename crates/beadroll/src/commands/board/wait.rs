@@ -26,7 +26,7 @@ use cursor_file::{
 use poll::{
     BackoffKind, PollContext, check_wait_limits, is_fatal_limit_error, open_board_with_limits,
 };
-use render::{BatchReplyContext, encode_ndjson_line, render_batch_reply};
+use render::{BatchReplyContext, event_to_value, render_batch_reply};
 use session::{
     TrackedBoard, WatchSession, apply_silent_updates, build_batch_commits, collect_session_events,
     commit_flushed_event, poll_session_boards, wait_next_tick,
@@ -116,6 +116,7 @@ pub(crate) fn wait(
         pull_mode: args.pull,
         interval: args.interval,
         overall_deadline,
+        timeout: args.timeout,
         stream_mode: args.stream,
         skipped: init.skipped,
         next_wake_hint: init.next_wake_hint,
@@ -410,8 +411,7 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
             DeliveryCache::default()
         };
         for event in collected.events {
-            let line = encode_ndjson_line(&event)?;
-            match sink.write_line(&line)? {
+            match sink.write_event(event_to_value(&event))? {
                 StreamWrite::Closed => return Ok(()),
                 StreamWrite::Written => {
                     let now = session.context.detached.clock.real_ms();

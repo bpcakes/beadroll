@@ -383,11 +383,12 @@ mod tests {
             Duration::from_nanos(6)
         );
         assert_eq!(parse_hook("24h").unwrap(), Duration::from_hours(24));
+        assert_eq!(parse_hook(" 1d ").unwrap(), Duration::from_hours(24));
+        assert_eq!(parse_hook("1m30s").unwrap(), Duration::from_secs(90));
+        assert_eq!(parse_hook(".5s").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse_hook("1.s").unwrap(), Duration::from_secs(1));
         for bad in [
-            ".5s",
-            "1.s",
-            "1m30s",
-            "1d",
+            "1d1ms",
             "24.00000001h",
             "10m1",
             "1μs",
@@ -400,11 +401,14 @@ mod tests {
             "inf",
             "nan",
             "8x",
-            " 8s",
-            "8s ",
+            "8 s",
             "9999999999999s",
         ] {
-            assert_eq!(parse_hook(bad).unwrap_err().code, Code::Usage, "{bad:?}");
+            assert_eq!(
+                parse_hook(bad).unwrap_err().code,
+                Code::Validation,
+                "{bad:?}"
+            );
         }
     }
 }
