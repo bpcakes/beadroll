@@ -9,7 +9,7 @@ use beadroll_sync::{
 
 use super::{
     BoardCommandOutput, BoardContext, RekeyArgs, SyncArgs, WhoamiArgs, derive_identity,
-    publication_name, select_board, string_warnings, u64_value,
+    publication_name, select_board, u64_value,
 };
 use crate::commands::{ExitKind, Failure, Line, Reply, Tone};
 
@@ -26,8 +26,7 @@ pub(crate) fn sync(ctx: &BoardContext, args: SyncArgs) -> Result<BoardCommandOut
     let mut validator = BoardStateValidator::new();
     match exchange_board(&selected.store, &mut validator, None, Deadline::Never) {
         Ok(outcome) => {
-            let warnings = string_warnings(&outcome.warnings);
-            let mut fields = Fields::new()
+            let fields = Fields::new()
                 .with("alias", selected.alias.as_str())
                 .with("workspace", outcome.binding.workspace.as_str())
                 .with("publication", publication_name(outcome.publication))
@@ -36,13 +35,8 @@ pub(crate) fn sync(ctx: &BoardContext, args: SyncArgs) -> Result<BoardCommandOut
                 .with("attempts", i64::from(outcome.attempts))
                 .with("tip", outcome.tip.as_str())
                 .with("repacked", outcome.repacked)
-                .with("forks", outcome.forks.clone());
-            if let Some(rebuilt) = &outcome.rebuilt {
-                fields = fields.with("rebuilt", rebuilt.as_str());
-            }
-            if !outcome.warnings.is_empty() {
-                fields = fields.with("warnings", outcome.warnings.clone());
-            }
+                .with("forks", outcome.forks.clone())
+                .with_some("rebuilt", outcome.rebuilt.as_deref());
             let mut lines = vec![
                 Line::toned(Tone::Done, "✓")
                     .with(Tone::Plain, " Synced board ")
@@ -70,9 +64,10 @@ pub(crate) fn sync(ctx: &BoardContext, args: SyncArgs) -> Result<BoardCommandOut
                     format!("  rebuilt sync.git: {rebuilt}"),
                 ));
             }
-            Ok(BoardCommandOutput::with_warnings(
-                Reply::new(fields.into_value(), lines),
-                warnings,
+            Ok(BoardCommandOutput::with_config_warnings(
+                fields,
+                lines,
+                outcome.warnings,
             ))
         }
         Err(fail) => Err(sync_failure(&selected.alias, *fail)),
@@ -81,19 +76,13 @@ pub(crate) fn sync(ctx: &BoardContext, args: SyncArgs) -> Result<BoardCommandOut
 
 fn sync_failure(alias: &str, fail: BoardExchangeFailure) -> Failure {
     let mut failure = Failure::from(fail.error);
-    let mut details = Fields::new()
+    let details = Fields::new()
         .with("alias", alias)
         .with("publication", publication_name(fail.publication))
-        .with("pulled", fail.pulled);
-    if !fail.forks.is_empty() {
-        details = details.with("forks", fail.forks.clone());
-    }
-    if let Some(rebuilt) = &fail.rebuilt {
-        details = details.with("rebuilt", rebuilt.as_str());
-    }
-    if !fail.warnings.is_empty() {
-        details = details.with("warnings", fail.warnings.clone());
-    }
+        .with("pulled", fail.pulled)
+        .with_non_empty("forks", fail.forks)
+        .with_some("rebuilt", fail.rebuilt)
+        .with_non_empty("warnings", fail.warnings.clone());
     let suffix = match fail.publication {
         BoardPublication::Confirmed => {
             " (push confirmed on remote; local cleanup or acknowledgment did not complete)"
@@ -129,8 +118,7 @@ fn sync_failure(alias: &str, fail: BoardExchangeFailure) -> Failure {
 pub(crate) fn rekey(ctx: &BoardContext, args: RekeyArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
     let outcome = rekey_board(&selected.store, args.force, Deadline::Never)?;
-    let warnings = string_warnings(&outcome.warnings);
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("alias", selected.alias.as_str())
         .with("workspace", outcome.binding.workspace.as_str())
         .with("old_replica", outcome.old_replica.as_str())
@@ -142,13 +130,8 @@ pub(crate) fn rekey(ctx: &BoardContext, args: RekeyArgs) -> Result<BoardCommandO
         .with("quarantined", outcome.quarantined.len() as i64)
         .with("pulled", outcome.pulled)
         .with("repacked", outcome.repacked)
-        .with("forks", outcome.forks.clone());
-    if let Some(rebuilt) = &outcome.rebuilt {
-        fields = fields.with("rebuilt", rebuilt.as_str());
-    }
-    if !outcome.warnings.is_empty() {
-        fields = fields.with("warnings", outcome.warnings.clone());
-    }
+        .with("forks", outcome.forks)
+        .with_some("rebuilt", outcome.rebuilt);
     let mut lines = vec![
         Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Rekeyed board ")
@@ -175,9 +158,10 @@ pub(crate) fn rekey(ctx: &BoardContext, args: RekeyArgs) -> Result<BoardCommandO
             ),
         ));
     }
-    Ok(BoardCommandOutput::with_warnings(
-        Reply::new(fields.into_value(), lines),
-        warnings,
+    Ok(BoardCommandOutput::with_config_warnings(
+        fields,
+        lines,
+        outcome.warnings,
     ))
 }
 
@@ -206,17 +190,6 @@ pub(crate) fn whoami(ctx: &BoardContext, args: WhoamiArgs) -> Result<BoardComman
         .with("ownership", ownership)
         .with("terminal", terminal)
         .with("replica", replica.as_str());
-    if let Some(agent) = &identity.actor.agent {
-        fields = fields.with("agent", agent.as_str());
-    }
-    if let Some(thread) = &identity.actor.thread {
-        fields = fields.with("thread", thread.as_str());
-    }
-    if let Some(project) = &identity.project {
-        fields = fields.with("project", project.as_str());
-    }
-    let result = fields.into_value();
-
     let mut lines = vec![
         Line::toned(Tone::Plain, "You are ")
             .with(Tone::Who, &identity.actor.name)
@@ -229,17 +202,21 @@ pub(crate) fn whoami(ctx: &BoardContext, args: WhoamiArgs) -> Result<BoardComman
             ),
     ];
     let mut details = Vec::new();
-    if let Some(agent) = &identity.actor.agent {
-        details.push(format!("agent {agent}"));
-    }
-    if let Some(thread) = &identity.actor.thread {
-        details.push(format!("thread {thread}"));
-    }
-    if let Some(project) = &identity.project {
-        details.push(format!("project {project}"));
+    for (key, value) in [
+        ("agent", identity.actor.agent.as_deref()),
+        ("thread", identity.actor.thread.as_deref()),
+        ("project", identity.project.as_deref()),
+    ] {
+        if let Some(value) = value {
+            fields.set(key, value);
+            details.push(format!("{key} {value}"));
+        }
     }
     details.push(format!("terminal {terminal}"));
     lines.push(Line::toned(Tone::Dim, format!("  {}", details.join(" · "))));
 
-    Ok(BoardCommandOutput::ok(Reply::new(result, lines)))
+    Ok(BoardCommandOutput::ok(Reply::new(
+        fields.into_value(),
+        lines,
+    )))
 }

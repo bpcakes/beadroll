@@ -18,7 +18,9 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use beadroll_core::board::BoardProjection;
 use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_git::{Deadline, display_remote_text, redact_urls_in_text};
 use beadroll_store::{
@@ -49,7 +51,7 @@ pub(crate) use types::{
 pub(crate) use wait::wait;
 pub(crate) use write::{post, reply, update_awaiting};
 
-use super::{ExitKind, Failure, Outcome, Reply, Streamed};
+use super::{ExitKind, Failure, Line, Outcome, Reply, Streamed};
 
 const READ_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -73,6 +75,15 @@ impl BoardCommandOutput {
         }
     }
 
+    fn with_config_warnings(fields: Fields, lines: Vec<Line>, messages: Vec<String>) -> Self {
+        let warnings = messages
+            .iter()
+            .map(|message| Failure::new(Code::Config, message.clone()))
+            .collect();
+        let fields = fields.with_non_empty("warnings", messages);
+        Self::with_warnings(Reply::new(fields.into_value(), lines), warnings)
+    }
+
     pub(crate) fn stream(streamed: Streamed, warnings: Vec<Failure>) -> Self {
         Self {
             outcome: Outcome::Stream(streamed),
@@ -80,6 +91,18 @@ impl BoardCommandOutput {
             output_deadline: Deadline::Never,
         }
     }
+}
+
+fn display_thread_id(projection: &BoardProjection, prefix: &str, uid: EventId) -> String {
+    projection
+        .thread_short_id(prefix, uid)
+        .unwrap_or_else(|| uid.to_string())
+}
+
+fn display_message_id(projection: &BoardProjection, prefix: &str, uid: EventId) -> String {
+    projection
+        .message_short_id(prefix, uid)
+        .unwrap_or_else(|| uid.to_string())
 }
 
 pub(crate) fn publication_name(pub_state: BoardPublication) -> &'static str {
@@ -207,17 +230,37 @@ pub(crate) fn record_skipped_board(
     Ok(())
 }
 
-pub(crate) fn skipped_to_values(skipped: &[SkippedBoard]) -> Vec<Value> {
-    skipped
-        .iter()
-        .map(|entry| {
-            Fields::new()
-                .with("board", entry.board.as_str())
-                .with("code", entry.code.as_str())
-                .with("message", entry.message.as_str())
-                .into_value()
-        })
-        .collect()
+impl BoardScope {
+    fn reply(
+        self,
+        mut fields: Fields,
+        lines: Vec<Line>,
+        board_names: Vec<String>,
+        single_handle: Option<&str>,
+        skipped: &[SkippedBoard],
+    ) -> Reply {
+        if self == Self::Multi {
+            fields = fields.with("boards", board_names);
+        } else if let Some(board) = board_names.into_iter().next() {
+            fields = fields
+                .with("board", board)
+                .with_some("handle", single_handle);
+        }
+        let skipped = skipped
+            .iter()
+            .map(|entry| {
+                Fields::new()
+                    .with("board", entry.board.as_str())
+                    .with("code", entry.code.as_str())
+                    .with("message", entry.message.as_str())
+                    .into_value()
+            })
+            .collect();
+        Reply::new(
+            fields.with_non_empty("skipped", skipped).into_value(),
+            lines,
+        )
+    }
 }
 
 pub(crate) fn select_boards(
@@ -418,11 +461,4 @@ pub(crate) fn binding_fields(
                 .map_or(Value::Null, Value::from),
         )
         .with("default", default_mark == DefaultMark::Default)
-}
-
-pub(crate) fn string_warnings(messages: &[String]) -> Vec<Failure> {
-    messages
-        .iter()
-        .map(|msg| Failure::new(Code::Config, msg.clone()))
-        .collect()
 }

@@ -8,7 +8,7 @@ use beadroll_core::time::event_time;
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PullFallbackNotice,
-    ReadSnapshot, record_skipped_board, select_boards, skipped_to_values, u64_value,
+    ReadSnapshot, display_thread_id, record_skipped_board, select_boards, u64_value,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Failure, Line, Reply, Tone};
@@ -63,10 +63,7 @@ fn collect_board_pending(
         let Some(thread) = snap.projection.thread(item.thread_uid) else {
             continue;
         };
-        let short_id = snap
-            .projection
-            .thread_short_id(prefix, item.thread_uid)
-            .unwrap_or_else(|| item.thread_uid.to_string());
+        let short_id = display_thread_id(&snap.projection, prefix, item.thread_uid);
         let requesters: Vec<String> = item
             .actionable
             .tags
@@ -164,7 +161,7 @@ pub(crate) fn pending(
     let reply = render_pending_reply(
         &rows,
         scope,
-        &board_names,
+        board_names,
         single_handle.as_deref(),
         freshness,
         &skipped,
@@ -175,7 +172,7 @@ pub(crate) fn pending(
 fn render_pending_reply(
     rows: &[PendingRow],
     scope: BoardScope,
-    board_names: &[String],
+    board_names: Vec<String>,
     single_handle: Option<&str>,
     freshness: Freshness,
     skipped: &[super::SkippedBoard],
@@ -193,27 +190,16 @@ fn render_pending_reply(
         lines.push(Line::toned(Tone::Dim, msg));
     }
 
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("items", item_values)
         .with("count", rows.len() as i64)
         .with("stale", freshness.is_stale());
-    if scope == BoardScope::Multi {
-        fields = fields.with("boards", board_names.to_vec());
-    } else if let Some(board) = board_names.first() {
-        fields = fields.with("board", board.as_str());
-        if let Some(handle) = single_handle {
-            fields = fields.with("handle", handle);
-        }
-    }
-    if !skipped.is_empty() {
-        fields = fields.with("skipped", skipped_to_values(skipped));
-    }
-    Reply::new(fields.into_value(), lines)
+    scope.reply(fields, lines, board_names, single_handle, skipped)
 }
 
 fn row_to_value(row: &PendingRow) -> Value {
     let handoffs: Vec<Value> = row.handoffs.iter().copied().map(Value::from).collect();
-    let mut fields = Fields::new()
+    Fields::new()
         .with("board", row.board.as_str())
         .with("id", row.short_id.as_str())
         .with("uid", row.uid.to_string())
@@ -225,11 +211,9 @@ fn row_to_value(row: &PendingRow) -> Value {
         .with("requesters", row.requesters.clone())
         .with("handoffs", handoffs)
         .with("replies", row.replies as i64)
-        .with("body", row.body.as_deref().map_or(Value::Null, Value::from));
-    if let Some(author) = &row.author {
-        fields = fields.with("author", author.as_str());
-    }
-    fields.into_value()
+        .with("body", row.body.as_deref().map_or(Value::Null, Value::from))
+        .with_some("author", row.author.as_deref())
+        .into_value()
 }
 
 fn push_row_lines(row: &PendingRow, scope: BoardScope, lines: &mut Vec<Line>) {

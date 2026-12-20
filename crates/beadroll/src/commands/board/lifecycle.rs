@@ -6,11 +6,12 @@ use beadroll_store::ForceMode;
 use beadroll_sync::{BoardTxPlan, plan_thread_status};
 
 use super::write::{
-    ensure_unretracted_root, execute_board_write, resolve_message_in_tx, resolve_thread_in_tx,
-    write_warnings,
+    ExecutedBoardWrite, ensure_unretracted_root, execute_board_write, resolve_message_in_tx,
+    resolve_thread_in_tx,
 };
 use super::{
-    BoardCommandOutput, BoardContext, RetractArgs, StatusTransitionArgs, publication_name,
+    BoardCommandOutput, BoardContext, RetractArgs, StatusTransitionArgs, display_message_id,
+    display_thread_id, publication_name,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -50,9 +51,7 @@ fn transition_status(
             let prefix = binding.prefix.as_str();
             let thread_uid = resolve_thread_in_tx(proj, prefix, &args.thread_id)?;
             ensure_unretracted_root(proj, prefix, thread_uid)?;
-            let thread_short = proj
-                .thread_short_id(prefix, thread_uid)
-                .unwrap_or_else(|| thread_uid.to_string());
+            let thread_short = display_thread_id(proj, prefix, thread_uid);
             match plan_thread_status(proj, thread_uid, target_status, args.reason.clone())
                 .map_err(Failure::from)?
             {
@@ -67,32 +66,19 @@ fn transition_status(
         },
     )?;
 
-    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
     let changed = executed.outcome.event_id.is_some();
-    let (thread_uid, thread_short) = executed.outcome.value;
+    let (thread_uid, thread_short) = &executed.outcome.value;
 
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("board", executed.selected.alias.as_str())
         .with("thread_id", thread_short.as_str())
         .with("thread_uid", thread_uid.to_string())
-        .with("status", target_status.as_str())
-        .with("changed", changed)
-        .with(
-            "event_id",
-            executed.outcome.event_id.map(|id| id.to_string()),
-        )
-        .with(
-            "publication",
-            publication_name(executed.outcome.publication),
-        );
-    if changed && let Some(reason) = &args.reason {
-        fields = fields.with("reason", reason.as_str());
-    }
+        .with("status", target_status.as_str());
 
     let line = if changed {
         Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, format!(" {verb} "))
-            .with(Tone::Id, &thread_short)
+            .with(Tone::Id, thread_short)
     } else {
         Line::toned(
             Tone::Dim,
@@ -102,10 +88,28 @@ fn transition_status(
             ),
         )
     };
-    Ok(BoardCommandOutput::with_warnings(
+    Ok(transition_reply(&executed, fields, line, args.reason))
+}
+
+fn transition_reply<T>(
+    executed: &ExecutedBoardWrite<T>,
+    fields: Fields,
+    line: Line,
+    reason: Option<String>,
+) -> BoardCommandOutput {
+    let event_id = executed.outcome.event_id;
+    let fields = fields
+        .with("changed", event_id.is_some())
+        .with("event_id", event_id.map(|id| id.to_string()))
+        .with(
+            "publication",
+            publication_name(executed.outcome.publication),
+        )
+        .with_some("reason", event_id.and(reason));
+    BoardCommandOutput::with_warnings(
         Reply::new(fields.into_value(), vec![line]),
-        warnings,
-    ))
+        executed.warnings(),
+    )
 }
 
 struct PlannedRetract {
@@ -136,12 +140,8 @@ fn plan_retract_in_tx(
             format!("message not found: {}", input.msg_raw),
         ));
     };
-    let msg_short = proj
-        .message_short_id(prefix, msg_uid)
-        .unwrap_or_else(|| msg_uid.to_string());
-    let thread_short = proj
-        .thread_short_id(prefix, msg.thread_uid)
-        .unwrap_or_else(|| msg.thread_uid.to_string());
+    let msg_short = display_message_id(proj, prefix, msg_uid);
+    let thread_short = display_thread_id(proj, prefix, msg.thread_uid);
     if msg.actor.name != input.caller_name && input.force == ForceMode::Safe {
         let action_verb = if input.target_state.is_retracted() {
             "retract"
@@ -202,30 +202,17 @@ pub(crate) fn retract(
         },
     )?;
 
-    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
     let changed = executed.outcome.event_id.is_some();
-    let planned = executed.outcome.value;
+    let planned = &executed.outcome.value;
 
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("board", executed.selected.alias.as_str())
         .with("id", planned.msg_short.as_str())
         .with("uid", planned.msg_uid.to_string())
         .with("thread_id", planned.thread_short.as_str())
         .with("thread_uid", planned.thread_uid.to_string())
         .with("is_root", planned.is_root)
-        .with("retracted", target_state.is_retracted())
-        .with("changed", changed)
-        .with(
-            "event_id",
-            executed.outcome.event_id.map(|id| id.to_string()),
-        )
-        .with(
-            "publication",
-            publication_name(executed.outcome.publication),
-        );
-    if changed && let Some(reason) = &args.reason {
-        fields = fields.with("reason", reason.as_str());
-    }
+        .with("retracted", target_state.is_retracted());
 
     let line = match (changed, target_state) {
         (true, RetractState::Retracted) => Line::toned(Tone::Done, "✓")
@@ -243,8 +230,5 @@ pub(crate) fn retract(
             format!("Message {} is already active", planned.msg_short),
         ),
     };
-    Ok(BoardCommandOutput::with_warnings(
-        Reply::new(fields.into_value(), vec![line]),
-        warnings,
-    ))
+    Ok(transition_reply(&executed, fields, line, args.reason))
 }

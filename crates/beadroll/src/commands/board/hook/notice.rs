@@ -2,6 +2,7 @@ use beadroll_core::board::{BoardProjection, InboxPlan};
 use beadroll_core::json::{self, Fields, Format};
 
 use super::BoardAgent;
+use crate::commands::board::display_thread_id;
 
 pub(super) const MAX_NOTICE_BYTES: usize = 512;
 pub(super) const MAX_NOTICE_ITEMS: usize = 3;
@@ -63,9 +64,7 @@ pub(super) fn format_notice_for_agent(
         .iter()
         .take(MAX_NOTICE_ITEMS)
         .map(|item| {
-            let thread_raw = projection
-                .thread_short_id(prefix, item.thread_uid)
-                .unwrap_or_else(|| item.thread_uid.to_string());
+            let thread_raw = display_thread_id(projection, prefix, item.thread_uid);
             let thread_id = sanitize_token(&thread_raw);
             let channel = sanitize_token(&item.channel);
             let author = sanitize_token(&item.actor.name);

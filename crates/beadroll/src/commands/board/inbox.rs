@@ -15,11 +15,11 @@ use beadroll_sync::commit_board_inbox;
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
-    ReadSnapshot, SelectedBoard, SkippedBoard, now_ms, record_skipped_board, select_boards,
-    skipped_to_values, u64_value,
+    ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id, now_ms,
+    record_skipped_board, select_boards, u64_value,
 };
 use crate::cli::visible_multiline;
-use crate::commands::{Delivered, ExitKind, Failure, Line, Reply, Tone};
+use crate::commands::{Delivered, ExitKind, Failure, Line, Tone};
 
 const INBOX_COMMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -91,30 +91,16 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         .iter()
         .map(|b| b.selected.alias.clone())
         .collect();
-    let single_handle = (scope == BoardScope::Single)
-        .then(|| planned.boards.first().map(|b| b.handle.clone()))
-        .flatten();
+    let single_handle = planned.boards.first().map(|b| b.handle.as_str());
 
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("items", item_values)
         .with("delivered", plan.items.len() as i64)
         .with("total_unseen", plan.total_unseen as i64)
         .with("has_more", plan.has_more)
         .with("peek", args.advance == InboxAdvance::Peek)
         .with("stale", planned.any_stale);
-    if scope == BoardScope::Multi {
-        fields = fields.with("boards", board_names);
-    } else if let Some(board) = board_names.first() {
-        fields = fields.with("board", board.as_str());
-        if let Some(handle) = &single_handle {
-            fields = fields.with("handle", handle.as_str());
-        }
-    }
-    if !planned.skipped.is_empty() {
-        fields = fields.with("skipped", skipped_to_values(&planned.skipped));
-    }
-
-    let mut reply = Reply::new(fields.into_value(), lines);
+    let mut reply = scope.reply(fields, lines, board_names, single_handle, &planned.skipped);
     if args.advance == InboxAdvance::Commit {
         let commits: Vec<PendingCommit> = planned
             .boards
@@ -303,12 +289,8 @@ fn render_inbox_item(
 ) -> Value {
     let prefix = board.snap.binding.prefix.as_str();
     let proj = &board.snap.projection;
-    let thread_id = proj
-        .thread_short_id(prefix, item.thread_uid)
-        .unwrap_or_else(|| item.thread_uid.to_string());
-    let event_short_id = proj
-        .message_short_id(prefix, item.event_id)
-        .unwrap_or_else(|| item.event_id.to_string());
+    let thread_id = display_thread_id(proj, prefix, item.thread_uid);
+    let event_short_id = display_message_id(proj, prefix, item.event_id);
 
     let (type_name, kind_opt, reply_to_opt, added_opt) = match &item.kind {
         InboxItemKind::ThreadOpen { kind, .. } => ("thread_open", Some(kind.as_str()), None, None),
@@ -340,27 +322,18 @@ fn render_inbox_item(
         .with("author", item.actor.name.as_str())
         .with("at_ms", u64_value(item.at_ms))
         .with("at", event_time(item.at_ms))
-        .with("truncated", item.truncated);
-    if let Some(kind) = kind_opt {
-        row = row.with("kind", kind);
-    }
+        .with("truncated", item.truncated)
+        .with_some("kind", kind_opt);
     if let Some(rt_uid) = reply_to_opt {
-        let rt_id = proj
-            .message_short_id(prefix, rt_uid)
-            .unwrap_or_else(|| rt_uid.to_string());
+        let rt_id = display_message_id(proj, prefix, rt_uid);
         row = row
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    if let Some(added) = added_opt {
-        row = row.with("added_handles", added.to_vec());
-    }
-    if let Some(body) = &item.body_preview {
-        row = row.with("body", body.as_str());
-    }
-
     push_inbox_item_lines(item, &thread_id, &event_short_id, scope, lines);
-    row.into_value()
+    row.with_some("added_handles", added_opt.map(<[_]>::to_vec))
+        .with_some("body", item.body_preview.as_deref())
+        .into_value()
 }
 
 fn push_inbox_item_lines(

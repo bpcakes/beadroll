@@ -4,7 +4,7 @@ use beadroll_core::time::event_time;
 
 use super::thread_latest_at_ms;
 use crate::cli::visible_multiline;
-use crate::commands::board::{ListScope, ReadSnapshot};
+use crate::commands::board::{ListScope, ReadSnapshot, display_thread_id};
 use crate::commands::{Line, Reply, Tone};
 
 const DEFAULT_READ_LIST_LIMIT: usize = 20;
@@ -83,16 +83,14 @@ pub(super) fn render_thread_list(
         ));
     }
 
-    let mut result = Fields::new()
+    let result = Fields::new()
         .with("board", alias)
         .with("mode", "list")
         .with("threads", thread_values)
         .with("total", total as i64)
         .with("has_more", has_more)
-        .with("stale", snap.freshness.is_stale());
-    if let Some(ch) = query.channel {
-        result = result.with("channel", ch);
-    }
+        .with("stale", snap.freshness.is_stale())
+        .with_some("channel", query.channel);
     Reply::new(result.into_value(), lines)
 }
 
@@ -103,9 +101,7 @@ fn push_thread_summary(
     latest_at_ms: u64,
     lines: &mut Vec<Line>,
 ) -> Value {
-    let short_id = projection
-        .thread_short_id(prefix, thread.uid)
-        .unwrap_or_else(|| thread.uid.to_string());
+    let short_id = display_thread_id(projection, prefix, thread.uid);
     let root_retracted = projection.root_retracted(thread.uid);
     let root = projection.message(thread.uid);
     let replies = thread.message_order.len().saturating_sub(1);
