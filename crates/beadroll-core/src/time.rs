@@ -4,11 +4,11 @@ pub fn event_time(millis: u64) -> String {
     let millis = millis.min(MAX_MILLIS);
     let (seconds, fraction) = (millis / 1000, millis % 1000);
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let date = civil(days);
+    let date = civil(days as i64);
     let mut out = String::with_capacity(24);
     let parts = [
         TimePart {
-            value: date.year,
+            value: date.year as u64,
             width: 4,
             after: '-',
         },
@@ -70,20 +70,19 @@ fn padded(out: &mut String, value: u64, width: usize) {
 }
 
 pub fn utc_stamp(seconds: u64) -> String {
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let CivilDate { year, month, day } = civil(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    // Even u64::MAX seconds fits in a signed day count.
+    format_stamp((seconds / 86_400) as i64, seconds % 86_400)
 }
 
 pub fn utc_stamp_signed(seconds: i64) -> String {
-    let days = i128::from(seconds).div_euclid(86_400);
-    let rest = i128::from(seconds).rem_euclid(86_400);
-    let (year, month, day) = civil_signed(days);
+    format_stamp(
+        seconds.div_euclid(86_400),
+        seconds.rem_euclid(86_400) as u64,
+    )
+}
+
+fn format_stamp(days: i64, rest: u64) -> String {
+    let CivilDate { year, month, day } = civil(days);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         rest / 3600,
@@ -101,37 +100,25 @@ struct TimePart {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CivilDate {
-    year: u64,
+    year: i64,
     month: u64,
     day: u64,
 }
 
-fn civil(days: u64) -> CivilDate {
+fn civil(days: i64) -> CivilDate {
     let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z % 146_097;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     CivilDate {
-        year: yoe + era * 400 + u64::from(month <= 2),
+        year: yoe as i64 + era * 400 + i64::from(month <= 2),
         month,
         day,
     }
-}
-
-fn civil_signed(days: i128) -> (i128, i128, i128) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i128::from(month <= 2), month, day)
 }
 
 pub fn parse_timestamp_nanos(raw: &str) -> Option<i128> {
@@ -300,7 +287,7 @@ mod tests {
             let millis = millis.min(MAX_MILLIS);
             let (seconds, fraction) = (millis / 1000, millis % 1000);
             let (days, rest) = (seconds / 86_400, seconds % 86_400);
-            let CivilDate { year, month, day } = civil(days);
+            let CivilDate { year, month, day } = civil(days as i64);
             format!(
                 "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{fraction:03}Z",
                 rest / 3600,
