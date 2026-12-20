@@ -1,22 +1,19 @@
 mod edge_cases;
 
-use std::ffi::OsStr;
-use std::path::Path;
-
 use beadroll_core::board::{
     ActorMeta, BoardEvent, BoardOp, RetractState, ThreadStatus, encode_board_event, short_id_digest,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, append_board_events_locked, uuid7_at_millis};
-use beadroll_test_support::{Json, Sandbox, json_find, path_text, prepend_path};
+use beadroll_test_support::{Json, json_find, path_text, prepend_path};
 
 use super::board_fixture::{
     BoardCli, detached_settings, make_bare_remote, make_ps_stub, remote_ref_oid,
 };
 
-fn append_events(home: &Path, cwd: &Path, alias: &str, events: &[BoardEvent]) {
-    let settings = detached_settings(home, cwd);
+fn append_events(cli: &BoardCli<'_>, alias: &str, events: &[BoardEvent]) {
+    let settings = detached_settings(&cli.home, &cli.work);
     let store = BoardStore::open_alias(settings, alias).unwrap();
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let lines: Vec<Vec<u8>> = events
@@ -26,35 +23,11 @@ fn append_events(home: &Path, cwd: &Path, alias: &str, events: &[BoardEvent]) {
     let _ = append_board_events_locked(&lock, &lines).unwrap();
 }
 
-fn run_human_cmd(
-    sandbox: &Sandbox,
-    work: &Path,
-    home: &Path,
-    path_env: &OsStr,
-    args: &[&str],
-) -> beadroll_test_support::Run {
-    sandbox
-        .cmd(args.iter().copied())
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .env("PATH", path_env)
-        .env_remove("BEAD_AGENT")
-        .env_remove("BEAD_THREAD")
-        .env_remove("BEAD_ACTOR")
-        .env_remove("CLAUDECODE")
-        .env_remove("CODEX_THREAD_ID")
-        .env_remove("ANTIGRAVITY_AGENT")
-        .run()
-}
-
 #[test]
 fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unchanged() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-prime-isolation");
-    let work = root.join("work");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    std::fs::create_dir_all(&work).unwrap();
+    let cli = BoardCli::in_root(&sandbox, &root);
     let path_env = prepend_path(&make_ps_stub(&root));
 
     let sentinels = [
@@ -75,8 +48,7 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
         .unwrap()
         .as_millis() as u64;
     append_events(
-        &home,
-        &work,
+        &cli,
         "team",
         &[BoardEvent {
             id: uuid7_at_millis(now_ms),
@@ -93,7 +65,7 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
     );
 
     let tip_before = remote_ref_oid(&remote);
-    let prime_human = run_human_cmd(&sandbox, &work, &home, &path_env, &["board", "prime"]);
+    let prime_human = cli.human_cmd(&path_env, ["board", "prime"]).run();
     prime_human.assert_ok();
     assert!(
         prime_human.stdout.contains("Never post secrets"),
@@ -109,13 +81,7 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
         assert!(!prime_human.stdout.contains(sentinel), "leaked {sentinel}");
     }
 
-    let prime_json = run_human_cmd(
-        &sandbox,
-        &work,
-        &home,
-        &path_env,
-        &["board", "prime", "--json"],
-    );
+    let prime_json = cli.human_cmd(&path_env, ["board", "prime", "--json"]).run();
     prime_json.assert_ok();
     for sentinel in sentinels {
         assert!(
@@ -135,7 +101,7 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
     assert_eq!(remote_ref_oid(&remote), tip_before);
 }
 
-fn seed_read_fixture(home: &Path, work: &Path, replica: ReplicaId) -> (String, EventId) {
+fn seed_read_fixture(cli: &BoardCli<'_>, replica: ReplicaId) -> (String, EventId) {
     let base_ms = 1_765_000_000_000u64;
     let t1 = uuid7_at_millis(base_ms + 10);
     let t1_short = format!("msg-{}", &short_id_digest(t1)[..7]);
@@ -147,8 +113,7 @@ fn seed_read_fixture(home: &Path, work: &Path, replica: ReplicaId) -> (String, E
     let t4_collision = uuid7_at_millis(base_ms + 70);
 
     append_events(
-        home,
-        work,
+        cli,
         "team",
         &[
             BoardEvent {
@@ -238,8 +203,7 @@ fn seed_read_fixture(home: &Path, work: &Path, replica: ReplicaId) -> (String, E
     (t1_short, t2_retracted)
 }
 
-fn assert_channels_and_disambiguation(sandbox: &Sandbox, work: &Path, home: &Path, t1_short: &str) {
-    let cli = BoardCli::new(sandbox, work, home);
+fn assert_channels_and_disambiguation(cli: &BoardCli<'_>, t1_short: &str) {
     let active_ch = cli.expect_json(["board", "channels", "--local"]);
     let names: Vec<&str> = active_ch["channels"]
         .as_array()
@@ -290,18 +254,15 @@ fn assert_channels_and_disambiguation(sandbox: &Sandbox, work: &Path, home: &Pat
 fn board_channels_and_read_handle_disambiguation_retraction_and_multiline_sanitization() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-read");
-    let work = root.join("work");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    std::fs::create_dir_all(&work).unwrap();
+    let cli = BoardCli::in_root(&sandbox, &root);
     let remote = make_bare_remote(&root, "read-board.git");
     let remote_str = path_text(&remote);
 
     let init = cli.expect_json(["board", "init", "--remote", remote_str, "--alias", "team"]);
     let replica = ReplicaId::parse(init["replica"].as_str().unwrap()).unwrap();
-    let (t1_short, t2_retracted) = seed_read_fixture(&home, &work, replica);
+    let (t1_short, t2_retracted) = seed_read_fixture(&cli, replica);
 
-    assert_channels_and_disambiguation(&sandbox, &work, &home, &t1_short);
+    assert_channels_and_disambiguation(&cli, &t1_short);
 
     cli.run(["board", "read", "msg-zzzzzzz", "--local", "--json"])
         .assert_exit(1)

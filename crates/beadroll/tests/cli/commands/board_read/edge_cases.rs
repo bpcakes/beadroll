@@ -1,34 +1,28 @@
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_test_support::{Json, git, path_text};
 
-use super::super::board_fixture::{BoardCli, pinned_board};
-use super::{make_bare_remote, make_ps_stub, prepend_path, run_human_cmd};
+use super::super::board_fixture::BoardCli;
+use super::{make_bare_remote, make_ps_stub, prepend_path};
 
 #[test]
 fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-prime-redacted-errors");
-    let work = root.join("work");
-    let home = root.join("home");
-    std::fs::create_dir_all(&work).unwrap();
+    let cli = BoardCli::in_root(&sandbox, &root);
     let path_env = prepend_path(&make_ps_stub(&root));
 
     let remote_sentinel = "hostile-remote-sentinel-4411";
     let remote = make_bare_remote(&root, &format!("{remote_sentinel}.git"));
     let remote_str = path_text(&remote);
 
-    sandbox
-        .cmd([
-            "board", "init", "--remote", remote_str, "--alias", "team", "--handle", "georg",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json([
+        "board", "init", "--remote", remote_str, "--alias", "team", "--handle", "georg",
+    ]);
 
     // 1. Delete the remote ref so PullOnly hits hard ManifestMissing (not a fallback warning).
     git(["update-ref", "-d", DEFAULT_BOARD_REF], Some(&remote));
     for args in [&["board", "prime"][..], &["board", "prime", "--json"][..]] {
-        let failed = run_human_cmd(&sandbox, &work, &home, &path_env, args);
+        let failed = cli.human_cmd(&path_env, args).run();
         failed.assert_exit(1);
         assert!(
             !failed.stdout.contains(remote_sentinel) && !failed.stderr.contains(remote_sentinel),
@@ -44,7 +38,8 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
     }
 
     // 2. Simulate RemoteUnreachable so PullOnly falls back to local cache with a redacted warning.
-    let fallback = pinned_board(&machine, &work, &home, ["board", "prime", "--json"])
+    let fallback = cli
+        .pinned(&machine, ["board", "prime", "--json"])
         .env("PATH", &path_env)
         .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
         .env_remove("BEAD_ACTOR")
@@ -67,10 +62,7 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
 fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-read-edges");
-    let work = root.join("work");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    std::fs::create_dir_all(&work).unwrap();
+    let cli = BoardCli::in_root(&sandbox, &root);
     let remote = make_bare_remote(&root, "read-edges.git");
     let remote_str = path_text(&remote);
 
@@ -100,14 +92,10 @@ fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
         .assert_error_code("VALIDATION");
 
     // Simulate RemoteUnreachable so online read falls back to stale cache and annotates THREAD_NOT_FOUND.
-    let not_found = pinned_board(
-        &machine,
-        &work,
-        &home,
-        ["board", "read", "msg-zzzzzzz", "--json"],
-    )
-    .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
-    .run();
+    let not_found = cli
+        .pinned(&machine, ["board", "read", "msg-zzzzzzz", "--json"])
+        .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+        .run();
     not_found
         .assert_exit(1)
         .assert_error_code("THREAD_NOT_FOUND");

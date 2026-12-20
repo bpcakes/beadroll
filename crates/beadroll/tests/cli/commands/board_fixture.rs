@@ -56,6 +56,21 @@ impl<'a> BoardCli<'a> {
         pinned_board(machine, &self.work, &self.home, args)
     }
 
+    pub(super) fn human_cmd(
+        &self,
+        path: &OsStr,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> SandboxInvocation<'a> {
+        self.cmd(args)
+            .env("PATH", path)
+            .env_remove("BEAD_AGENT")
+            .env_remove("BEAD_THREAD")
+            .env_remove("BEAD_ACTOR")
+            .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("ANTIGRAVITY_AGENT")
+    }
+
     #[track_caller]
     pub(super) fn expect_json(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Json {
         self.cmd(args).expect_json()

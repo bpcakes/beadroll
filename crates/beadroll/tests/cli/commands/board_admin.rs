@@ -3,27 +3,19 @@ mod config_updates;
 mod doctor;
 
 use std::ffi::OsStr;
-use std::path::Path;
 
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
 use beadroll_git::{Deadline, ObjectFormat};
 use beadroll_store::{BoardStore, append_board_events_locked, uuid7_at_millis};
-use beadroll_test_support::{Json, Sandbox, git, path_text, prepend_path};
+use beadroll_test_support::{Json, git, path_text, prepend_path};
 
 use super::board_fixture::{
     BoardCli, detached_settings as board_settings,
     make_bare_remote_with_format as make_bare_remote, make_ps_stub,
 };
 
-fn append_local_thread_at(
-    home: &Path,
-    cwd: &Path,
-    alias: &str,
-    channel: &str,
-    body: &str,
-    at_ms: u64,
-) {
-    let settings = board_settings(home, cwd);
+fn append_local_thread_at(cli: &BoardCli<'_>, alias: &str, channel: &str, body: &str, at_ms: u64) {
+    let settings = board_settings(&cli.home, &cli.work);
     let store = BoardStore::open_alias(settings, alias).unwrap();
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let replica = lock.binding().replica;
@@ -48,10 +40,8 @@ fn board_init_join_reattach_list_and_leave_lifecycle() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-admin-lifecycle");
     let work = root.join("work");
-    let home_a = root.join("home-a");
-    let cli_a = BoardCli::new(&sandbox, &work, &home_a);
-    let home_b = root.join("home-b");
-    let cli_b = BoardCli::new(&sandbox, &work, &home_b);
+    let cli_a = BoardCli::new(&sandbox, &work, root.join("home-a"));
+    let cli_b = BoardCli::new(&sandbox, &work, root.join("home-b"));
     std::fs::create_dir_all(&work).unwrap();
     let remote = make_bare_remote(&root, "company-board.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
@@ -107,17 +97,14 @@ fn board_init_join_reattach_list_and_leave_lifecycle() {
         "--forget",
     ]);
     assert_eq!(forgot["forgotten"], Json::Bool(true));
-    assert!(!home_b.join(".boards").join(&retained_dir).exists());
+    assert!(!cli_b.home.join(".boards").join(&retained_dir).exists());
 }
 
 #[test]
 fn board_rebind_sync_rekey_sha256_and_unpublished_forget_guard() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-admin-ops");
-    let work = root.join("work");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    std::fs::create_dir_all(&work).unwrap();
+    let cli = BoardCli::in_root(&sandbox, &root);
     let remote = make_bare_remote(&root, "ops-board.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
 
@@ -162,8 +149,7 @@ fn board_rebind_sync_rekey_sha256_and_unpublished_forget_guard() {
     assert_eq!(sha256_init["object_format"].as_str(), Some("sha256"));
 
     append_local_thread_at(
-        &home,
-        &work,
+        &cli,
         "s256",
         "general",
         "local unpublished",
@@ -179,10 +165,7 @@ fn board_rebind_sync_rekey_sha256_and_unpublished_forget_guard() {
 fn board_config_handle_ignores_bead_board_without_flag_and_ssh_command_is_single_file_atomic() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-config");
-    let work = root.join("work");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    std::fs::create_dir_all(&work).unwrap();
+    let cli = BoardCli::in_root(&sandbox, &root);
     let remote = make_bare_remote(&root, "cfg-board.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
     let path_env = prepend_path(&make_ps_stub(&root));
@@ -212,7 +195,7 @@ fn board_config_handle_ignores_bead_board_without_flag_and_ssh_command_is_single
     assert_eq!(cfg_board["handle"].as_str(), Some("georg"));
     assert_eq!(cfg_board["board"]["handle"].as_str(), Some("georg-alpha"));
 
-    let reg_path = home.join(".boards").join("registry.json");
+    let reg_path = cli.home.join(".boards").join("registry.json");
     let reg_before = std::fs::read(&reg_path).unwrap();
     let cfg_ssh = cli.expect_json(["board", "config", "--ssh-command", "ssh -o BatchMode=yes"]);
     assert_eq!(
@@ -227,21 +210,11 @@ fn board_config_handle_ignores_bead_board_without_flag_and_ssh_command_is_single
     assert_eq!(cleared["board"]["binding_epoch"].as_i64(), Some(3));
     assert_eq!(std::fs::read(&reg_path).unwrap(), reg_before);
 
-    verify_whoami_identities(&sandbox, &work, &home, &path_env);
+    verify_whoami_identities(&cli, &path_env);
 }
 
-fn verify_whoami_identities(sandbox: &Sandbox, work: &Path, home: &Path, path_env: &OsStr) {
-    let cli = BoardCli::new(sandbox, work, home);
-    let who_human = cli
-        .cmd(["board", "whoami"])
-        .env("PATH", path_env)
-        .env_remove("BEAD_AGENT")
-        .env_remove("BEAD_THREAD")
-        .env_remove("BEAD_ACTOR")
-        .env_remove("CLAUDECODE")
-        .env_remove("CODEX_THREAD_ID")
-        .env_remove("ANTIGRAVITY_AGENT")
-        .expect_json();
+fn verify_whoami_identities(cli: &BoardCli<'_>, path_env: &OsStr) {
+    let who_human = cli.human_cmd(path_env, ["board", "whoami"]).expect_json();
     assert_eq!(who_human["handle"].as_str(), Some("georg-alpha"));
     assert_eq!(who_human["ownership"].as_str(), Some("handle"));
 
