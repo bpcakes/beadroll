@@ -1,4 +1,4 @@
-use crate::board::{AwaitKindTag, BoardMessage, InboxPriority};
+use crate::board::{AwaitKindTag, AwaitOpRecord, BoardMessage, Digest128, InboxPriority};
 use crate::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
@@ -31,15 +31,10 @@ pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoar
         let Some(msg) = scan.input.projection.message(msg_uid) else {
             continue;
         };
-        let id = scan
-            .input
-            .projection
-            .message_short_id(scan.input.prefix, msg_uid)
-            .unwrap_or_else(|| msg_uid.to_string());
         let winner = msg.retract_winner();
         let payload = WatchEventPayload::Retract {
             msg_uid,
-            id,
+            id: scan.message_id(msg_uid),
             is_root: msg.is_root(),
             author: msg.actor.name.clone(),
             op_uid: winner.map(|(uid, _)| uid),
@@ -85,37 +80,11 @@ fn maybe_emit_new_thread_self_await(
     {
         return;
     }
-    let initial_thread_state = scan.take_initial();
-    let attribution = if scan.thread.await_ops.len() == 1 && !scan.curr.root_retracted {
-        scan.thread
-            .await_ops
-            .first()
-            .map(|op| (op.event_id, op.actor.name.clone(), op.at_ms))
-    } else {
-        None
+    let attribution = match scan.thread.await_ops.as_slice() {
+        [op] if !scan.curr.root_retracted => Some(await_attribution(op)),
+        _ => None,
     };
-    let op_uid = attribution.as_ref().map(|(id, _, _)| *id);
-    let payload = WatchEventPayload::Await {
-        previous_awaiting: Vec::new(),
-        previous_caller_actionable: false,
-        requesters: scan.curr.awaiting.caller_requesters.clone(),
-        op_uid,
-        by: attribution.as_ref().map(|(_, by, _)| by.clone()),
-        at_ms: attribution.as_ref().map(|(_, _, ts)| *ts),
-    };
-    let advance = WatchAdvance::Await {
-        thread_uid: scan.thread.uid,
-        op_delivery: None,
-        awaiting: scan.curr.awaiting.clone(),
-        initial_thread_state,
-    };
-    scan.push_event(
-        out,
-        payload,
-        advance,
-        InboxPriority::AwaitingYou,
-        op_uid.unwrap_or(scan.thread.uid),
-    );
+    emit_await(scan, out, attribution, None, InboxPriority::AwaitingYou);
 }
 
 fn maybe_emit_escalate_diff(
@@ -190,7 +159,7 @@ fn maybe_emit_status_diff(
 }
 
 fn maybe_emit_await_diff(
-    scan: &ThreadScan<'_>,
+    scan: &mut ThreadScan<'_>,
     prev_state: &WatchedThreadState,
     out: &mut CollectedBoard,
 ) {
@@ -198,26 +167,42 @@ fn maybe_emit_await_diff(
         return;
     }
     let attribution = attribute_await_change(scan, prev_state);
-    let op_uid = attribution.as_ref().map(|(id, _, _)| *id);
-    let payload = WatchEventPayload::Await {
-        previous_awaiting: prev_state.awaiting.actionable_handles.clone(),
-        previous_caller_actionable: prev_state.awaiting.caller_actionable,
-        requesters: scan.curr.awaiting.caller_requesters.clone(),
-        op_uid,
-        by: attribution.as_ref().map(|(_, by, _)| by.clone()),
-        at_ms: attribution.as_ref().map(|(_, _, ts)| *ts),
-    };
-    let advance = WatchAdvance::Await {
-        thread_uid: scan.thread.uid,
-        op_delivery: None,
-        awaiting: scan.curr.awaiting.clone(),
-        initial_thread_state: None,
-    };
     let priority = if scan.curr.awaiting.caller_actionable || prev_state.awaiting.caller_actionable
     {
         InboxPriority::AwaitingYou
     } else {
         scan.thread_priority()
+    };
+    emit_await(scan, out, attribution, None, priority);
+}
+
+fn emit_await(
+    scan: &mut ThreadScan<'_>,
+    out: &mut CollectedBoard,
+    attribution: Option<(EventId, String, u64)>,
+    delivery_digest: Option<Digest128>,
+    priority: InboxPriority,
+) {
+    let previous = scan.prev.map(|state| &state.awaiting);
+    let (op_uid, by, at_ms) = match attribution {
+        Some((id, by, at)) => (Some(id), Some(by), Some(at)),
+        None => (None, None, None),
+    };
+    let payload = WatchEventPayload::Await {
+        previous_awaiting: previous
+            .map(|p| p.actionable_handles.clone())
+            .unwrap_or_default(),
+        previous_caller_actionable: previous.is_some_and(|p| p.caller_actionable),
+        requesters: scan.curr.awaiting.caller_requesters.clone(),
+        op_uid,
+        by,
+        at_ms,
+    };
+    let advance = WatchAdvance::Await {
+        thread_uid: scan.thread.uid,
+        op_delivery: op_uid.zip(delivery_digest),
+        awaiting: scan.curr.awaiting.clone(),
+        initial_thread_state: scan.take_initial(),
     };
     scan.push_event(
         out,
@@ -228,9 +213,11 @@ fn maybe_emit_await_diff(
     );
 }
 
-/// Attribute a synthetic awaiting transition to its unique causal operation (either a single new
-/// `await_op` or a single retraction/restoration affecting an awaiting-originating message or the
-/// thread root). Omit optional attribution when multiple concurrent causes contributed.
+fn await_attribution(op: &AwaitOpRecord) -> (EventId, String, u64) {
+    (op.event_id, op.actor.name.clone(), op.at_ms)
+}
+
+/// Attribute a transition only when one await operation or retraction change explains it.
 fn attribute_await_change(
     scan: &ThreadScan<'_>,
     prev_state: &WatchedThreadState,
@@ -242,41 +229,26 @@ fn attribute_await_change(
             .any(|&head| scan.ancestry.reaches_or_eq(head, id))
     };
 
-    let new_ops: Vec<(EventId, String, u64)> = scan
+    let new_ops = scan
         .thread
         .await_ops
         .iter()
         .filter(|op| !covered(op.event_id))
-        .map(|op| (op.event_id, op.actor.name.clone(), op.at_ms))
-        .collect();
-
-    let mut retract_causes: Vec<(EventId, String, u64)> = Vec::new();
-    for &msg_uid in prev_state
+        .map(await_attribution);
+    let retract_causes = prev_state
         .retracted_messages
         .symmetric_difference(&scan.curr.retracted_messages)
-    {
-        let affects_await = msg_uid == scan.thread.uid
-            || scan
-                .thread
-                .await_ops
-                .iter()
-                .any(|op| op.event_id == msg_uid);
-        if affects_await
-            && let Some((uid, head)) = scan
-                .input
-                .projection
-                .message(msg_uid)
-                .and_then(BoardMessage::retract_winner)
-        {
-            retract_causes.push((uid, head.by.clone(), head.at_ms));
-        }
-    }
+        .copied()
+        .filter(|&uid| {
+            uid == scan.thread.uid || scan.thread.await_ops.iter().any(|op| op.event_id == uid)
+        })
+        .filter_map(|uid| scan.input.projection.message(uid))
+        .filter_map(BoardMessage::retract_winner)
+        .map(|(uid, head)| (uid, head.by.clone(), head.at_ms));
 
-    match (new_ops.len(), retract_causes.len()) {
-        (1, 0) => new_ops.into_iter().next(),
-        (0, 1) => retract_causes.into_iter().next(),
-        _ => None,
-    }
+    let mut causes = new_ops.chain(retract_causes);
+    let first = causes.next()?;
+    causes.next().is_none().then_some(first)
 }
 
 pub(super) fn emit_standalone_await(
@@ -293,17 +265,7 @@ pub(super) fn emit_standalone_await(
     let Some(digest) = scan.ancestry.ancestry_digest(op.event_id) else {
         return;
     };
-    let (previous_awaiting, previous_caller_actionable) = match scan.prev {
-        Some(p) => (
-            p.awaiting.actionable_handles.clone(),
-            p.awaiting.caller_actionable,
-        ),
-        None => (Vec::new(), false),
-    };
-
     let op_id = op.event_id;
-    let by = op.actor.name.clone();
-    let at_ms = op.at_ms;
     let previous_kind = match tag {
         AwaitKindTag::AwaitAdded => None,
         _ => scan.step_escalation(op_id),
@@ -325,8 +287,8 @@ pub(super) fn emit_standalone_await(
         let payload = WatchEventPayload::Escalate {
             previous_kind,
             op_uid: Some(op_id),
-            by: Some(by.clone()),
-            at_ms: Some(at_ms),
+            by: Some(op.actor.name.clone()),
+            at_ms: Some(op.at_ms),
         };
         let advance = WatchAdvance::Escalate {
             thread_uid: scan.thread.uid,
@@ -341,21 +303,12 @@ pub(super) fn emit_standalone_await(
     }
     if tag != AwaitKindTag::Escalated {
         emitted.await_change = Emitted::Yes;
-        let initial_thread_state = scan.take_initial();
-        let payload = WatchEventPayload::Await {
-            previous_awaiting,
-            previous_caller_actionable,
-            requesters: scan.curr.awaiting.caller_requesters.clone(),
-            op_uid: Some(op_id),
-            by: Some(by),
-            at_ms: Some(at_ms),
-        };
-        let advance = WatchAdvance::Await {
-            thread_uid: scan.thread.uid,
-            op_delivery: Some((op_id, digest)),
-            awaiting: scan.curr.awaiting.clone(),
-            initial_thread_state,
-        };
-        scan.push_event(out, payload, advance, InboxPriority::AwaitingYou, op_id);
+        emit_await(
+            scan,
+            out,
+            Some(await_attribution(op)),
+            Some(digest),
+            InboxPriority::AwaitingYou,
+        );
     }
 }

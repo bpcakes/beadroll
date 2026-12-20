@@ -137,6 +137,17 @@ impl ThreadScan<'_> {
     fn message_priority(&self, msg: &BoardMessage) -> InboxPriority {
         message_priority(self.input.projection, self.input.caller, msg, self.ctx)
     }
+
+    pub(super) fn message_id(&self, uid: EventId) -> String {
+        self.input
+            .projection
+            .message_short_id(self.input.prefix, uid)
+            .unwrap_or_else(|| uid.to_string())
+    }
+
+    fn reply_to(&self, msg: &BoardMessage) -> Option<(String, EventId)> {
+        msg.reply_to.map(|uid| (self.message_id(uid), uid))
+    }
 }
 
 pub(super) fn collect_thread_events(
@@ -172,25 +183,14 @@ pub(super) fn collect_thread_events(
         seed,
     };
 
-    let is_inbox = *input.filter == WaitFilter::Inbox;
-    let include_invalidations = input.stream_mode == StreamMode::Stream || !is_inbox;
     let before_len = out.events.len();
-
-    let standalone = collect_causal_candidates(&mut scan, out);
-    if include_invalidations {
-        collect_retractions(&scan, out);
-        collect_state_diffs(&mut scan, standalone, out);
-    }
-
+    collect_changes(&mut scan, out);
     if scan.prev.is_none() && out.events.len() == before_len {
         out.silent_tracks.push((thread.uid, scan.curr));
     }
 }
 
-fn collect_causal_candidates(
-    scan: &mut ThreadScan<'_>,
-    out: &mut CollectedBoard,
-) -> StandaloneEmitted {
+fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) {
     let is_inbox = *scan.input.filter == WaitFilter::Inbox;
     let include_invalidations = scan.input.stream_mode == StreamMode::Stream || !is_inbox;
     let mut candidates: BTreeMap<EventId, ThreadCandidate> = BTreeMap::new();
@@ -244,7 +244,11 @@ fn collect_causal_candidates(
             .push((scan.thread.uid, owned_active_new));
     }
 
-    emit_ordered_candidates(scan, candidates, out)
+    let standalone = emit_ordered_candidates(scan, candidates, out);
+    if include_invalidations {
+        collect_retractions(scan, out);
+        collect_state_diffs(scan, standalone, out);
+    }
 }
 
 fn collect_standalone_await_candidates(
@@ -354,15 +358,9 @@ fn emit_message(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
     };
     let is_inbox = *scan.input.filter == WaitFilter::Inbox;
     let priority = scan.message_priority(msg);
-    let id = scan
-        .input
-        .projection
-        .message_short_id(scan.input.prefix, msg_uid)
-        .unwrap_or_else(|| msg_uid.to_string());
-    let reply_to = resolve_reply_to(scan, msg);
     let payload = WatchEventPayload::Message {
         msg_uid,
-        id,
+        id: scan.message_id(msg_uid),
         is_root: msg.is_root(),
         author: msg.actor.name.clone(),
         agent: msg.actor.agent.clone(),
@@ -370,7 +368,7 @@ fn emit_message(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         at_ms: msg.at_ms,
         body: msg.body.clone(),
         mentions: msg.mentions.clone(),
-        reply_to,
+        reply_to: scan.reply_to(msg),
         priority: is_inbox.then_some(priority),
     };
     let advance = WatchAdvance::Message(MessageAdvance {
@@ -390,21 +388,15 @@ fn emit_restore(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         return;
     };
     let priority = scan.message_priority(msg);
-    let id = scan
-        .input
-        .projection
-        .message_short_id(scan.input.prefix, msg_uid)
-        .unwrap_or_else(|| msg_uid.to_string());
-    let reply_to = resolve_reply_to(scan, msg);
     let winner = msg.retract_winner();
     let payload = WatchEventPayload::Restore {
         msg_uid,
-        id,
+        id: scan.message_id(msg_uid),
         is_root: msg.is_root(),
         author: msg.actor.name.clone(),
         body: msg.body.clone(),
         mentions: msg.mentions.clone(),
-        reply_to,
+        reply_to: scan.reply_to(msg),
         op_uid: winner.map(|(uid, _)| uid),
         by: winner.map(|(_, h)| h.by.clone()),
         at_ms: winner.map(|(_, h)| h.at_ms),
@@ -416,15 +408,4 @@ fn emit_restore(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         ancestry_digest: digest,
     };
     scan.push_event(out, payload, advance, priority, msg_uid);
-}
-
-fn resolve_reply_to(scan: &ThreadScan<'_>, msg: &BoardMessage) -> Option<(String, EventId)> {
-    msg.reply_to.map(|rt| {
-        let rt_short = scan
-            .input
-            .projection
-            .message_short_id(scan.input.prefix, rt)
-            .unwrap_or_else(|| rt.to_string());
-        (rt_short, rt)
-    })
 }
