@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::Path;
 
-use crate::env::{DEFAULT_SSH_COMMAND, SYNC_REPO_CONFIG, append_config};
+use crate::env::{append_config, set_default_ssh, sync_config};
 use crate::error::Error;
 use crate::runner::Env;
 
@@ -135,31 +135,14 @@ pub fn board_sync_env(
     ssh_default: SshDefault,
     protocol_overrides: &[(OsString, OsString)],
 ) -> Result<Env, Error> {
-    let mut env = detached.vars_without_repo_location();
+    let mut env = detached.sync_vars(git_dir);
     env.remove(OsStr::new("GIT_CONFIG"));
-    let mut set = |name: &str, value: &OsStr| {
-        env.insert(name.into(), value.to_owned());
-    };
-    set("GIT_DIR", git_dir.as_os_str());
-    for (name, value) in [
-        ("GIT_TERMINAL_PROMPT", "0"),
-        ("GIT_NO_REPLACE_OBJECTS", "1"),
-        ("LC_ALL", "C"),
-        ("GIT_AUTHOR_NAME", "bead"),
-        ("GIT_AUTHOR_EMAIL", "bead@localhost"),
-        ("GIT_COMMITTER_NAME", "bead"),
-        ("GIT_COMMITTER_EMAIL", "bead@localhost"),
-    ] {
-        set(name, OsStr::new(value));
-    }
+    env.insert("GIT_NO_REPLACE_OBJECTS".into(), "1".into());
     if let Some(ssh) = ssh_override {
         env.remove(OsStr::new("GIT_SSH"));
         env.insert("GIT_SSH_COMMAND".into(), ssh.to_owned());
-    } else if ssh_default == SshDefault::Inject
-        && !env.contains_key(OsStr::new("GIT_SSH_COMMAND"))
-        && !env.contains_key(OsStr::new("GIT_SSH"))
-    {
-        env.insert("GIT_SSH_COMMAND".into(), DEFAULT_SSH_COMMAND.into());
+    } else if ssh_default == SshDefault::Inject {
+        set_default_ssh(&mut env);
     }
     if let Some(ambient) = env.get(OsStr::new("GIT_ALLOW_PROTOCOL")).cloned() {
         env.insert(
@@ -177,20 +160,18 @@ pub fn board_sync_env(
             append_git_config_parameters(&params, protocol_overrides),
         );
     }
-    let entries = SYNC_REPO_CONFIG
-        .iter()
-        .map(|(k, v)| (OsStr::new(k), OsStr::new(v)))
-        .chain(
-            protocol_overrides
-                .iter()
-                .map(|(k, v)| (k.as_os_str(), v.as_os_str())),
-        );
+    let entries = sync_config().chain(
+        protocol_overrides
+            .iter()
+            .map(|(k, v)| (k.as_os_str(), v.as_os_str())),
+    );
     detached.with_vars(append_config(env, entries)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::DEFAULT_SSH_COMMAND;
 
     fn env_with(vars: &[(&str, &str)]) -> Env {
         Env::new(
