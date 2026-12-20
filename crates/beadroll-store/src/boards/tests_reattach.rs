@@ -40,6 +40,24 @@ fn reattach_request<'a>(
     }
 }
 
+fn new_endpoint(force_uncertain: ForceMode) -> ReattachRebind<'static> {
+    ReattachRebind {
+        remote: "/srv/new.git",
+        endpoint: "/srv/new.git",
+        ssh_command: None,
+        published_state: None,
+        force_uncertain,
+    }
+}
+
+fn assert_original_binding(store: &BoardStore, binding: &BoardBinding) {
+    assert_eq!(binding.binding_epoch, 1);
+    assert_eq!(
+        BoardBinding::read(store.dir()).unwrap().as_ref(),
+        Some(binding)
+    );
+}
+
 fn write_dummy_uncertain(store: &BoardStore, binding: &BoardBinding, oid: Oid) {
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     ws_lock
@@ -131,16 +149,7 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
         )
     };
     assert!(matches!(
-        run_reattach(
-            &binding,
-            Some(ReattachRebind {
-                remote: "/srv/new.git",
-                endpoint: "/srv/new.git",
-                ssh_command: None,
-                published_state: None,
-                force_uncertain: ForceMode::Safe,
-            }),
-        ),
+        run_reattach(&binding, Some(new_endpoint(ForceMode::Safe))),
         Err(Error::Config(_))
     ));
     let mut stale_expected = binding.clone();
@@ -154,11 +163,8 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
     } = run_reattach(
         &binding,
         Some(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
             ssh_command: Some("ssh -i /keys/new"),
-            published_state: None,
-            force_uncertain: ForceMode::Force,
+            ..new_endpoint(ForceMode::Force)
         }),
     )
     .unwrap()
@@ -236,42 +242,21 @@ fn reattach_validates_before_mutating_and_updates_published_state_without_endpoi
     };
     assert!(matches!(
         run(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
-            ssh_command: None,
             published_state: Some(bad_pin),
-            force_uncertain: ForceMode::Force,
+            ..new_endpoint(ForceMode::Force)
         }),
         Err(Error::Config(_))
     ));
-    assert_eq!(
-        BoardBinding::read(store.dir())
-            .unwrap()
-            .unwrap()
-            .binding_epoch,
-        1
-    );
+    assert_original_binding(&store, &binding);
 
     let meta_path = store.dir().join(layout::META);
     let prev_meta = std::fs::read(&meta_path).unwrap();
     std::fs::write(&meta_path, b"{corrupt").unwrap();
     assert!(matches!(
-        run(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
-            ssh_command: None,
-            published_state: None,
-            force_uncertain: ForceMode::Force,
-        }),
+        run(new_endpoint(ForceMode::Force)),
         Err(Error::Config(_))
     ));
-    assert_eq!(
-        BoardBinding::read(store.dir())
-            .unwrap()
-            .unwrap()
-            .binding_epoch,
-        1
-    );
+    assert_original_binding(&store, &binding);
     std::fs::write(&meta_path, prev_meta).unwrap();
 }
 
@@ -291,26 +276,13 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
     let bad_marker = store.dir().join(layout::BOARD_UNCERTAIN_PUSH);
     std::fs::create_dir_all(&bad_marker).unwrap();
     let before_meta = BoardMeta::read(store.dir()).unwrap();
-    let bad_err = run(Some(ReattachRebind {
-        remote: "/srv/new.git",
-        endpoint: "/srv/new.git",
-        ssh_command: None,
-        published_state: None,
-        force_uncertain: ForceMode::Force,
-    }))
-    .unwrap_err();
+    let bad_err = run(Some(new_endpoint(ForceMode::Force))).unwrap_err();
     assert!(
         bad_err.to_string().contains("not a regular file"),
         "{bad_err}"
     );
     assert_eq!(BoardMeta::read(store.dir()).unwrap(), before_meta);
-    assert_eq!(
-        BoardBinding::read(store.dir())
-            .unwrap()
-            .unwrap()
-            .binding_epoch,
-        1
-    );
+    assert_original_binding(&store, &binding);
     std::fs::remove_dir(&bad_marker).unwrap();
 
     // Stale-epoch uncertain-push.json fails Safe reattach with BOTH rebind: Some(same) and rebind: None.
