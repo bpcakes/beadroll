@@ -156,6 +156,41 @@ fn verify_forced_color_bare_ids_and_cross_thread_to(cli: &BoardCli<'_>) {
 }
 
 #[test]
+fn unchanged_write_results_stay_legible_with_color_enabled() {
+    let sandbox = crate::sandbox();
+    let cli = init_board_env(&sandbox, sandbox.root(), "unchanged", "team");
+    let post = cli.expect_json([
+        "board",
+        "post",
+        "ops",
+        "Ready",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    let thread = post["id"].as_str().unwrap();
+    let assert_plain = |args: &[&str], message: &str| {
+        let run = cli.run(["board"].into_iter().chain(args.iter().copied()).chain([
+            "--as",
+            "alice",
+            "--offline",
+            "--color",
+            "always",
+        ]));
+        assert!(run.assert_ok().stdout.contains(message), "{}", run.stdout);
+        assert!(!run.stdout.contains("\x1b[2m"), "{}", run.stdout);
+    };
+    assert_plain(&["ask", thread, "--clear"], "has no awaiting handles");
+    cli.expect_json(["board", "escalate", thread, "--as", "alice", "--offline"]);
+    assert_plain(&["escalate", thread], "is already");
+    cli.expect_json(["board", "resolve", thread, "--as", "alice", "--offline"]);
+    assert_plain(&["resolve", thread], "is already resolved");
+    assert_plain(&["retract", thread, "--undo"], "is already active");
+    cli.expect_json(["board", "retract", thread, "--as", "alice", "--offline"]);
+    assert_plain(&["retract", thread], "is already retracted");
+}
+
+#[test]
 fn board_escalate_and_ask_clear_are_idempotent_and_noop_omits_reason() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-idempotent");

@@ -83,10 +83,9 @@ pub(crate) fn update_awaiting(
         (AwaitAction::Clear, true) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Cleared awaiting on ")
             .with(Tone::Id, &thread_short),
-        (AwaitAction::Clear, false) => Line::toned(
-            Tone::Dim,
-            format!("Thread {thread_short} has no awaiting handles"),
-        ),
+        (AwaitAction::Clear, false) => {
+            Line::from(format!("Thread {thread_short} has no awaiting handles"))
+        }
         (AwaitAction::Set(handles), _) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Set awaiting on ")
             .with(Tone::Id, &thread_short)
@@ -95,10 +94,9 @@ pub(crate) fn update_awaiting(
             .with(Tone::Plain, " Escalated ")
             .with(Tone::Id, &thread_short)
             .with(Tone::Warning, format!(" to {kind}")),
-        (AwaitAction::Escalate(kind), false) => Line::toned(
-            Tone::Dim,
-            format!("Thread {thread_short} is already {kind}"),
-        ),
+        (AwaitAction::Escalate(kind), false) => {
+            Line::from(format!("Thread {thread_short} is already {kind}"))
+        }
     };
     let fields = match action {
         AwaitAction::Set(handles) => fields.with("cleared", false).with("awaiting", handles),
