@@ -30,6 +30,8 @@ mod tests_awaiting;
 #[cfg(test)]
 mod tests_awaiting_scale;
 #[cfg(test)]
+mod tests_details;
+#[cfg(test)]
 mod tests_differential;
 #[cfg(test)]
 mod tests_invariants;
