@@ -1,3 +1,5 @@
+mod discovery;
+
 use beadroll_test_support::{Json, Machine, json_id};
 
 use super::board_fixture::{BoardCli, confirm_at_terminal};
@@ -181,6 +183,12 @@ fn a_link_survives_two_key_changes_even_when_the_intermediate_key_has_no_rename(
         "{shown}"
     );
     assert!(shown.contains(&workspace) && shown.contains(desired["uid"].as_str().unwrap()));
+    let (nothing, _) = post_at_terminal(&cli, &intermediate, Some("ye\x04s\n"), 1);
+    assert!(nothing.is_empty());
+    assert_eq!(
+        cli.expect_json(["board", "read", "--local"])["total"].as_i64(),
+        Some(0)
+    );
     let snapshot = late.expect_json(["snapshot"]);
     let (tid, _) = post_at_terminal(&cli, &intermediate, Some("yes\n"), 0);
     assert_eq!(late.expect_json(["snapshot"])["events"], snapshot["events"]);

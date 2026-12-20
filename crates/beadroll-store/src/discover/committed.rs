@@ -5,6 +5,7 @@ use beadroll_git::{
     Ended, Env, Fact, Git, ObjectKind, Oid, Output, batch_answers, strip_text_bytes,
 };
 
+use super::Discovery;
 use crate::error::Error;
 use crate::landed::plumbing::{is_absent_stderr, is_corruption_stderr, is_missing_oid_stderr};
 use crate::place::with_c_locale;
@@ -54,7 +55,7 @@ pub(super) fn committed_config(
                 return Ok(Configuration::default());
             }
             if proc.ended == Ended::Exit(129) {
-                return offline_committed_config(settings);
+                return offline_committed_config(settings, Discovery::Workspace);
             }
             return Err(Error::Git(proc.failed(&[OsStr::new("cat-file")])));
         }
@@ -185,7 +186,19 @@ fn is_git_truthy(raw: &[u8]) -> bool {
     !matches!(text.to_ascii_lowercase().as_str(), "false" | "no" | "off")
 }
 
-fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error> {
+pub(super) fn offline_committed_config(
+    settings: &Settings,
+    mode: Discovery,
+) -> Result<Configuration, Error> {
+    if mode == Discovery::BoardLookup {
+        let common = settings.fact(Fact::CommonDir)?;
+        if common.killed() {
+            return Err(Error::Git(common.failed(&[OsStr::new("rev-parse")])));
+        }
+        if !common.success() {
+            return Ok(Configuration::default());
+        }
+    }
     let git = with_offline_c_locale(&settings.git)?;
     for name in COMMITTED_REFS {
         let tree_out = git
@@ -210,9 +223,22 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
         }
         let tree_line = strip_text_bytes(&tree_out.stdout);
         let Some(tree_oid) = std::str::from_utf8(tree_line).ok().and_then(Oid::parse) else {
+            if mode == Discovery::BoardLookup {
+                return Err(Error::Config(format!(
+                    "could not identify the tree for {name} during local issue lookup"
+                )));
+            }
             continue;
         };
         if !object_present_locally(&git, &tree_oid)? {
+            if mode == Discovery::BoardLookup {
+                if settings.var("BEAD_WORKSPACE").is_some() {
+                    return Ok(Configuration::default());
+                }
+                return Err(Error::Config(format!(
+                    "the tree for {name} is unavailable locally. Fetch the tree or set BEAD_WORKSPACE"
+                )));
+            }
             continue;
         }
         let ls = git
@@ -232,6 +258,21 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
         };
         if !object_present_locally(&git, &blob_oid)? {
             return missing_committed_blob(settings, name);
+        }
+        if mode == Discovery::BoardLookup {
+            let size = git.git(["cat-file", "-s", blob_oid.as_str()]).run()?;
+            if !size.success() {
+                return Err(Error::Git(size.failed(&[OsStr::new("cat-file")])));
+            }
+            if std::str::from_utf8(strip_text_bytes(&size.stdout))
+                .ok()
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_none_or(|n| n > crate::project::MAX_CONFIG_BYTES)
+            {
+                return Err(Error::Config(format!(
+                    "{name}:.beadroll.json must be at most 64 KiB for local issue lookup"
+                )));
+            }
         }
         let blob = git.git(["cat-file", "blob", blob_oid.as_str()]).run()?;
         if !blob.success() {

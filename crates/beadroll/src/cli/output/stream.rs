@@ -331,6 +331,11 @@ pub(crate) fn prompt(env: &Env, text: String) -> Result<Option<String>, Failure>
         return Ok(None);
     }
     let stdin = io::stdin();
+    let modes = rustix::termios::tcgetattr(&stdin)
+        .map_err(|error| beadroll_git::IoError::bare(&io::Error::from(error)))?;
+    let canonical = modes
+        .local_modes
+        .contains(rustix::termios::LocalModes::ICANON);
     let mut line = [0u8; 4096];
     let mut used = 0;
     while used < line.len() {
@@ -345,6 +350,10 @@ pub(crate) fn prompt(env: &Env, text: String) -> Result<Option<String>, Failure>
                     let answer = std::str::from_utf8(answer)
                         .map_err(|_| Failure::new(Code::Validation, "input must be valid UTF-8"))?;
                     return Ok(Some(answer.to_owned()));
+                }
+                // A short canonical record ending in Ctrl-D is a complete, cancelled response.
+                if canonical && used < line.len() {
+                    return Ok(None);
                 }
             }
             Err(Errno::INTR | Errno::AGAIN) => {}
