@@ -87,8 +87,11 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
     );
 
     let single_handle = planned.boards.first().map(|b| b.handle.as_str());
-    let explicit_handle =
-        single_handle.filter(|_| args.as_handle.is_some() || ctx.actor_flag.is_some());
+    let explicit_handle = single_handle.filter(|_| {
+        args.as_handle.is_some()
+            || ctx.actor_flag.is_some()
+            || ctx.original.var("BEAD_ACTOR").is_some()
+    });
     let (item_values, lines) =
         render_inbox_plan(&plan, &planned.boards, scope, &args, explicit_handle);
     let board_names: Vec<String> = planned

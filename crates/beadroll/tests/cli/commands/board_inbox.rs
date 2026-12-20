@@ -141,14 +141,14 @@ fn pending_previews_and_inbox_hints_keep_the_body_and_caller_intact() {
     assert_eq!(human.stdout.lines().count(), 4);
 
     let inbox = [
-        "board", "inbox", "--as", "georg", "--local", "--limit", "1", "--color", "always",
+        "board", "inbox", "--local", "--limit", "1", "--color", "always",
     ];
-    let peek = cli.run(inbox.into_iter().chain(["--peek"]));
+    let peek = cli.run(inbox.into_iter().chain(["--as", "georg", "--peek"]));
     peek.assert_ok();
     assert!(peek.stdout.starts_with("\x1b[33m[awaiting you]"));
     let rerun = "bead board inbox --board team --as georg --local";
     assert!(peek.stdout.contains(&format!("`{rerun} --peek --limit 0`")));
-    let committed = cli.run(inbox);
+    let committed = cli.cmd(inbox).env("BEAD_ACTOR", "Georg").run();
     committed.assert_ok();
     assert!(committed.stdout.contains(&format!("`{rerun} --limit 1`")));
     assert!(
@@ -158,6 +158,19 @@ fn pending_previews_and_inbox_hints_keep_the_body_and_caller_intact() {
             .last()
             .unwrap()
             .starts_with("1 more unread item ")
+    );
+
+    let session = cli
+        .cmd(inbox.into_iter().chain(["--peek"]))
+        .env("BEAD_ACTOR", "")
+        .env("BEAD_AGENT", "claude")
+        .env("BEAD_THREAD", "sess-42")
+        .run();
+    session.assert_ok();
+    assert!(
+        session
+            .stdout
+            .contains("`bead board inbox --board team --local --peek --limit 0`")
     );
 }
 
