@@ -36,6 +36,24 @@ fn append_local_thread_at(cli: &BoardCli<'_>, alias: &str, channel: &str, body: 
 }
 
 #[test]
+fn positional_init_and_flagged_join_use_the_same_remote() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root();
+    let creator = BoardCli::in_root(&sandbox, &root.join("creator"));
+    let reader = BoardCli::in_root(&sandbox, &root.join("reader"));
+    let remote = make_bare_remote(root, "team.git", ObjectFormat::Sha1);
+    let path = path_text(&remote);
+    let init = creator.expect_json(["board", "init", path, "--alias", "team"]);
+    let join = reader.expect_json(["board", "join", "--remote", path, "--alias", "ops"]);
+    assert_eq!(init["alias"].as_str(), Some("team"));
+    assert_eq!(join["alias"].as_str(), Some("ops"));
+    assert_eq!(join["workspace"], init["workspace"]);
+    assert_eq!(join["tip"], init["tip"]);
+    assert_eq!(join["prefix"].as_str(), Some("msg"));
+    assert_eq!(join["ref_name"].as_str(), Some("refs/beads/board"));
+}
+
+#[test]
 fn board_init_join_reattach_list_and_leave_lifecycle() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-admin-lifecycle");

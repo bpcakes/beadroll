@@ -27,7 +27,8 @@ pub(crate) struct CommandSpec {
     pub(crate) id: CommandId,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) help: &'static str,
-    pub(crate) json_help: Option<&'static str>,
+    pub(crate) usage: Option<&'static str>,
+    json_help: Option<&'static str>,
     pub(crate) args: &'static [ArgSpec],
     pub(crate) subcommands: &'static [CommandSpec],
     pub(crate) required_groups: &'static [&'static str],
@@ -57,6 +58,7 @@ pub(crate) const fn command(
         id,
         aliases: &[],
         help,
+        usage: None,
         json_help: None,
         args,
         subcommands: &[],
@@ -68,6 +70,22 @@ pub(crate) const fn command(
 }
 
 impl CommandSpec {
+    const fn usage(mut self, text: &'static str) -> CommandSpec {
+        self.usage = Some(text);
+        self
+    }
+
+    pub(crate) fn global_help(&self, name: &str) -> Option<&'static str> {
+        match (name, self.id) {
+            ("json", _) => self.json_help,
+            ("actor", CommandId::Board | CommandId::BoardSub(_)) => Some(
+                "--as overrides --actor, which overrides BEAD_ACTOR. Reads normalize actor names to \
+                 lowercase handles. Writes and --as require a valid lowercase handle",
+            ),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn aliases(mut self, names: &'static [&'static str]) -> CommandSpec {
         self.aliases = names;
         self

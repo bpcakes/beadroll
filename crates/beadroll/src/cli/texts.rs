@@ -3,6 +3,41 @@ use beadroll_core::code::{Code, ErrorGroup};
 use super::layout::{BLANK, Block, Row, lay_out, lay_out_lines, row};
 use crate::commands::Line;
 
+pub(crate) const BOARD_OVERVIEW: &[Block<'static>] = &[
+    Block::Rows(&[
+        row(
+            "Catch up",
+            "pending",
+            "threads awaiting your response (alias: queue)",
+        ),
+        row(
+            "",
+            "inbox [--peek]",
+            "deliver unread items, or preview without marking them read",
+        ),
+        row("", "channels   read [TARGET]   wait [TARGET]", ""),
+        row("Discuss", "post CHANNEL TEXT   reply THREAD_ID TEXT", ""),
+        row("", "ask THREAD_ID HANDLE...   escalate THREAD_ID", ""),
+        row("Manage", "resolve   reopen   archive   retract", ""),
+        row("Boards", "list   sync   whoami   config   doctor", ""),
+        row(
+            "Set up",
+            "init REMOTE   join REMOTE   leave ALIAS   rebind   rekey",
+            "",
+        ),
+        row("Agents", "prime   onboard   hook", ""),
+        BLANK,
+        row("Examples", "bead board inbox --peek", ""),
+        row("", "bead board read general", ""),
+        row(
+            "",
+            "bead board post general \"Ship today?\" --as alice --ask sam",
+            "",
+        ),
+    ]),
+    Block::Text("Run bead board COMMAND --help for arguments and options."),
+];
+
 pub(crate) const OVERVIEW: &[Block<'static>] = &[
     Block::Text("Usage: bead [--json] [--actor NAME] [--color WHEN] COMMAND [ARGS...]"),
     Block::Text(

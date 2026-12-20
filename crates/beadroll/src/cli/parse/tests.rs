@@ -1,3 +1,4 @@
+mod board;
 mod receipts;
 
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};

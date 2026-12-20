@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
@@ -166,23 +166,26 @@ fn read_body(ns: &Namespace, caller_cwd: &Path, git_env: &Env) -> Result<String,
     }
 }
 
-fn parse_ask_flags(ns: &Namespace) -> Result<Vec<String>, Failure> {
+fn parse_handles(values: &[OsString], label: &str) -> Result<Vec<String>, Failure> {
     let mut handles = Vec::new();
-    for raw in ns.texts("ask") {
-        let text = utf8(raw, "--ask")?;
-        if text.is_empty() {
-            return Err(Failure::new(
-                Code::Validation,
-                "--ask handle must not be empty",
-            ));
+    for raw in values {
+        let text = utf8(raw, label)?;
+        for handle in text.split(',') {
+            if handle.is_empty() {
+                return Err(Failure::new(
+                    Code::Validation,
+                    format!("{label} must not contain empty handles"),
+                ));
+            }
+            handles.push(handle.to_owned());
         }
-        handles.push(text);
     }
     Ok(handles)
 }
 
 fn parse_optional_reason(ns: &Namespace) -> Result<Option<String>, Failure> {
-    let Some(text) = opt_text(ns, "reason", "REASON")? else {
+    let Some(text) = opt_text(ns, "reason", "REASON")?.or(opt_text(ns, "reason_opt", "--reason")?)
+    else {
         return Ok(None);
     };
     if text.is_empty() {
@@ -222,7 +225,7 @@ pub(super) fn post(ns: &Namespace, caller_cwd: &Path, git_env: &Env) -> Result<P
         .ok_or_else(|| Failure::new(Code::Usage, "missing required CHANNEL"))?;
     let body = read_body(ns, caller_cwd, git_env)?;
     let kind = parse_kind_opt(ns, DEFAULT_THREAD_KIND)?;
-    let ask = parse_ask_flags(ns)?;
+    let ask = parse_handles(ns.texts("ask"), "--ask")?;
     Ok(PostArgs {
         channel,
         body,
@@ -241,7 +244,7 @@ pub(super) fn reply(
 ) -> Result<ReplyArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
     let body = read_body(ns, caller_cwd, git_env)?;
-    let ask = parse_ask_flags(ns)?;
+    let ask = parse_handles(ns.texts("ask"), "--ask")?;
     let await_mode = match (ns.flag("keep_awaiting"), ns.flag("clear_awaiting")) {
         (true, true) => {
             return Err(Failure::new(
@@ -289,17 +292,7 @@ pub(super) fn ask(ns: &Namespace) -> Result<AwaitArgs, Failure> {
                 "provide at least one HANDLE or --clear",
             ));
         }
-        (false, false) => {
-            let mut handles = Vec::with_capacity(raw_handles.len());
-            for raw in raw_handles {
-                let text = utf8(raw, "HANDLE")?;
-                if text.is_empty() {
-                    return Err(Failure::new(Code::Validation, "HANDLE must not be empty"));
-                }
-                handles.push(text);
-            }
-            AwaitAction::Set(handles)
-        }
+        (false, false) => AwaitAction::Set(parse_handles(raw_handles, "HANDLE")?),
     };
     Ok(AwaitArgs {
         thread_id,

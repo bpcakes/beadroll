@@ -2,9 +2,10 @@ use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_store::Settings;
 
+use super::layout::{Block, row};
 use super::paint::{self, Color, Colors};
-use super::parse::{command_from, find_subcommand_mut_path};
-use super::spec::{COMMANDS, CommandSpec};
+use super::parse::{GLOBAL, command_from, find_subcommand_mut_path};
+use super::spec::{COMMANDS, CommandId, CommandSpec};
 use super::{layout, texts};
 use crate::commands::{Failure, OutputMode, VERSION};
 
@@ -61,15 +62,42 @@ pub(crate) fn overview(
     }
 }
 
+fn board_overview(board: &CommandSpec, width: Option<usize>, color: Color) -> String {
+    let labels = GLOBAL.each_ref().map(|global| match global.metavar {
+        Some(name) => format!("--{} <{name}>", global.name),
+        None => format!("--{}", global.name),
+    });
+    let mut options = vec![row("Options", "-h, --help", "print help")];
+    for (global, label) in GLOBAL.iter().zip(&labels) {
+        let help = board.global_help(global.name).unwrap_or(global.help);
+        options.push(row("", label, help));
+    }
+    let mut blocks = vec![
+        Block::Text(board.help),
+        Block::Text("Usage: bead board [OPTIONS] [COMMAND]"),
+    ];
+    blocks.extend_from_slice(texts::BOARD_OVERVIEW);
+    blocks.push(Block::Rows(&options));
+    let lines = layout::lay_out_lines(&blocks, width);
+    format!("{}\n", paint::render_all(&lines, color))
+}
+
 pub(crate) fn page_in(
     commands: &'static [CommandSpec],
     path: &[&CommandSpec],
     width: Option<usize>,
     color: Color,
 ) -> String {
+    if let [board] = path
+        && board.id == CommandId::Board
+    {
+        return board_overview(board, width, color);
+    }
     let mut root = command_from(commands, width);
-    if let Some(help) = path.last().and_then(|spec| spec.json_help) {
-        root = root.mut_arg("json", |arg| arg.help(help));
+    for global in GLOBAL {
+        if let Some(help) = path.last().and_then(|spec| spec.global_help(global.name)) {
+            root = root.mut_arg(global.name, |arg| arg.help(help));
+        }
     }
     root.build();
     let rendered = match find_subcommand_mut_path(&mut root, path) {
