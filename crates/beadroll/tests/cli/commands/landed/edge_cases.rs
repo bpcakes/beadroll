@@ -1,6 +1,11 @@
+use std::path::PathBuf;
+
 use beadroll_test_support::{Json, Machine, converge, json, json_ids, path_text};
 
-use super::with_keys;
+use super::{
+    assert_no_remote_commands, checkout_object, colliding_children, corrupt_object,
+    promisor_landed, with_keys,
+};
 use crate::commands::fixtures::{empty_commit, record};
 
 #[test]
@@ -72,15 +77,8 @@ fn case_collisions_flag_ambiguity_for_full_keys_and_synthesized_short_keys() {
 #[test]
 fn unambiguous_renamed_descendant_reports_matched_key_without_ambiguity() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex", "--offline"]);
-    let parent = a.create_with("Parent", &["--offline"]);
-    a.sync();
-    let b = Machine::new(&sandbox, "b").synced();
-    let child_a = a.create_with("Child A", &["--parent", &parent, "--offline"]);
-    let child_b = b.create_with("Child B", &["--parent", &parent, "--offline"]);
-    assert_eq!(child_a, child_b);
-    let grandchild = b.create_with("Grandchild B", &["--parent", &child_b, "--offline"]);
+    let (a, b, parent, child_key) = colliding_children(&sandbox);
+    let grandchild = b.create_with("Grandchild B", &["--parent", &child_key, "--offline"]);
     assert_eq!(grandchild, format!("{parent}.1.1"));
     converge(&[&a, &b]);
 
@@ -100,120 +98,58 @@ fn corrupt_default_branch_tip_fails_with_git_error() {
     let (_sandbox, a) = with_keys(&["ex-ab12"]);
     empty_commit(a.checkout(), "Tip ex-ab12");
     let tip = a.git(&["rev-parse", "HEAD"]);
-    let tip_obj = a
-        .checkout()
-        .join(".git/objects")
-        .join(&tip[..2])
-        .join(&tip[2..]);
-    let mut perms = std::fs::metadata(&tip_obj).unwrap().permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        perms.set_mode(0o600);
-        std::fs::set_permissions(&tip_obj, perms).unwrap();
-    }
-    std::fs::write(&tip_obj, b"corrupt-tip-bytes").unwrap();
+    corrupt_object(&checkout_object(&a, &tip), b"corrupt-tip-bytes");
     a.run_json(["landed"]).assert_error_code("GIT_ERROR");
+}
+
+fn commit_config(machine: &Machine, workspace: &str, message: &str) {
+    let cfg = machine.checkout().join(".beadroll.json");
+    std::fs::write(cfg, format!("{{\"workspace\": \"{workspace}\"}}\n")).unwrap();
+    machine.git(&["add", ".beadroll.json"]);
+    machine.git(&["commit", "-q", "-m", message]);
+}
+
+fn commit_and_unlink_config(machine: &Machine, workspace: &str, message: &str) -> PathBuf {
+    commit_config(machine, workspace, message);
+    let blob = machine.git(&["rev-parse", "HEAD:.beadroll.json"]);
+    std::fs::remove_file(machine.checkout().join(".beadroll.json")).unwrap();
+    checkout_object(machine, &blob)
 }
 
 #[test]
 fn missing_committed_config_blob_in_promisor_repo_reports_config_error() {
     let (sandbox, a) = with_keys(&["ex-ab12"]);
-    let cfg = a.checkout().join(".beadroll.json");
-    std::fs::write(&cfg, "{\"workspace\": \"tracked-ws\"}\n").unwrap();
-    a.git(&["add", ".beadroll.json"]);
-    a.git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit",
-        "-q",
-        "-m",
-        "Track config",
-    ]);
-    let blob = a.git(&["rev-parse", "HEAD:.beadroll.json"]);
-    std::fs::remove_file(&cfg).unwrap();
-    let blob_obj = a
-        .checkout()
-        .join(".git/objects")
-        .join(&blob[..2])
-        .join(&blob[2..]);
-    std::fs::remove_file(&blob_obj).unwrap();
+    let blob = commit_and_unlink_config(&a, "tracked-ws", "Track config");
+    std::fs::remove_file(blob).unwrap();
     let trace = sandbox.root().join("config-blob-trace");
-    let run = a
-        .cmd(["landed"])
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
-        .env("GIT_CONFIG_VALUE_0", "true")
+    let run = promisor_landed(&a)
         .env("GIT_NO_LAZY_FETCH", "0")
         .env("GIT_TRACE", &trace)
         .run_json();
     run.assert_error_code("CONFIG");
     assert!(run.stderr.contains(".beadroll.json"), "{}", run.stderr);
     let trace = std::fs::read_to_string(trace).unwrap();
-    for command in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
-        assert!(!trace.contains(command), "{trace}");
-    }
+    assert_no_remote_commands(&trace);
 }
 
 #[test]
 fn missing_head_config_blob_does_not_fall_through_to_origin_head() {
     let (_sandbox, a) = with_keys(&["ex-ab12"]);
-    let cfg = a.checkout().join(".beadroll.json");
-    std::fs::write(&cfg, "{\"workspace\": \"origin-ws\"}\n").unwrap();
-    a.git(&["add", ".beadroll.json"]);
-    a.git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit",
-        "-q",
-        "-m",
-        "Origin config",
-    ]);
+    commit_config(&a, "origin-ws", "Origin config");
     let origin_commit = a.git(&["rev-parse", "HEAD"]);
     a.git(&["update-ref", "refs/remotes/origin/HEAD", &origin_commit]);
-    std::fs::write(&cfg, "{\"workspace\": \"head-ws\"}\n").unwrap();
-    a.git(&["add", ".beadroll.json"]);
-    a.git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit",
-        "-q",
-        "-m",
-        "Head config",
-    ]);
-    let head_blob = a.git(&["rev-parse", "HEAD:.beadroll.json"]);
-    std::fs::remove_file(&cfg).unwrap();
-    let blob_obj = a
-        .checkout()
-        .join(".git/objects")
-        .join(&head_blob[..2])
-        .join(&head_blob[2..]);
-    std::fs::remove_file(&blob_obj).unwrap();
-    let run = a
-        .cmd(["landed"])
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
-        .env("GIT_CONFIG_VALUE_0", "true")
-        .run_json();
+    let blob = commit_and_unlink_config(&a, "head-ws", "Head config");
+    std::fs::remove_file(blob).unwrap();
+    let run = promisor_landed(&a).run_json();
     run.assert_error_code("CONFIG");
     assert!(run.stderr.contains("HEAD:.beadroll.json"), "{}", run.stderr);
 
     let sub = a.checkout().join("src");
     std::fs::create_dir(&sub).unwrap();
     let workspace = a.store().file_name().unwrap().to_owned();
-    let overridden = a
-        .cmd(["landed"])
+    let overridden = promisor_landed(&a)
         .cwd(&sub)
         .env("BEAD_WORKSPACE", workspace)
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
-        .env("GIT_CONFIG_VALUE_0", "true")
         .expect_json();
     assert_eq!(overridden["default_branch"].as_str(), Some("main"));
 }
@@ -265,48 +201,16 @@ fn operational_ls_tree_failure_during_committed_config_probe_propagates_git_erro
 #[test]
 fn corrupt_committed_config_blob_in_promisor_repo_reports_git_error() {
     let (_sandbox, a) = with_keys(&["ex-ab12"]);
-    let cfg = a.checkout().join(".beadroll.json");
-    std::fs::write(&cfg, "{\"workspace\": \"tracked-ws\"}\n").unwrap();
-    a.git(&["add", ".beadroll.json"]);
-    a.git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit",
-        "-q",
-        "-m",
-        "Track config",
-    ]);
-    let blob = a.git(&["rev-parse", "HEAD:.beadroll.json"]);
-    std::fs::remove_file(&cfg).unwrap();
-    let blob_obj = a
-        .checkout()
-        .join(".git/objects")
-        .join(&blob[..2])
-        .join(&blob[2..]);
-    let mut perms = std::fs::metadata(&blob_obj).unwrap().permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        perms.set_mode(0o600);
-        std::fs::set_permissions(&blob_obj, perms).unwrap();
-    }
-    std::fs::write(&blob_obj, b"corrupt-config-blob").unwrap();
+    let blob = commit_and_unlink_config(&a, "tracked-ws", "Track config");
+    corrupt_object(&blob, b"corrupt-config-blob");
 
-    a.cmd(["landed"])
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
-        .env("GIT_CONFIG_VALUE_0", "true")
+    promisor_landed(&a)
         .run_json()
         .assert_error_code("GIT_ERROR");
 
     let workspace = a.store().file_name().unwrap().to_owned();
-    a.cmd(["landed"])
+    promisor_landed(&a)
         .env("BEAD_WORKSPACE", workspace)
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
-        .env("GIT_CONFIG_VALUE_0", "true")
         .run_json()
         .assert_error_code("GIT_ERROR");
 }
