@@ -1,14 +1,13 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, ForceMode, ForgetTarget, Settings, UncertainPush,
-    forget_board, git_blob_oid_of_path, layout, leave_alias,
+    BoardBinding, BoardMeta, BoardStore, ForceMode, ForgetTarget, LockState, Settings,
+    UncertainPush, forget_board, git_blob_oid_of_path, layout, leave_alias,
 };
 use beadroll_test_support::{
     git_command, git_on_path, plumbing_in, replace_loose_object, shell_quoted, unpack_objects,
@@ -21,49 +20,30 @@ use super::tests_support::{
 use super::*;
 use crate::error::Error;
 use crate::link::{MergeProgress, SyncDirection};
+use crate::tx::DropProbe;
 
-#[derive(Debug)]
-struct DropOrderToken {
-    store_ws_locked_on_drop: Arc<AtomicBool>,
-    lock_path: PathBuf,
-}
-
-impl Drop for DropOrderToken {
-    fn drop(&mut self) {
-        let lock = beadroll_store::LockedFile::open_until(
-            &self.lock_path,
-            beadroll_store::LockCreate::ExistingOnly,
-            Deadline::after(std::time::Duration::from_millis(1)),
-            None,
-        );
-        self.store_ws_locked_on_drop
-            .store(lock.is_err(), Ordering::SeqCst);
-    }
-}
-
+#[derive(Default)]
 struct RecordingValidator {
-    calls: Arc<Mutex<Vec<(SyncDirection, MergeProgress)>>>,
     fail_exchange: bool,
-    ws_locked_on_drop: Arc<AtomicBool>,
+    drops: Arc<Mutex<Vec<LockState>>>,
 }
 
 impl BoardValidator for RecordingValidator {
-    type State = DropOrderToken;
+    type State = DropProbe;
 
     fn validate_after_merge(
         &mut self,
         ws_lock: &beadroll_store::BoardWsLock<'_>,
         direction: SyncDirection,
-        progress: MergeProgress,
-    ) -> Result<DropOrderToken, Error> {
-        self.calls.lock().unwrap().push((direction, progress));
+        _progress: MergeProgress,
+    ) -> Result<DropProbe, Error> {
         if self.fail_exchange && direction == SyncDirection::Exchange {
             return Err(Error::JournalFork("synthetic own chain break".to_owned()));
         }
-        Ok(DropOrderToken {
-            store_ws_locked_on_drop: Arc::clone(&self.ws_locked_on_drop),
-            lock_path: ws_lock.store().dir().join("lock"),
-        })
+        Ok(DropProbe::new(
+            ws_lock.store().dir().join("lock"),
+            Arc::clone(&self.drops),
+        ))
     }
 }
 
@@ -87,18 +67,12 @@ fn assert_seed_and_lock_reject_binding_drift(binding: &BoardBinding, seed: &Seed
 fn assert_validator_pull_and_exchange(init: &BoardInitOutcome, remote: &Path, tip0: &Oid) {
     let seg = append_line(&init.store, r#"{"v":2,"id":"e1"}"#);
     let (_, local_oid) = git_blob_oid_of_path(init.binding.object_format, &seg).unwrap();
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let ws_locked_on_drop = Arc::new(AtomicBool::new(true));
-    let mut validator = RecordingValidator {
-        calls: Arc::clone(&calls),
-        fail_exchange: false,
-        ws_locked_on_drop: Arc::clone(&ws_locked_on_drop),
-    };
+    let mut validator = RecordingValidator::default();
     let pulled = pull_board(&init.store, &mut validator, Deadline::Never).unwrap();
     let seed = pulled.seeded_tip();
     assert_seed_and_lock_reject_binding_drift(&pulled.binding, &seed);
     drop(pulled);
-    assert!(!ws_locked_on_drop.load(Ordering::SeqCst));
+    assert_eq!(*validator.drops.lock().unwrap(), [LockState::Unlocked]);
     assert_eq!(remote_tip(remote, DEFAULT_BOARD_REF).unwrap(), *tip0);
     let has_local_blob = git_command()
         .arg("--git-dir")
@@ -123,7 +97,10 @@ fn assert_validator_pull_and_exchange(init: &BoardInitOutcome, remote: &Path, ti
     assert_ne!(ex.tip, *tip0);
     assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);
     drop(ex);
-    assert!(!ws_locked_on_drop.load(Ordering::SeqCst));
+    assert_eq!(
+        *validator.drops.lock().unwrap(),
+        [LockState::Unlocked, LockState::Unlocked]
+    );
 }
 
 #[test]
