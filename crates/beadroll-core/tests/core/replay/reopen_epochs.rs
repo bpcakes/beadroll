@@ -1,74 +1,10 @@
 use beadroll_core::event::Field;
-use beadroll_core::journal::JournalOrder;
-use beadroll_core::projection::{Extended, Projection, Record, project};
+use beadroll_core::projection::{Projection, project};
 use beadroll_core::state::WorkTip;
-use beadroll_test_support::events::{Event, id, journal, state, uid};
+use beadroll_test_support::events::{id, journal, state, uid};
 use beadroll_test_support::{Json, json};
 
-use crate::fixtures::{chained, init};
-
-fn at(branch: &str, commit: &str) -> Json {
-    json!({"branch": branch, "commit": commit})
-}
-
-fn placed(event: Event, place: Option<Json>) -> Json {
-    match place {
-        Some(place) => event.with("where", place).json(),
-        None => event.json(),
-    }
-}
-
-fn base_events() -> Vec<Json> {
-    vec![
-        init(0).json(),
-        placed(
-            chained(1, "create").data(json!({"key": "ex-one", "fields": {"title": "one"}})),
-            Some(at("main", "m0")),
-        ),
-    ]
-}
-
-fn ev(n: u64, replica: &str, thread: &str, deps: &[u64], op: &str, data: Json) -> Event {
-    let dep_ids: Vec<String> = deps.iter().map(|d| id(*d)).collect();
-    let dep_refs: Vec<&str> = dep_ids.iter().map(String::as_str).collect();
-    Event::new(&id(n), op)
-        .replica(replica)
-        .deps(&dep_refs)
-        .actor(json!({"agent": "test", "thread": thread}))
-        .issue(&id(1))
-        .data(data)
-}
-
-fn online() -> Json {
-    json!({"mode": "online", "generation": 1})
-}
-
-fn offline() -> Json {
-    json!({"mode": "offline", "generation": 1})
-}
-
-fn extend_with(proj: Projection, texts: &[u8], extra: &[(&str, Json)]) -> Projection {
-    let records: Vec<Record> = extra
-        .iter()
-        .map(|(replica, value)| Record {
-            value: value.clone(),
-            replica: (*replica).to_owned(),
-            origin: "extra".to_owned(),
-            order: JournalOrder::Sequenced,
-        })
-        .collect();
-    let mut extension = proj.prepare_extension(records);
-    let wanted: Vec<_> = extension.wanted_texts().to_vec();
-    for (uid, place) in wanted {
-        extension
-            .read_texts(uid, place, place.bytes_in(texts).unwrap())
-            .unwrap();
-    }
-    match extension.apply().unwrap() {
-        Extended::Applied(next) => *next,
-        Extended::Replay => panic!("expected incremental projection extension"),
-    }
-}
+use super::builders::tips::{at, base_events, event as ev, extend_with, offline, online, placed};
 
 #[test]
 fn reopen_preserves_confirmed_epoch_against_concurrent_offline_release_after_close() {

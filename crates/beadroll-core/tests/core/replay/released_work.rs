@@ -1,83 +1,12 @@
 use beadroll_core::event::Field;
-use beadroll_core::journal::JournalOrder;
-use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
+use beadroll_core::projection::{Projection, decode_state, project};
 use beadroll_core::state::WorkTip;
-use beadroll_test_support::events::{Event, id, journal, state, uid};
-use beadroll_test_support::{Json, json};
+use beadroll_test_support::events::{id, journal, state, uid};
+use beadroll_test_support::json;
 
-use crate::fixtures::{chained, init};
-
-fn at(branch: &str, commit: &str) -> Json {
-    json!({"branch": branch, "commit": commit})
-}
-
-fn placed(event: Event, place: Option<Json>) -> Json {
-    match place {
-        Some(place) => event.with("where", place).json(),
-        None => event.json(),
-    }
-}
-
-fn claim_online(generation: i64) -> Json {
-    json!({"mode": "online", "generation": generation})
-}
-
-fn claim_offline(generation: i64) -> Json {
-    json!({"mode": "offline", "generation": generation})
-}
-
-fn takeover(claim_id: &str, generation: i64) -> Json {
-    json!({
-        "mode": "online",
-        "generation": generation,
-        "takeover": claim_id,
-        "reason": "continuing",
-    })
-}
-
-fn base_events() -> Vec<Json> {
-    vec![
-        init(0).json(),
-        placed(
-            chained(1, "create").data(json!({"key": "ex-one", "fields": {"title": "one"}})),
-            Some(at("main", "m0")),
-        ),
-    ]
-}
-
-fn event(n: u64, replica: &str, thread: &str, deps: &[u64], op: &str, data: Json) -> Event {
-    let dep_ids: Vec<String> = deps.iter().map(|d| id(*d)).collect();
-    let dep_refs: Vec<&str> = dep_ids.iter().map(String::as_str).collect();
-    Event::new(&id(n), op)
-        .replica(replica)
-        .deps(&dep_refs)
-        .actor(json!({"agent": "test", "thread": thread}))
-        .issue(&id(1))
-        .data(data)
-}
-
-fn extend_with(proj: Projection, texts: &[u8], extra: &[(&str, Json)]) -> Projection {
-    let records: Vec<Record> = extra
-        .iter()
-        .map(|(replica, value)| Record {
-            value: value.clone(),
-            replica: (*replica).to_owned(),
-            origin: "extra".to_owned(),
-            order: JournalOrder::Sequenced,
-        })
-        .collect();
-    let mut extension = proj.prepare_extension(records);
-    let wanted: Vec<_> = extension.wanted_texts().to_vec();
-    for (uid, place) in wanted {
-        extension
-            .read_texts(uid, place, place.bytes_in(texts).unwrap())
-            .unwrap();
-    }
-    match extension.apply().unwrap() {
-        Extended::Applied(next) => *next,
-        Extended::Replay => panic!("expected incremental projection extension"),
-    }
-}
+use super::builders::tips::{
+    at, base_events, claim_offline, claim_online, event, extend_with, placed, takeover,
+};
 
 #[test]
 fn concurrent_offline_release_cannot_replace_confirmed_release_across_orders_and_compaction() {
