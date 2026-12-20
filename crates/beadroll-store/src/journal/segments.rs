@@ -91,20 +91,27 @@ fn inspect_tail(path: &Path) -> Result<TailState, Error> {
     if !meta.is_file() {
         return Ok(TailState::Torn(file));
     }
-    let len = meta.len();
-    if len == 0 {
-        return Ok(TailState::Whole);
-    }
-    let mut last = [0u8];
-    file.seek(SeekFrom::Start(len - 1))
-        .and_then(|_| file.read_exact(&mut last))
-        .map_err(|e| IoError::at(&e, path))?;
-    if last == *b"\n" {
+    if segment_ends_cleanly(&mut file, path, meta.len())? {
         return Ok(TailState::Whole);
     }
     file.seek(SeekFrom::Start(0))
         .map_err(|e| IoError::at(&e, path))?;
     Ok(TailState::Torn(file))
+}
+
+pub(crate) fn segment_ends_cleanly(
+    file: &mut File,
+    path: &Path,
+    len: u64,
+) -> Result<bool, IoError> {
+    if len == 0 {
+        return Ok(true);
+    }
+    let mut last = [0u8];
+    file.seek(SeekFrom::Start(len - 1))
+        .and_then(|_| file.read_exact(&mut last))
+        .map_err(|e| IoError::at(&e, path))?;
+    Ok(last == *b"\n")
 }
 
 #[cfg(test)]

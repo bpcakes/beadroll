@@ -7,7 +7,7 @@ use beadroll_git::IoError;
 
 pub use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
 
-use super::paths;
+use super::{paths, segment_ends_cleanly};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::temp::{TempFile, TempName};
@@ -274,14 +274,7 @@ fn repair_board_tail_at(
     let (mut file, meta) =
         open_regular(path, "board journal segment").map_err(|err| IoError::at(&err, path))?;
     let len = meta.len();
-    if len == 0 {
-        return Ok(BoardTail::Whole);
-    }
-    let mut last = [0u8];
-    file.seek(SeekFrom::Start(len - 1))
-        .and_then(|_| file.read_exact(&mut last))
-        .map_err(|e| IoError::at(&e, path))?;
-    if last == *b"\n" {
+    if segment_ends_cleanly(&mut file, path, len)? {
         return Ok(BoardTail::Whole);
     }
     let classification = find_tail_cut(&mut file, path, len)?;
