@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use super::super::ancestry::{BoardAncestry, BoardChainId, BoardSetId, StrictPastClock};
 use super::index::{
-    AwaitIndex, ExplicitAddGroup, first_unkept_index, index_live_ops, is_removed_by_replace,
+    AwaitIndex, AwaitScope, ExplicitAddGroup, first_unkept_index, index_ops, is_removed_by_replace,
 };
 use super::{AwaitOpRecord, AwaitTag, ThreadAwaiting};
 use crate::id::EventId;
@@ -39,18 +39,18 @@ struct GroupScratch<'a> {
 }
 
 /// Pure closed-form recomputation of a thread's `explicit` and `auto` awaiting maps
-/// strictly from `(await_ops, retracted_messages, ancestry)`. Provably invariant across
+/// strictly from the operations, exclusions and ancestry. Provably invariant across
 /// all topological orderings of the DAG.
 pub fn recompute_awaiting(
     ops: &[AwaitOpRecord],
-    retracted_messages: &BTreeSet<EventId>,
+    excluded: &BTreeSet<EventId>,
     ancestry: &BoardAncestry,
 ) -> ThreadAwaiting {
-    let index = index_live_ops(ops, retracted_messages, ancestry);
+    let index = index_ops(ops, excluded, ancestry, AwaitScope::Current);
     evaluate_all(&index, ancestry)
 }
 
-fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadAwaiting {
+pub(super) fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadAwaiting {
     let mut explicit_acc: TagAccumulator = BTreeMap::new();
     let mut sink = AutoSink {
         auto_acc: BTreeMap::new(),

@@ -24,40 +24,101 @@ impl Question {
             self.fingerprint,
         )
     }
+}
 
-    fn from_message(thread: &BoardThread, root: &BoardMessage, msg: &BoardMessage) -> Option<Self> {
-        let (_, details) = MessageDetails::parse(&msg.body)?;
-        if details.options.is_empty() {
-            return None;
+fn question_details(msg: &BoardMessage) -> Option<MessageDetails> {
+    let (_, details) = MessageDetails::parse(&msg.body)?;
+    (!details.options.is_empty()).then_some(details)
+}
+
+fn field(hash: &mut Sha256, text: &str) {
+    hash.update((text.len() as u64).to_be_bytes());
+    hash.update(text);
+}
+
+// Rekey rewrites event IDs and reply_to together, leaving these fields intact.
+fn hash_message(hash: &mut Sha256, thread: &BoardThread, message: &BoardMessage) {
+    field(hash, &message.actor.name);
+    field(hash, message.actor.agent.as_deref().unwrap_or_default());
+    field(hash, message.actor.thread.as_deref().unwrap_or_default());
+    field(hash, message.actor.project.as_deref().unwrap_or_default());
+    field(hash, &message.body);
+    let recipients = request_op(thread, message.uid)
+        .map(requested_handles)
+        .unwrap_or_default();
+    field(hash, &recipients.len().to_string());
+    for handle in recipients {
+        field(hash, handle);
+    }
+}
+
+struct QuestionContext<'a> {
+    thread: &'a BoardThread,
+    messages: &'a BTreeMap<EventId, BoardMessage>,
+    prefix: Option<Sha256>,
+    parents: BTreeMap<EventId, Option<[u8; 32]>>,
+}
+
+impl<'a> QuestionContext<'a> {
+    fn new(thread: &'a BoardThread, messages: &'a BTreeMap<EventId, BoardMessage>) -> Self {
+        Self {
+            thread,
+            messages,
+            prefix: None,
+            parents: BTreeMap::new(),
         }
-        // Rekey rewrites event IDs and reply_to together, leaving these fields intact.
-        let mut hash = Sha256::new();
-        hash.update(b"bead board question v1");
-        let mut field = |text: &str| {
-            hash.update((text.len() as u64).to_be_bytes());
-            hash.update(text);
-        };
-        field(&thread.channel);
-        field(&thread.opening_kind);
-        for message in [root, msg] {
-            field(&message.actor.name);
-            field(message.actor.agent.as_deref().unwrap_or_default());
-            field(message.actor.thread.as_deref().unwrap_or_default());
-            field(message.actor.project.as_deref().unwrap_or_default());
-            field(&message.body);
-            let recipients = request_op(thread, message.uid)
-                .map(requested_handles)
-                .unwrap_or_default();
-            field(&recipients.len().to_string());
-            for handle in recipients {
-                field(handle);
-            }
+    }
+
+    fn question(&mut self, msg: &BoardMessage, details: MessageDetails) -> Option<Question> {
+        let root = self.messages.get(&self.thread.uid)?;
+        let mut hash = self
+            .prefix
+            .get_or_insert_with(|| {
+                let mut hash = Sha256::new_with_prefix(b"bead board question v1");
+                field(&mut hash, &self.thread.channel);
+                field(&mut hash, &self.thread.opening_kind);
+                hash_message(&mut hash, self.thread, root);
+                hash
+            })
+            .clone();
+        hash_message(&mut hash, self.thread, msg);
+        if let Some(parent) = msg.reply_to {
+            hash.update(self.parent_digest(parent)?);
         }
-        Some(Self {
+        Some(Question {
             uid: msg.uid,
             details,
             fingerprint: format!("{:x}", hash.finalize()),
         })
+    }
+
+    // Visit each referenced message once, without recursion. An unfinished
+    // entry also stops cycles in an unvalidated snapshot.
+    fn parent_digest(&mut self, uid: EventId) -> Option<&[u8; 32]> {
+        let mut path = Vec::new();
+        let mut next = Some(uid);
+        while let Some(id) = next {
+            let std::collections::btree_map::Entry::Vacant(slot) = self.parents.entry(id) else {
+                break;
+            };
+            slot.insert(None);
+            let msg = self.messages.get(&id)?;
+            if msg.thread_uid != self.thread.uid {
+                return None;
+            }
+            path.push(msg);
+            next = msg.reply_to;
+        }
+        for msg in path.into_iter().rev() {
+            let mut hash = Sha256::new_with_prefix(b"bead board question parent v1");
+            hash.update([u8::from(msg.is_root())]);
+            hash_message(&mut hash, self.thread, msg);
+            if let Some(parent) = msg.reply_to {
+                hash.update(self.parents.get(&parent)?.as_ref()?);
+            }
+            self.parents.insert(msg.uid, Some(hash.finalize().into()));
+        }
+        self.parents.get(&uid)?.as_ref()
     }
 }
 
@@ -132,76 +193,16 @@ impl BoardProjection {
         handle: &str,
         request: EventId,
     ) -> bool {
-        #[derive(Default)]
-        struct Exchange {
-            requests: Vec<EventId>,
-            answers: Vec<EventId>,
-        }
-
-        let ancestry = self.ancestry();
-        // Replacing the list retires all observed returns, even for kept handles.
-        let retired = ancestry.strict_past_clock(thread.await_ops.iter().filter_map(|op| {
-            let clears = match &op.kind {
-                AwaitOpKind::ThreadClose => true,
-                AwaitOpKind::ThreadAwait {
-                    await_clear,
-                    await_replace,
-                    ..
-                } => await_clear.is_clear() || await_replace.is_some(),
-                _ => false,
-            };
-            clears.then_some(op.event_id)
-        }));
-        let mut exchanges = BTreeMap::<&str, Exchange>::new();
-        for op in &thread.await_ops {
-            if op.actor.name != handle
-                && op.event_id != request
-                && let AwaitOpKind::MessageAdd {
-                    await_answer: Some(answer),
-                    ..
-                } = op.kind
-                && answer.includes_explicit()
-                && ancestry
-                    .get(op.event_id)
-                    .is_none_or(|node| !retired.reaches_node(ancestry, node))
-            {
-                exchanges
-                    .entry(&op.actor.name)
-                    .or_default()
-                    .answers
-                    .push(op.event_id);
-            }
-        }
-        if exchanges.is_empty() {
-            return false;
-        }
-        for op in thread.await_ops.iter().filter(|op| op.actor.name == handle) {
-            for recipient in requested_handles(&op.kind) {
-                if let Some(exchange) = exchanges.get_mut(recipient.as_str()) {
-                    exchange.requests.push(op.event_id);
-                }
-            }
-        }
-        exchanges.into_values().any(|exchange| {
-            if exchange.requests.is_empty() {
-                return false;
-            }
-            let past = ancestry.strict_past_clock(exchange.answers);
-            exchange.requests.into_iter().any(|id| {
-                ancestry
-                    .get(id)
-                    .is_none_or(|node| past.reaches_node(ancestry, node))
-            })
-        })
+        let mut excluded = mismatched_answers(thread, &self.messages);
+        excluded.insert(request);
+        super::awaiting::has_potential_return(&thread.await_ops, &excluded, self.ancestry(), handle)
     }
 
     pub fn has_question_history(&self, thread: &BoardThread) -> bool {
-        thread.message_order.iter().any(|id| {
-            self.message(*id).is_some_and(|msg| {
-                MessageDetails::parse(&msg.body)
-                    .is_some_and(|(_, details)| !details.options.is_empty())
-            })
-        })
+        thread
+            .message_order
+            .iter()
+            .any(|id| self.message(*id).and_then(question_details).is_some())
     }
 
     pub fn question_for(&self, thread: &BoardThread, tag: &ActionableTag) -> Option<Question> {
@@ -213,12 +214,9 @@ impl BoardProjection {
         let mut found = None;
         for &uid in &thread.message_order {
             let message = self.message(uid)?;
-            let Some((_, details)) = MessageDetails::parse(&message.body) else {
+            let Some(details) = question_details(message) else {
                 continue;
             };
-            if details.options.is_empty() {
-                continue;
-            }
             if found.is_some()
                 || tag.origin_msg.is_some_and(|id| id != uid)
                 || !self.ancestry().reaches_or_eq(tag.event_id, uid)
@@ -226,7 +224,7 @@ impl BoardProjection {
                 return None;
             }
             message.visible_body()?;
-            found = Some(Question::from_message(thread, root, message)?);
+            found = Some(QuestionContext::new(thread, &self.messages).question(message, details)?);
         }
         found
     }
@@ -296,11 +294,21 @@ fn check_answers(
     messages: &BTreeMap<EventId, BoardMessage>,
     mut visit: impl FnMut(EventId, EventId, Option<QuestionOption>),
 ) {
-    let Some(root) = messages.get(&thread.uid) else {
-        return;
-    };
+    let mut context = QuestionContext::new(thread, messages);
     let mut questions = BTreeMap::new();
-    for &uid in &thread.message_order {
+    for op in &thread.await_ops {
+        let AwaitOpKind::MessageAdd {
+            await_answer: Some(super::AwaitAnswerKind::Explicit),
+            await_clear: super::ClearAwaiting::Keep,
+            await_add,
+        } = &op.kind
+        else {
+            continue;
+        };
+        if !await_add.is_empty() {
+            continue;
+        }
+        let uid = op.event_id;
         let Some(reply) = messages.get(&uid) else {
             continue;
         };
@@ -308,21 +316,10 @@ fn check_answers(
         let Some((option, digest)) = decoded_choice(&reply.body) else {
             continue;
         };
-        match request_op(thread, uid) {
-            Some(AwaitOpKind::MessageAdd {
-                await_answer: Some(super::AwaitAnswerKind::Explicit),
-                await_clear: super::ClearAwaiting::Keep,
-                await_add,
-            }) if await_add.is_empty() => {}
-            None => {
-                visit(uid, id, None);
-                continue;
-            }
-            _ => continue,
-        }
-        let source = questions
-            .entry(id)
-            .or_insert_with(|| Question::from_message(thread, root, messages.get(&id)?));
+        let source = questions.entry(id).or_insert_with(|| {
+            let message = messages.get(&id)?;
+            context.question(message, question_details(message)?)
+        });
         let matches = source
             .as_ref()
             .is_some_and(|q| digest == q.fingerprint && q.details.options.contains(&option));
@@ -330,19 +327,15 @@ fn check_answers(
     }
 }
 
-pub(super) fn drop_mismatched_answers(
-    thread: &mut BoardThread,
+pub(super) fn mismatched_answers(
+    thread: &BoardThread,
     messages: &BTreeMap<EventId, BoardMessage>,
-) {
+) -> BTreeSet<EventId> {
     let mut invalid = BTreeSet::new();
     check_answers(thread, messages, |uid, _, option| {
         if option.is_none() {
             invalid.insert(uid);
         }
     });
-    if !invalid.is_empty() {
-        thread
-            .await_ops
-            .retain(|op| !invalid.contains(&op.event_id));
-    }
+    invalid
 }

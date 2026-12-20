@@ -204,13 +204,22 @@ impl BoardThread {
         messages: &BTreeMap<EventId, BoardMessage>,
         ancestry: &BoardAncestry,
     ) {
-        let retracted: BTreeSet<EventId> = self
-            .message_order
-            .iter()
-            .copied()
-            .filter(|uid| messages.get(uid).is_some_and(BoardMessage::is_retracted))
-            .collect();
-        self.awaiting = recompute_awaiting(&self.await_ops, &retracted, ancestry);
+        let excluded = self.excluded_await_ops(messages);
+        self.awaiting = recompute_awaiting(&self.await_ops, &excluded, ancestry);
+    }
+
+    pub(super) fn excluded_await_ops(
+        &self,
+        messages: &BTreeMap<EventId, BoardMessage>,
+    ) -> BTreeSet<EventId> {
+        let mut excluded = super::choice::mismatched_answers(self, messages);
+        excluded.extend(
+            self.message_order
+                .iter()
+                .copied()
+                .filter(|uid| messages.get(uid).is_some_and(BoardMessage::is_retracted)),
+        );
+        excluded
     }
 }
 

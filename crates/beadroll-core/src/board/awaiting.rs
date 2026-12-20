@@ -9,6 +9,32 @@ use crate::state::IdMap;
 
 pub use eval::recompute_awaiting;
 
+// Message clears and acknowledgments can be retracted. Keep permanent removers
+// and discard retired answers before they can mask a later, restorable return.
+pub(super) fn has_potential_return(
+    ops: &[AwaitOpRecord],
+    excluded: &BTreeSet<EventId>,
+    ancestry: &super::BoardAncestry,
+    requester: &str,
+) -> bool {
+    let mut index = index::index_ops(ops, excluded, ancestry, index::AwaitScope::PotentialReturns);
+    index
+        .explicit_add_groups
+        .retain(|group| group.by == requester);
+    for chains in index.explicit_answers.values_mut() {
+        for (&chain, answers) in chains {
+            answers.retain(|&(pos, _)| {
+                !index
+                    .global_or_replace_past
+                    .reaches_chain_pos(ancestry, chain, pos)
+            });
+        }
+    }
+    eval::evaluate_all(&index, ancestry)
+        .auto
+        .contains_key(requester)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AwaitTag {
     pub by: String,
