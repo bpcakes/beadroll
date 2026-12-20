@@ -49,7 +49,7 @@ pub(crate) use read::read;
 pub(crate) use search::{SearchArgs, search};
 pub(crate) use snooze::{PendingCounts, snooze};
 pub(crate) use types::{
-    AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs,
+    AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ChoiceArgs, ConfigArgs,
     FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs,
     LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PendingView, PostArgs,
     PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs,
@@ -57,7 +57,8 @@ pub(crate) use types::{
     StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
-pub(crate) use write::{post, reply, update_awaiting, validate_ask_handles, validate_post_channel};
+pub(crate) use write::{choose, post, reply, review_choice, reviewed_reply, update_awaiting, validate_ask_handles, validate_post_channel};
+
 
 use super::{ExitKind, Failure, Line, Outcome, Reply, Streamed};
 

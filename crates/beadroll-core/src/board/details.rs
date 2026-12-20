@@ -59,6 +59,15 @@ fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
+impl QuestionOption {
+    pub(super) fn quoted_label(&self) -> String {
+        let mut quoted = String::new();
+        json::write_chars(&mut quoted, self.label.chars(), Format::COMPACT);
+        // Older readers scan the whole body for mentions, including generated labels.
+        quoted.replace('@', "\\u0040")
+    }
+}
+
 impl MessageDetails {
     pub fn validate(&self) -> Result<(), DetailsError> {
         if self.links.len() > MAX_LINKS {
@@ -120,10 +129,7 @@ impl MessageDetails {
             block.push_str("option ");
             block.push_str(&option.key);
             block.push(' ');
-            let mut quoted = String::new();
-            json::write_chars(&mut quoted, option.label.chars(), Format::COMPACT);
-            // Older readers scan the whole body for mentions, including generated labels.
-            block.push_str(&quoted.replace('@', "\\u0040"));
+            block.push_str(&option.quoted_label());
         }
         if let Some(key) = &self.recommend {
             block.push_str("\nrecommend ");

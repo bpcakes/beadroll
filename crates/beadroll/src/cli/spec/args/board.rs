@@ -447,7 +447,7 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 28] = [
         "reply to a thread and print only the reply ID unless --json is given",
         BOARD_REPLY,
     )
-    .usage("bead board reply [OPTIONS] <THREAD_ID> <TEXT|--file <FILE>>")
+    .usage("bead board reply [OPTIONS] <THREAD_ID> <TEXT|--file <FILE>|--choose <KEY>>")
     .required_groups(&["body_source"]),
     sub(
         BoardCommand::Ask,

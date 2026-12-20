@@ -21,6 +21,7 @@ use publish::{finish_noop, publish_after_append};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardWriteMode {
     Online,
+    RequirePull,
     Offline,
 }
 
@@ -281,13 +282,15 @@ fn pre_write_pull(
     mode: BoardWriteMode,
     effective_deadline: Deadline,
 ) -> Result<(Option<SeededTip>, Option<Error>), Error> {
-    if mode != BoardWriteMode::Online {
+    if mode == BoardWriteMode::Offline {
         return Ok((None, None));
     }
     let mut pull_validator = BoardStateValidator::new();
     match pull_board(store, &mut pull_validator, effective_deadline) {
         Ok(pulled) => Ok((Some(pulled.seeded_tip()), None)),
-        Err(err) if is_pre_write_pull_fallback_inner(&err) => Ok((None, Some(err))),
+        Err(err) if mode == BoardWriteMode::Online && is_pre_write_pull_fallback_inner(&err) => {
+            Ok((None, Some(err)))
+        }
         Err(err) => Err(err),
     }
 }

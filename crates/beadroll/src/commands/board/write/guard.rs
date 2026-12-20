@@ -1,0 +1,130 @@
+use beadroll_core::board::{
+    ActionableTag, BoardProjection, BoardThread, HandoffKind, ThreadStatus,
+};
+use beadroll_core::code::Code;
+use beadroll_store::{BoardBinding, BoardIdentity, BoardRequestScope};
+
+use super::{SelectedBoard, resolve_thread_in_tx};
+use crate::commands::Failure;
+
+pub(super) struct Request<'a> {
+    pub(super) thread: &'a BoardThread,
+    pub(super) tag: ActionableTag,
+    pub(super) token: String,
+}
+
+pub(super) fn changed() -> Failure {
+    Failure::new(Code::ExpectationMismatch, "the reviewed board request no longer matches")
+        .with_hint("Review the current thread and obtain a fresh request token from bead board pending --json.")
+}
+
+pub(super) fn request<'a>(
+    selected: &SelectedBoard,
+    projection: &'a BoardProjection,
+    binding: &BoardBinding,
+    identity: &BoardIdentity,
+    thread_id: &str,
+    expected: Option<&str>,
+) -> Result<Option<Request<'a>>, Failure> {
+    let uid = resolve_thread_in_tx(projection, &binding.prefix, thread_id)?;
+    let thread = projection.thread(uid).ok_or_else(changed)?;
+    let handle = identity.caller.handle();
+    let mut tags = projection.actionable_for(uid, handle).tags;
+    if thread.status() != ThreadStatus::Open || tags.is_empty() {
+        return Ok(None);
+    }
+    let scope = BoardRequestScope::new(&selected.store, &selected.alias, binding, identity)?;
+    let tokens = scope.for_thread(projection, thread, &tags);
+    if tags.len() != 1 {
+        return Err(ambiguous());
+    }
+    let tag = tags.pop().ok_or_else(changed)?;
+    let token = tokens.token(&tag);
+    if expected.is_some_and(|candidate| candidate != token) {
+        return Err(changed());
+    }
+    if tag.handoff == HandoffKind::Explicit
+        && projection.has_other_explicit_request(thread, handle, tag.event_id)
+    {
+        return Err(ambiguous());
+    }
+    Ok(Some(Request { thread, tag, token }))
+}
+
+pub(super) fn ambiguous() -> Failure {
+    Failure::new(Code::AmbiguousTarget, "a reply could answer more than one board request")
+        .with_hint("Use separate threads for independent requests, or reply with --keep-awaiting to leave all requests pending.")
+}
+pub(crate) fn reviewed_reply(
+    ctx: &super::BoardContext,
+    args: &super::ReplyArgs,
+    expected: &str,
+) -> Result<super::BoardCommandOutput, Failure> {
+    use beadroll_core::board::MessageDetails;
+    use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
+    if args.write_mode == BoardWriteMode::Offline
+        || args.await_mode != ReplyAwaitMode::Default
+        || !args.ask.is_empty()
+    {
+        return Err(Failure::new(
+            Code::Usage,
+            "a reviewed reply cannot use --offline or change other requests",
+        ));
+    }
+    let executed = super::execute_board_write(
+        ctx,
+        args.board.as_deref(),
+        args.as_handle.as_deref(),
+        BoardWriteMode::RequirePull,
+        |projection, binding, identity, selected| {
+            let item = request(
+                selected,
+                projection,
+                binding,
+                identity,
+                &args.thread_id,
+                Some(expected),
+            )?
+            .ok_or_else(changed)?;
+            if item.tag.handoff == HandoffKind::Explicit
+                && item.thread.message_order.iter().any(|id| {
+                    projection.message(*id).is_some_and(|msg| {
+                        MessageDetails::parse(&msg.body).is_some_and(|(_, d)| !d.options.is_empty())
+                    })
+                })
+            {
+                return Err(Failure::new(
+                    Code::Validation,
+                    "use --choose KEY to answer a structured question",
+                ));
+            }
+            if let Some(target) = &args.reply_to
+                && Some(super::resolve_message_in_tx(
+                    projection,
+                    &binding.prefix,
+                    target,
+                )?) != item.tag.origin_msg
+            {
+                return Err(Failure::new(
+                    Code::Validation,
+                    "--to must match the request's source",
+                ));
+            }
+            super::plan_reply_in_tx(
+                projection,
+                &binding.prefix,
+                super::ReplyPlanInput {
+                    thread_raw: &args.thread_id,
+                    reply_to_raw: item.tag.origin_msg.map(|id| id.to_string()).as_deref(),
+                    actor_name: &identity.actor.name,
+                    body: &args.body,
+                    await_mode: args.await_mode,
+                    extra_ask: &[],
+                },
+            )
+        },
+    )?;
+    super::finish_reply(executed, |fields| {
+        super::MessageView::full(&args.body).with_fields(fields)
+    })
+}

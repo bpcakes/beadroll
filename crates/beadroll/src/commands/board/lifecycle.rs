@@ -47,7 +47,7 @@ fn transition_status(
         args.board.as_deref(),
         args.as_handle.as_deref(),
         args.write_mode,
-        |proj, binding, _| {
+        |proj, binding, _, _| {
             let prefix = binding.prefix.as_str();
             let thread_uid = resolve_thread_in_tx(proj, prefix, &args.thread_id)?;
             ensure_unretracted_root(proj, prefix, thread_uid)?;
@@ -184,7 +184,7 @@ pub(crate) fn retract(
         args.board.as_deref(),
         args.as_handle.as_deref(),
         args.write_mode,
-        |proj, binding, identity| {
+        |proj, binding, identity, _| {
             plan_retract_in_tx(
                 proj,
                 binding.prefix.as_str(),

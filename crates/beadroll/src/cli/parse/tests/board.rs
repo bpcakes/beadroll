@@ -62,7 +62,7 @@ fn board_options_reject_a_following_flag_as_their_value() {
 fn write_usage_errors_put_the_target_before_the_required_choice() {
     for (command, suffix) in [
         ("post", "<CHANNEL> <TEXT|--file <FILE>>"),
-        ("reply", "<THREAD_ID> <TEXT|--file <FILE>>"),
+        ("reply", "<THREAD_ID> <TEXT|--file <FILE>|--choose <KEY>>"),
         ("ask", "<THREAD_ID> <HANDLE|--clear>"),
     ] {
         let invalid = parse(&os_args(&["board", command, "target"]));

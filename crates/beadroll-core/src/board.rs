@@ -2,6 +2,7 @@ pub mod ancestry;
 mod apply;
 pub mod awaiting;
 mod batch;
+pub mod choice;
 pub mod cursor;
 pub mod details;
 pub mod digest;
