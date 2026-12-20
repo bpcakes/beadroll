@@ -1,5 +1,7 @@
 mod cancellation;
+mod paging;
 mod queue;
+mod review;
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
@@ -19,6 +21,7 @@ use super::fixtures::make_pty_pair;
 
 const LIMIT: Duration = Duration::from_secs(12);
 const MENU: &str = "Action > ";
+const MORE: &str = "More > ";
 const CONFIRM: &str = "Type yes > ";
 
 struct Terminal {
@@ -50,8 +53,11 @@ fn triage(cli: &BoardCli<'_>, args: &[&str]) -> Command {
 }
 
 impl Terminal {
-    fn start(mut cmd: Command, stdout: Option<File>) -> Self {
-        let (master, slave) = pair();
+    fn start(cmd: Command, stdout: Option<File>) -> Self {
+        Self::with_pty(cmd, stdout, pair())
+    }
+
+    fn with_pty(mut cmd: Command, stdout: Option<File>, (master, slave): (File, File)) -> Self {
         cmd.stdin(slave.try_clone().unwrap())
             .stdout(stdout.unwrap_or_else(|| slave.try_clone().unwrap()))
             .stderr(slave);
@@ -78,7 +84,7 @@ impl Terminal {
                 }
                 Err(err) => panic!("read failed: {err}"),
             }
-            if bytes.ends_with(b"More > ") {
+            if expected != MORE && bytes.ends_with(MORE.as_bytes()) {
                 self.send("\n");
             }
             bytes
@@ -194,7 +200,14 @@ fn choices_require_fresh_confirmation_and_name_the_board_author_and_effect() {
     assert_eq!(read["thread"]["awaiting"], Json::from(vec!["alice"]));
     assert!(cursor_entries(&store_dir_for(&cli.home, "ops")).is_empty());
     let cmd = cli
-        .cmd(["board", "triage", "--as", "alice", "--local"])
+        .cmd([
+            "board",
+            "triage",
+            "--as",
+            "alice",
+            "--local",
+            "--color=never",
+        ])
         .command();
     let mut tty = Terminal::start(cmd, None);
     let text = tty.until(MENU);

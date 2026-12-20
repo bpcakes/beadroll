@@ -67,7 +67,7 @@ pub(super) fn run(
             return Ok(done("No pending requests."));
         }
         for (index, item) in items.iter().enumerate() {
-            let mut review = item.review(&args)?;
+            let mut review = item.review(ctx, &args)?;
             review.lines.insert(
                 0,
                 Line::toned(
@@ -86,11 +86,10 @@ pub(super) fn run(
                     let output = request.publish(ctx, answer)?;
                     if let BoardWarnings::Failures(notices) = &output.warnings
                         && notices.is_empty()
-                        && ctx.detached.git.check_cancel().is_ok()
                         && let Outcome::Structured(reply) = &output.outcome
                     {
-                        if session.write(&wrap(&reply.lines, session.width()))?
-                            == StreamWrite::Closed
+                        if session.receipt(&reply.lines)? == StreamWrite::Closed
+                            || ctx.detached.git.check_cancel().is_err()
                         {
                             return Ok(done("Triage ended."));
                         }
@@ -104,20 +103,58 @@ pub(super) fn run(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageMode {
+    Required,
+    Thread,
+}
+
+struct Prompt {
+    help: String,
+    question: &'static str,
+    height: usize,
+}
+
+impl Prompt {
+    fn new(help: &str, question: &'static str, width: usize) -> Self {
+        let help = layout::paragraph(help, Some(width));
+        let height = help
+            .lines()
+            .chain([question])
+            .map(|line| line.width().max(1).div_ceil(width))
+            .sum();
+        Self {
+            help: format!("{help}\n"),
+            question,
+            height,
+        }
+    }
+}
+
 impl Session<'_> {
-    fn review(&self, item: &Item, review: &Review) -> Result<Action, Failure> {
-        if let Some(action) = self.page(&review.lines)? {
+    fn review(&self, item: &Item, review: &Review<'_>) -> Result<Action, Failure> {
+        let request = review.request.as_ref();
+        let answer_help = match request {
+            Some(r) if r.options.is_empty() => "reply · ",
+            Some(_) => "Option number or choose KEY · ",
+            None => "",
+        };
+        let menu = Prompt::new(
+            &format!("{answer_help}thread · skip · refresh · quit"),
+            "Action > ",
+            self.width(),
+        );
+        let lines = review
+            .lines
+            .iter()
+            .cloned()
+            .chain(review.messages().flatten())
+            .chain(review.notices.iter().cloned());
+        if let Some(action) = self.page(lines, &menu, PageMode::Required)? {
             return Ok(action);
         }
-        let request = review.request.as_ref();
         loop {
-            let answer_help = match request {
-                Some(r) if r.options.is_empty() => "reply · ",
-                Some(_) => "Option number or choose KEY · ",
-                None => "",
-            };
-            let prompt = format!("{answer_help}thread · skip · refresh · quit");
-            let Some(command) = self.ask(&prompt, "Action > ")? else {
+            let Some(command) = self.ask(&menu)? else {
                 return Ok(Action::Quit);
             };
             let command = command.trim();
@@ -125,7 +162,9 @@ impl Session<'_> {
                 return Ok(action);
             }
             if matches!(command, "thread" | "t") {
-                if let Some(action) = self.page(&item.thread()?)? {
+                if let Some(action) =
+                    self.page(item.thread()?.flatten(), &menu, PageMode::Thread)?
+                {
                     return Ok(action);
                 }
                 continue;
@@ -134,7 +173,8 @@ impl Session<'_> {
                 continue;
             };
             let answer = if request.options.is_empty() && command == "reply" {
-                let Some(body) = self.ask("One line, blank to cancel", "Reply > ")? else {
+                let prompt = Prompt::new("One line, blank to cancel", "Reply > ", self.width());
+                let Some(body) = self.ask(&prompt)? else {
                     return Ok(Action::Quit);
                 };
                 if body.trim().is_empty() {
@@ -146,12 +186,13 @@ impl Session<'_> {
             } else {
                 continue;
             };
-            if let Some(action) = self.page(&request.confirmation(&answer))? {
+            let confirm = Prompt::new("Send this public reply?", "Type yes > ", self.width());
+            let lines = request.confirmation(&answer).into_iter();
+            if let Some(action) = self.page(lines, &confirm, PageMode::Required)? {
                 return Ok(action);
             }
-            let prompt = layout::paragraph("Send this public reply?", Some(self.width()));
             let Some(confirmed) =
-                output::confirm(&self.ctx.detached.git, format!("{prompt}\n"), "Type yes > ")?
+                output::confirm(&self.ctx.detached.git, confirm.help, confirm.question)?
             else {
                 return Ok(Action::Quit);
             };
@@ -168,9 +209,11 @@ impl Session<'_> {
         layout::width(self.ctx.original.var("COLUMNS")).unwrap_or(80)
     }
 
-    fn ask(&self, help: &str, question: &str) -> Result<Option<String>, Failure> {
-        let help = layout::paragraph(help, Some(self.width()));
-        output::prompt(&self.ctx.detached.git, format!("{help}\n{question}"))
+    fn ask(&self, prompt: &Prompt) -> Result<Option<String>, Failure> {
+        output::prompt(
+            &self.ctx.detached.git,
+            format!("{}{}", prompt.help, prompt.question),
+        )
     }
 
     fn write(&self, lines: &[Line]) -> Result<StreamWrite, Failure> {
@@ -178,35 +221,70 @@ impl Session<'_> {
         output::write_batch(&self.ctx.detached.git, text)
     }
 
-    fn page(&self, lines: &[Line]) -> Result<Option<Action>, Failure> {
+    fn receipt(&self, lines: &[Line]) -> Result<StreamWrite, Failure> {
+        let rows: Vec<_> = wrap(lines.iter().cloned(), self.width()).collect();
+        let text = paint::render_all(&rows, self.colors.stdout);
+        // The reply is durable. Finish this write once before honoring cancellation.
+        self.ctx.detached.failpoints.hit("triage.before-receipt");
+        match output::emit(&text, output::Stream::Stdout) {
+            Ok(()) => Ok(StreamWrite::Written),
+            Err(output::Unwritten::Gone) => Ok(StreamWrite::Closed),
+            Err(output::Unwritten::Failed(error)) => {
+                Err(beadroll_git::IoError::bare(&error).into())
+            }
+        }
+    }
+
+    fn page(
+        &self,
+        lines: impl Iterator<Item = Line>,
+        end: &Prompt,
+        mode: PageMode,
+    ) -> Result<Option<Action>, Failure> {
         let height = rustix::termios::tcgetwinsize(io::stdout())
             .ok()
             .map(|size| usize::from(size.ws_row))
             .filter(|&rows| rows > 0)
             .unwrap_or(24);
-        let rows = wrap(lines, self.width());
-        let mut pages = rows.chunks(height.saturating_sub(4).max(1)).peekable();
-        while let Some(page) = pages.next() {
-            if self.write(page)? == StreamWrite::Closed {
+        let width = self.width();
+        let help = match mode {
+            PageMode::Required => "Enter for more · s skip · r refresh · q quit",
+            PageMode::Thread => "Enter for more · b back · s skip · r refresh · q quit",
+        };
+        let more = Prompt::new(help, "More > ", width);
+        let capacity = height.saturating_sub(more.height.max(end.height)).max(1);
+        let mut rows = wrap(lines, width).peekable();
+        loop {
+            self.ctx
+                .detached
+                .git
+                .check()
+                .map_err(beadroll_store::Error::from)?;
+            let page: Vec<_> = rows.by_ref().take(capacity).collect();
+            if page.is_empty() {
+                return Ok(None);
+            }
+            if self.write(&page)? == StreamWrite::Closed {
                 return Ok(Some(Action::Quit));
             }
-            if pages.peek().is_some() {
-                loop {
-                    let Some(answer) =
-                        self.ask("Enter for more · s skip · r refresh · q quit", "More > ")?
-                    else {
-                        return Ok(Some(Action::Quit));
-                    };
-                    if answer.is_empty() {
-                        break;
-                    }
-                    if let Some(action) = navigation(answer.trim()) {
-                        return Ok(Some(action));
-                    }
+            if rows.peek().is_none() {
+                return Ok(None);
+            }
+            loop {
+                let Some(answer) = self.ask(&more)? else {
+                    return Ok(Some(Action::Quit));
+                };
+                if answer.is_empty() {
+                    break;
+                }
+                if mode == PageMode::Thread && matches!(answer.trim(), "b" | "back") {
+                    return Ok(None);
+                }
+                if let Some(action) = navigation(answer.trim()) {
+                    return Ok(Some(action));
                 }
             }
         }
-        Ok(None)
     }
 }
 
@@ -222,29 +300,75 @@ fn choice(request: &Request, command: &str) -> Option<Answer> {
     Some(Answer::Choose(option.clone()))
 }
 
-// Keep all whitespace in messages and split long runs only between graphemes.
-fn wrap(lines: &[Line], width: usize) -> Vec<Line> {
-    let mut rows = Vec::new();
-    for line in lines {
+fn display_part(tone: Tone, raw: &str, mut column: usize) -> String {
+    if tone != Tone::Verbatim || !raw.contains('\t') {
+        return visible(raw);
+    }
+    let mut text = String::new();
+    for (index, segment) in raw.split('\t').enumerate() {
+        if index != 0 {
+            let spaces = 8 - column % 8;
+            text.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        }
+        let segment = visible(segment);
+        column += segment.width();
+        text.push_str(&segment);
+    }
+    text
+}
+
+fn wrap(lines: impl Iterator<Item = Line>, width: usize) -> impl Iterator<Item = Line> {
+    lines.flat_map(move |line| wrap_line(line, width))
+}
+
+// Yield one row at a time, even for long, tab-heavy lines.
+fn wrap_line(line: Line, width: usize) -> impl Iterator<Item = Line> {
+    let mut index = 0;
+    let mut current = None;
+    let mut start = 0;
+    let mut finished = false;
+    std::iter::from_fn(move || {
+        if finished {
+            return None;
+        }
         let mut row = Line::new();
         let mut used = 0;
-        for (tone, raw) in line.parts() {
-            let text = visible(raw);
-            let mut start = 0;
-            for (offset, cluster) in text.grapheme_indices(true) {
+        while let Some((tone, raw)) = line.parts().get(index) {
+            let text = current.get_or_insert_with(|| display_part(*tone, raw, used));
+            let part = &text[start..];
+            for (offset, cluster) in part.grapheme_indices(true) {
                 let cells = cluster.width();
                 if used > 0 && used + cells > width {
-                    row.push(*tone, &text[start..offset]);
-                    rows.push(row);
-                    row = Line::new();
-                    start = offset;
-                    used = 0;
+                    row.push(*tone, &part[..offset]);
+                    start += offset;
+                    return Some(row);
                 }
                 used += cells;
             }
-            row.push(*tone, &text[start..]);
+            row.push(*tone, part);
+            current = None;
+            start = 0;
+            index += 1;
         }
-        rows.push(row);
+        finished = true;
+        Some(row)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_one_page_does_not_render_the_rest_of_the_discussion() {
+        let mut rendered = 0;
+        let messages = (0..100).map(|_| {
+            rendered += 1;
+            vec![Line::from("界".repeat(1024))]
+        });
+        let first = wrap(messages.flatten(), 20).take(4).collect::<Vec<_>>();
+        assert_eq!(rendered, 1);
+        assert_eq!(first, vec![Line::from("界".repeat(10)); 4]);
     }
-    rows
 }

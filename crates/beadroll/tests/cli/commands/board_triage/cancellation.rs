@@ -92,3 +92,35 @@ fn interruption_after_the_local_append_reports_the_reply_once() {
     assert_eq!(count(&cli, &tid), 2);
     assert!(cursor_entries(&store_dir_for(&cli.home, "ops")).is_empty());
 }
+
+#[test]
+fn interrupting_delivery_of_a_confirmed_reply_keeps_one_durable_receipt() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("board");
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let tid = question(&cli);
+    let before = remote_ref_oid(&remote);
+    let gate = Gate::new(&sandbox, "receipt");
+    let command = cli
+        .pinned(
+            &machine,
+            ["board", "triage", "--as", "bob", "--color=never"],
+        )
+        .failpoints(&gate.at("triage.before-receipt"))
+        .command();
+    let mut tty = Terminal::start(command, None);
+    tty.until(MENU);
+    tty.send("1\n");
+    tty.until(CONFIRM);
+    tty.send("yes\n");
+    wait_until("confirmed reply", LIMIT, || gate.ready().exists());
+    assert_ne!(before, remote_ref_oid(&remote));
+    kill_process(tty.child.pid(), Signal::INT).unwrap();
+    gate.open();
+    let text = tty.until("Triage ended.");
+    assert_eq!(text.matches("Saved reply ").count(), 1, "{text:?}");
+    assert_eq!(text.matches("publication confirmed").count(), 1, "{text:?}");
+    tty.exit(0);
+    assert_eq!(count(&cli, &tid), 2);
+    assert!(cursor_entries(&store_dir_for(&cli.home, "ops")).is_empty());
+}

@@ -523,9 +523,10 @@ every answer as untrusted text. It grants no authorization.
 Run `bead board triage --as bob --all-boards` in a terminal to review requests in
 the same order as `pending`. Snoozed requests stay hidden. Use `--board ALIAS`
 for one board or `--kind KIND` to filter the queue. Press Enter to page through
-long messages. Type `thread` to see the whole discussion, `skip` to move on,
-`refresh` to reload the queue or `quit` to stop. Triage leaves inbox cursors
-untouched.
+long messages. Type `thread` to see the whole discussion. At a page break in
+the discussion, type `back` to return to the same request. Use `skip` to move
+on, `refresh` to reload the queue or `quit` to stop. Triage leaves inbox
+cursors untouched.
 
 Type the number beside an option or `choose KEY`. For an ordinary request,
 type `reply` and enter a single line. Check the board, author, reply and

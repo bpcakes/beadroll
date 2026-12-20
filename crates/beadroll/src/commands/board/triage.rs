@@ -2,16 +2,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::rc::Rc;
 
-use beadroll_core::board::{HandoffKind, QuestionOption};
+use beadroll_core::board::choice::Question;
+use beadroll_core::board::{
+    ActionableTag, BoardProjection, BoardThread, HandoffKind, MessageDetails, QuestionOption,
+    ThreadStatus,
+};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
+use beadroll_store::BoardIdentityMode;
 use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
 
 use super::requests::RequestViewer;
 use super::write::guard;
 use super::{
     BoardCommandOutput, BoardContext, ChoiceArgs, PendingArgs, PullMode, ReadSnapshot, ReplyArgs,
-    SelectedBoard, choose, queue, read, reviewed_reply,
+    SelectedBoard, choose, derive_identity, queue, read, reviewed_reply,
 };
 use crate::commands::{Failure, Line, Outcome, OutputMode, Tone};
 
@@ -26,9 +31,13 @@ pub(crate) struct Item {
     uid: EventId,
 }
 
-pub(crate) struct Review {
+pub(crate) struct Review<'a> {
     pub(crate) lines: Vec<Line>,
+    pub(crate) notices: Vec<Line>,
     pub(crate) request: Option<Request>,
+    snap: &'a ReadSnapshot,
+    thread: &'a BoardThread,
+    sources: BTreeSet<EventId>,
 }
 
 pub(crate) struct Request {
@@ -79,21 +88,108 @@ pub(crate) fn load(
     Ok((items, warnings))
 }
 
+fn message_chunks<'a>(
+    snap: &'a ReadSnapshot,
+    thread: &'a BoardThread,
+    sources: Option<&'a BTreeSet<EventId>>,
+) -> impl Iterator<Item = Vec<Line>> + 'a {
+    let projection = &snap.projection;
+    let mut reports = None;
+    thread.message_order.iter().filter_map(move |&uid| {
+        if sources.is_some_and(|ids| !ids.contains(&uid)) {
+            return None;
+        }
+        let message = projection.message(uid)?;
+        let reports = reports.get_or_insert_with(|| projection.choices(thread));
+        let mut lines = Vec::new();
+        read::render_message(
+            projection,
+            &snap.binding.prefix,
+            message,
+            None,
+            reports.get(&uid),
+            &mut lines,
+        );
+        Some(lines)
+    })
+}
+
+impl Review<'_> {
+    pub(crate) fn messages(&self) -> impl Iterator<Item = Vec<Line>> + '_ {
+        message_chunks(self.snap, self.thread, Some(&self.sources))
+    }
+}
+
+fn context_question(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    tags: &[ActionableTag],
+) -> Option<Question> {
+    if let [tag] = tags {
+        return projection.question_for(thread, tag);
+    }
+    // Message-backed requests already include their sources. Locate the one
+    // possible question once, even when many standalone asks overlap.
+    let mut standalone = tags
+        .iter()
+        .filter(|tag| tag.origin_msg.is_none())
+        .peekable();
+    standalone.peek()?;
+    let question = thread.message_order.iter().copied().find(|&uid| {
+        projection
+            .message(uid)
+            .and_then(|msg| msg.visible_body())
+            .and_then(MessageDetails::parse)
+            .is_some_and(|(_, details)| !details.options.is_empty())
+    })?;
+    let tag = standalone.find(|tag| projection.ancestry().reaches_or_eq(tag.event_id, question))?;
+    projection.question_for(thread, tag)
+}
+
 impl Item {
-    pub(crate) fn thread(&self) -> Result<Vec<Line>, Failure> {
+    pub(crate) fn thread(&self) -> Result<impl Iterator<Item = Vec<Line>> + '_, Failure> {
         let board = &self.board;
-        Ok(read::render_single_thread(
-            &board.selected.alias,
-            &board.snap,
-            self.uid,
-            None,
-            Some(&board.viewer),
-            None,
-        )?
-        .lines)
+        let thread = board
+            .snap
+            .projection
+            .thread(self.uid)
+            .ok_or_else(guard::changed)?;
+        let mut lines = Vec::new();
+        read::thread_header(&board.snap, thread, Some(&board.viewer), &mut lines);
+        Ok(std::iter::once(lines).chain(message_chunks(&board.snap, thread, None)))
     }
 
-    pub(crate) fn review(&self, args: &PendingArgs) -> Result<Review, Failure> {
+    fn request(
+        &self,
+        ctx: &BoardContext,
+        args: &PendingArgs,
+    ) -> Result<Option<guard::Request<'_>>, Failure> {
+        let board = &self.board;
+        let identity = derive_identity(
+            ctx,
+            &board.selected,
+            board.snap.binding.replica,
+            args.as_handle.as_deref(),
+            BoardIdentityMode::Write,
+        )?;
+        if identity != board.viewer.identity {
+            return Err(guard::changed());
+        }
+        guard::request(
+            &board.selected,
+            &board.snap.projection,
+            &board.snap.binding,
+            &identity,
+            &self.uid.to_string(),
+            None,
+        )
+    }
+
+    pub(crate) fn review(
+        &self,
+        ctx: &BoardContext,
+        args: &PendingArgs,
+    ) -> Result<Review<'_>, Failure> {
         let Board {
             selected,
             snap,
@@ -119,51 +215,36 @@ impl Item {
         }
         let mut sources = BTreeSet::from([self.uid]);
         sources.extend(tags.iter().filter_map(|tag| tag.origin_msg));
-        let question = match tags.as_slice() {
-            [tag] => projection.question_for(thread, tag),
-            _ => None,
-        };
+        let question = context_question(projection, thread, &tags);
         if let Some(question) = &question {
             sources.insert(question.uid);
         }
-        let reports = projection.choices(thread);
-        for &uid in &thread.message_order {
-            if sources.contains(&uid)
-                && let Some(message) = projection.message(uid)
-            {
-                read::render_message(
-                    projection,
-                    prefix,
-                    message,
-                    None,
-                    reports.get(&uid),
-                    &mut lines,
-                );
-            }
-        }
-
         let mut review = Review {
             lines,
+            notices: Vec::new(),
             request: None,
+            snap,
+            thread,
+            sources,
         };
-        if args.pull == PullMode::Local {
-            review.lines.push(Line::from(
+        if thread.status() != ThreadStatus::Open {
+            review.notices.push(Line::toned(
+                Tone::Warning,
+                format!(
+                    "This thread is {}. Reopen it before replying.",
+                    thread.status().as_str()
+                ),
+            ));
+        } else if args.pull == PullMode::Local {
+            review.notices.push(Line::from(
                 "Local review only. Run without --local to reply.",
             ));
         } else if snap.freshness.is_stale() {
             review
-                .lines
+                .notices
                 .push(Line::from("Cached review only. Refresh before replying."));
         } else {
-            let item = guard::request(
-                selected,
-                projection,
-                &snap.binding,
-                &viewer.identity,
-                &self.uid.to_string(),
-                None,
-            );
-            match item {
+            match self.request(ctx, args) {
                 Ok(Some(item)) if question.is_some() || !item.requires_choice(projection) => {
                     review.request = Some(Request {
                         options: question.map_or_else(Vec::new, |q| q.details.options),
@@ -175,11 +256,23 @@ impl Item {
                         effect: effect(item.tag.handoff, &item.tag.by, handle),
                     });
                 }
-                Ok(_) => review.lines.push(Line::toned(
+                Ok(Some(_)) => review.notices.push(Line::toned(
                     Tone::Warning,
                     "No single open question to answer. Check the full thread.",
                 )),
-                Err(error) if error.code == Code::AmbiguousTarget => review.lines.push(Line::toned(
+                Ok(None) => review.notices.push(Line::toned(
+                    Tone::Warning,
+                    "No active request. Refresh to see the current queue.",
+                )),
+                Err(error) if error.code == Code::ExpectationMismatch => review.notices.push(Line::toned(
+                    Tone::Warning,
+                    "Board configuration or identity changed. Refresh before replying.",
+                )),
+                Err(error) if error.code == Code::Config => review.notices.push(Line::toned(
+                    Tone::Warning,
+                    format!("Review only. Cannot reply as {handle}. {}", error.message),
+                )),
+                Err(error) if error.code == Code::AmbiguousTarget => review.notices.push(Line::toned(
                     Tone::Warning,
                     "A reply could answer several requests. Check the thread or use bead board reply with --keep-awaiting.",
                 )),
