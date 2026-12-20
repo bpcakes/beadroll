@@ -119,6 +119,11 @@ fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout(
         Some("TIMEOUT"),
         "{err_doc:?}"
     );
+    assert_ne!(
+        err_doc["error"]["details"]["reason"].as_str(),
+        Some("wait_timeout"),
+        "a blocked stream write is not an idle watch: {err_doc:?}"
+    );
 }
 
 #[test]

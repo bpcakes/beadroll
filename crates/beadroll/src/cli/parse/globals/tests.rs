@@ -34,6 +34,37 @@ fn global_flags_do_not_steal_option_values() {
 }
 
 #[test]
+fn wait_stream_prefixes_select_json_for_parse_errors_without_stealing_data() {
+    for flag in ["--s", "--str", "--stream"] {
+        let (_, globals) = usage_with_globals(&[
+            "board",
+            "wait",
+            "--local",
+            flag,
+            "--color=always",
+            "--unknown",
+        ]);
+        assert_eq!(globals.output, OutputMode::Json, "{flag}");
+        assert_eq!(globals.color, When::Always);
+        let (_, globals) = usage_with_globals(&["board", "wait", flag, "--unknown", "--help"]);
+        assert_eq!(globals.output, OutputMode::Json, "{flag}");
+        let (_, globals) = parsed(&["board", "wait", "--local", flag, "--timeout=0"]);
+        assert_eq!(globals.output, OutputMode::Json, "{flag}");
+    }
+    for args in [
+        &["board", "wait", "--unknown", "--", "--str"][..],
+        &["board", "wait", "--channel=--str", "--unknown"],
+        &["board", "wait", "--strong", "--unknown"],
+    ] {
+        assert_eq!(
+            usage_with_globals(args).1.output,
+            OutputMode::Human,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn repeated_global_flags_follow_last_wins_and_stop_at_double_dash() {
     let (ns, globals) = parsed(&[
         "--actor",

@@ -13,7 +13,7 @@ pub(crate) enum StreamWrite {
 }
 
 pub(crate) trait StreamSink {
-    fn write_line(&mut self, line: &str) -> Result<StreamWrite, Failure>;
+    fn write_event(&mut self, event: Value) -> Result<StreamWrite, Failure>;
     fn warn(&mut self, warning: &Failure);
 }
 

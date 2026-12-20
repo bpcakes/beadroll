@@ -11,7 +11,7 @@ use beadroll_store::{
 use beadroll_sync::{BoardStateValidator, ThrottledBoardPull, pull_board_if_last_sync_stale};
 
 use crate::commands::board::{BoardScope, Freshness, PullMode};
-use crate::commands::{ExitKind, Failure};
+use crate::commands::{ExitKind, Failure, counted};
 
 const WAIT_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const MULTI_BOARD_MIN_PULL_BUDGET: Duration = Duration::from_millis(500);
@@ -294,8 +294,8 @@ pub(super) fn poll_one_board(
                 warnings.push(Failure::new(
                     Code::JournalFork,
                     format!(
-                        "remote board {alias} forked {} replica segment(s); local copies archived",
-                        pulled.forks.len()
+                        "remote board {alias} forked {}; local copies archived",
+                        counted(pulled.forks.len(), "replica segment", "replica segments")
                     ),
                 ));
             }

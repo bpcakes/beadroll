@@ -47,10 +47,9 @@ fn assert_batch_timeout(mut child: ReapOnDrop) {
         .read_to_string(&mut stderr)
         .unwrap();
     assert_eq!(status.code(), Some(1), "{stderr}");
-    assert_eq!(
-        parse_json(stderr.trim()).unwrap()["error"]["code"].as_str(),
-        Some("TIMEOUT")
-    );
+    let error = &parse_json(stderr.trim()).unwrap()["error"];
+    assert_eq!(error["code"].as_str(), Some("TIMEOUT"));
+    assert_ne!(error["details"]["reason"].as_str(), Some("wait_timeout"));
 }
 
 #[test]

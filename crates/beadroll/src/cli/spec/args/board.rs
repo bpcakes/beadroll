@@ -178,7 +178,7 @@ const BOARD_HOOK: &[ArgSpec] = &[
     opt(&["--timeout"], "timeout")
         .metavar("DURATION")
         .default_text("8s")
-        .help("maximum total wall-clock budget (e.g. 8s, 500ms)"),
+        .help("total wall-clock budget up to 24h (e.g. 500ms, 8s, 1m30s)"),
 ];
 
 const BOARD_PENDING: &[ArgSpec] = &[
@@ -249,7 +249,7 @@ const BOARD_WAIT: &[ArgSpec] = &[
     positional("target", Nargs::Optional)
         .metavar("TARGET")
         .exclusive_group("wait_target")
-        .help("channel path or thread id to watch"),
+        .help("channel or thread ID to watch. With --all-boards, use a channel or pass --channel for ID-like names"),
     opt(&["--channel"], "channel")
         .metavar("CH")
         .exclusive_group("wait_target")
@@ -271,12 +271,14 @@ const BOARD_WAIT: &[ArgSpec] = &[
     opt(&["--timeout"], "timeout")
         .metavar("DURATION")
         .default_text("30m")
-        .help("maximum wall-clock time to wait (e.g. 30m, 10s, 500ms, or inf)"),
+        .help("total wait time (e.g. 500ms, 1m30s, or inf). Expiry exits 1 with TIMEOUT, even after streaming events"),
     opt(&["--interval"], "interval")
         .metavar("DURATION")
         .default_text("15s")
         .help("polling interval (e.g. 15s, 2s, 200ms)"),
-    flag(&["--stream"], "stream").help("stream matching events and thread invalidations as NDJSON"),
+    flag(&["--stream"], "stream").help(
+        "stream matching events and thread invalidations as NDJSON on stdout. Warnings and errors use JSON on stderr even without --json",
+    ),
     opt(&["--cursor-file"], "cursor_file")
         .metavar("PATH")
         .help("persist private watch cursor at PATH (must be outside BEAD_HOME)"),
@@ -384,8 +386,7 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BOARD_WAIT,
     )
     .json_help(
-        "write one JSON document, or one NDJSON record per event with --stream. \
-         Errors go to stderr",
+        "write one JSON document for the first batch, or one NDJSON record per event with --stream. Errors go to stderr",
     ),
     sub(
         BoardCommand::Post,

@@ -3,6 +3,7 @@ mod poll;
 mod render;
 mod session;
 mod setup;
+mod window;
 
 use std::sync::Arc;
 
@@ -17,7 +18,6 @@ use beadroll_git::{Deadline, redact_urls_in_text};
 
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, SkippedBoard, StreamMode, WaitArgs,
-    WaitTimeout,
 };
 use crate::commands::{Delivered, Failure, StreamSink, StreamWrite, Streamed};
 use cursor_file::{
@@ -26,7 +26,7 @@ use cursor_file::{
 use poll::{
     BackoffKind, PollContext, check_wait_limits, is_fatal_limit_error, open_board_with_limits,
 };
-use render::{BatchReplyContext, encode_ndjson_line, render_batch_reply};
+use render::{BatchReplyContext, event_to_value, render_batch_reply};
 use session::{
     TrackedBoard, WatchSession, apply_silent_updates, build_batch_commits, collect_session_events,
     commit_flushed_event, poll_session_boards, wait_next_tick,
@@ -34,18 +34,18 @@ use session::{
 use setup::{
     PendingBoard, PreparedBoard, initial_prepare_boards, resolve_wait_filter, select_wait_targets,
 };
+use window::WaitWindow;
 
 pub(crate) fn wait(
     ctx: &BoardContext,
     args: WaitArgs,
     emit_warning: &mut dyn FnMut(&Failure),
 ) -> Result<BoardCommandOutput, Failure> {
-    let overall_deadline = match args.timeout {
-        WaitTimeout::Finite(duration) => Deadline::after(duration).min(ctx.detached.git.deadline()),
-        WaitTimeout::Infinite => ctx.detached.git.deadline(),
-    };
+    let window = WaitWindow::new(&args, ctx.detached.git.deadline());
+    let overall_deadline = window.deadline;
+    let explain = |error| window.explain(error);
     let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
-    check_wait_limits(overall_deadline, cancel)?;
+    check_wait_limits(overall_deadline, cancel).map_err(explain)?;
 
     let cursor_handle = args
         .cursor_file
@@ -63,8 +63,10 @@ pub(crate) fn wait(
         overall_deadline,
     };
 
-    let mut init = initial_prepare_boards(ctx, selected.targets, &args, &poll_ctx, emit_warning)?;
-    let resolved = resolve_wait_filter(&ctx.detached, &mut init.prepared, &args, overall_deadline)?;
+    let mut init = initial_prepare_boards(ctx, selected.targets, &args, &poll_ctx, emit_warning)
+        .map_err(explain)?;
+    let resolved = resolve_wait_filter(&ctx.detached, &mut init.prepared, &args, overall_deadline)
+        .map_err(explain)?;
     let now = ctx.detached.clock.real_ms();
     let cursor_file = bind_cursor_file(
         ctx,
@@ -96,7 +98,8 @@ pub(crate) fn wait(
         pending: &mut init.pending,
         skipped: &mut init.skipped,
         emit_warning,
-    })?;
+    })
+    .map_err(explain)?;
 
     if let Some(bound) = &cursor_file {
         bound.persist_missing_baselines(boards.iter().map(|b| &b.watch_state))?;
@@ -115,7 +118,7 @@ pub(crate) fn wait(
         cursor_file,
         pull_mode: args.pull,
         interval: args.interval,
-        overall_deadline,
+        window,
         stream_mode: args.stream,
         skipped: init.skipped,
         next_wake_hint: init.next_wake_hint,
@@ -347,8 +350,6 @@ fn run_single_batch(
         let collected = collect_session_events(session)?;
         let now = session.context.detached.clock.real_ms();
         if !collected.events.is_empty() {
-            let cancel = session.context.detached.git.cancellation().map(Arc::as_ref);
-            check_wait_limits(session.overall_deadline, cancel)?;
             let board_names: Vec<String> = session
                 .boards
                 .iter()
@@ -375,7 +376,7 @@ fn run_single_batch(
                     .context
                     .detached
                     .git
-                    .tighten_limits(session.overall_deadline, None);
+                    .tighten_limits(session.window.deadline, None);
                 reply = reply.once_delivered(Some(Delivered::new(move || {
                     bound.persist_advances(
                         now,
@@ -386,7 +387,7 @@ fn run_single_batch(
                 })));
             }
             let mut output = BoardCommandOutput::ok(reply);
-            output.output_deadline = session.overall_deadline;
+            output.output_deadline = session.window.deadline;
             return Ok(output);
         }
 
@@ -410,8 +411,7 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
             DeliveryCache::default()
         };
         for event in collected.events {
-            let line = encode_ndjson_line(&event)?;
-            match sink.write_line(&line)? {
+            match sink.write_event(event_to_value(&event))? {
                 StreamWrite::Closed => return Ok(()),
                 StreamWrite::Written => {
                     let now = session.context.detached.clock.real_ms();
