@@ -8,8 +8,7 @@ use beadroll_core::time::event_time;
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PullFallbackNotice,
-    ReadSnapshot, display_thread_id, record_skipped_board, select_boards, skipped_to_values,
-    u64_value,
+    ReadSnapshot, display_thread_id, record_skipped_board, select_boards, u64_value,
 };
 use crate::cli::visible_multiline;
 use crate::commands::{Failure, Line, Reply, Tone};
@@ -162,7 +161,7 @@ pub(crate) fn pending(
     let reply = render_pending_reply(
         &rows,
         scope,
-        &board_names,
+        board_names,
         single_handle.as_deref(),
         freshness,
         &skipped,
@@ -173,7 +172,7 @@ pub(crate) fn pending(
 fn render_pending_reply(
     rows: &[PendingRow],
     scope: BoardScope,
-    board_names: &[String],
+    board_names: Vec<String>,
     single_handle: Option<&str>,
     freshness: Freshness,
     skipped: &[super::SkippedBoard],
@@ -191,22 +190,11 @@ fn render_pending_reply(
         lines.push(Line::toned(Tone::Dim, msg));
     }
 
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("items", item_values)
         .with("count", rows.len() as i64)
         .with("stale", freshness.is_stale());
-    if scope == BoardScope::Multi {
-        fields = fields.with("boards", board_names.to_vec());
-    } else if let Some(board) = board_names.first() {
-        fields = fields.with("board", board.as_str());
-        if let Some(handle) = single_handle {
-            fields = fields.with("handle", handle);
-        }
-    }
-    if !skipped.is_empty() {
-        fields = fields.with("skipped", skipped_to_values(skipped));
-    }
-    Reply::new(fields.into_value(), lines)
+    scope.reply(fields, lines, board_names, single_handle, skipped)
 }
 
 fn row_to_value(row: &PendingRow) -> Value {

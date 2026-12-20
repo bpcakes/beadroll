@@ -51,7 +51,7 @@ pub(crate) use types::{
 pub(crate) use wait::wait;
 pub(crate) use write::{post, reply, update_awaiting};
 
-use super::{ExitKind, Failure, Outcome, Reply, Streamed};
+use super::{ExitKind, Failure, Line, Outcome, Reply, Streamed};
 
 const READ_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -221,17 +221,37 @@ pub(crate) fn record_skipped_board(
     Ok(())
 }
 
-pub(crate) fn skipped_to_values(skipped: &[SkippedBoard]) -> Vec<Value> {
-    skipped
-        .iter()
-        .map(|entry| {
-            Fields::new()
-                .with("board", entry.board.as_str())
-                .with("code", entry.code.as_str())
-                .with("message", entry.message.as_str())
-                .into_value()
-        })
-        .collect()
+impl BoardScope {
+    fn reply(
+        self,
+        mut fields: Fields,
+        lines: Vec<Line>,
+        board_names: Vec<String>,
+        single_handle: Option<&str>,
+        skipped: &[SkippedBoard],
+    ) -> Reply {
+        if self == Self::Multi {
+            fields = fields.with("boards", board_names);
+        } else if let Some(board) = board_names.into_iter().next() {
+            fields = fields
+                .with("board", board)
+                .with_some("handle", single_handle);
+        }
+        let skipped = skipped
+            .iter()
+            .map(|entry| {
+                Fields::new()
+                    .with("board", entry.board.as_str())
+                    .with("code", entry.code.as_str())
+                    .with("message", entry.message.as_str())
+                    .into_value()
+            })
+            .collect();
+        Reply::new(
+            fields.with_non_empty("skipped", skipped).into_value(),
+            lines,
+        )
+    }
 }
 
 pub(crate) fn select_boards(

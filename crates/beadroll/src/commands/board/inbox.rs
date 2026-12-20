@@ -16,10 +16,10 @@ use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
     ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id, now_ms,
-    record_skipped_board, select_boards, skipped_to_values, u64_value,
+    record_skipped_board, select_boards, u64_value,
 };
 use crate::cli::visible_multiline;
-use crate::commands::{Delivered, ExitKind, Failure, Line, Reply, Tone};
+use crate::commands::{Delivered, ExitKind, Failure, Line, Tone};
 
 const INBOX_COMMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -91,30 +91,16 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         .iter()
         .map(|b| b.selected.alias.clone())
         .collect();
-    let single_handle = (scope == BoardScope::Single)
-        .then(|| planned.boards.first().map(|b| b.handle.clone()))
-        .flatten();
+    let single_handle = planned.boards.first().map(|b| b.handle.as_str());
 
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("items", item_values)
         .with("delivered", plan.items.len() as i64)
         .with("total_unseen", plan.total_unseen as i64)
         .with("has_more", plan.has_more)
         .with("peek", args.advance == InboxAdvance::Peek)
         .with("stale", planned.any_stale);
-    if scope == BoardScope::Multi {
-        fields = fields.with("boards", board_names);
-    } else if let Some(board) = board_names.first() {
-        fields = fields.with("board", board.as_str());
-        if let Some(handle) = &single_handle {
-            fields = fields.with("handle", handle.as_str());
-        }
-    }
-    if !planned.skipped.is_empty() {
-        fields = fields.with("skipped", skipped_to_values(&planned.skipped));
-    }
-
-    let mut reply = Reply::new(fields.into_value(), lines);
+    let mut reply = scope.reply(fields, lines, board_names, single_handle, &planned.skipped);
     if args.advance == InboxAdvance::Commit {
         let commits: Vec<PendingCommit> = planned
             .boards

@@ -354,19 +354,17 @@ fn run_single_batch(
                 .iter()
                 .map(|b| b.target.alias.clone())
                 .collect();
-            let single_handle = (session.scope == BoardScope::Single)
-                .then(|| session.boards.first().map(|b| b.handle.as_str()))
-                .flatten();
+            let single_handle = session.boards.first().map(|b| b.handle.as_str());
             let freshness = if session.boards.iter().any(|b| b.freshness.is_stale()) {
                 Freshness::Stale
             } else {
                 Freshness::Fresh
             };
-            let mut reply = render_batch_reply(&BatchReplyContext {
+            let mut reply = render_batch_reply(BatchReplyContext {
                 events: &collected.events,
                 filter: &session.filter,
                 scope: session.scope,
-                board_names: &board_names,
+                board_names,
                 single_handle,
                 freshness,
                 skipped: &session.skipped,

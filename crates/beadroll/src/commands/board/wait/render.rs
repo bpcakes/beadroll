@@ -4,7 +4,7 @@ use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::time::event_time;
 
 use crate::cli::{visible, visible_multiline};
-use crate::commands::board::{BoardScope, Freshness, SkippedBoard, skipped_to_values, u64_value};
+use crate::commands::board::{BoardScope, Freshness, SkippedBoard, u64_value};
 use crate::commands::{Failure, Line, Reply, Tone};
 
 pub(super) fn event_type_name(payload: &WatchEventPayload) -> &'static str {
@@ -190,36 +190,31 @@ pub(super) struct BatchReplyContext<'a> {
     pub(super) events: &'a [WatchEvent],
     pub(super) filter: &'a WaitFilter,
     pub(super) scope: BoardScope,
-    pub(super) board_names: &'a [String],
+    pub(super) board_names: Vec<String>,
     pub(super) single_handle: Option<&'a str>,
     pub(super) freshness: Freshness,
     pub(super) skipped: &'a [SkippedBoard],
 }
 
-pub(super) fn render_batch_reply(ctx: &BatchReplyContext<'_>) -> Reply {
+pub(super) fn render_batch_reply(ctx: BatchReplyContext<'_>) -> Reply {
     let values: Vec<Value> = ctx.events.iter().map(event_to_value).collect();
     let mut lines = Vec::new();
     for event in ctx.events {
         push_event_lines(event, ctx.scope, &mut lines);
     }
 
-    let mut fields = Fields::new()
+    let fields = Fields::new()
         .with("events", values)
         .with("count", ctx.events.len() as i64)
         .with("mode", ctx.filter.mode_name())
         .with("stale", ctx.freshness.is_stale());
-    if ctx.scope == BoardScope::Multi {
-        fields = fields.with("boards", ctx.board_names.to_vec());
-    } else if let Some(board) = ctx.board_names.first() {
-        fields = fields.with("board", board.as_str());
-        if let Some(handle) = ctx.single_handle {
-            fields = fields.with("handle", handle);
-        }
-    }
-    if !ctx.skipped.is_empty() {
-        fields = fields.with("skipped", skipped_to_values(ctx.skipped));
-    }
-    Reply::new(fields.into_value(), lines)
+    ctx.scope.reply(
+        fields,
+        lines,
+        ctx.board_names,
+        ctx.single_handle,
+        ctx.skipped,
+    )
 }
 
 fn push_event_lines(event: &WatchEvent, scope: BoardScope, lines: &mut Vec<Line>) {
