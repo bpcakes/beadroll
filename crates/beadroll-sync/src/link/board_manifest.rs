@@ -4,8 +4,8 @@ use beadroll_core::board::{BoardManifest, BoardManifestError};
 use beadroll_core::json::Value;
 use beadroll_core::published::MANIFEST;
 use beadroll_git::{
-    MAX_TAG_DEPTH, ObjectKind, Oid, ReadError, TreeListing, VerifiedObject, WalkError, root_tree,
-    walk_tree_with_subtrees,
+    MAX_TAG_DEPTH, Object, ObjectKind, Oid, ReadError, TreeListing, VerifiedObject, WalkError,
+    root_tree, walk_tree_with_subtrees,
 };
 
 use super::board::BoardManifestPolicy;
@@ -56,121 +56,84 @@ impl Link<'_> {
     }
 
     pub(super) fn walk_board_tip(&mut self, tip: &Oid) -> Result<TreeListing, Error> {
-        let mut oversized_subtree: Option<Oid> = None;
+        let mut oversized_subtree = None;
         let primary = root_tree(&mut self.helpers.objects, tip).and_then(|root| {
-            walk_tree_with_subtrees(root, |oid, max_bytes| {
-                let res = self.helpers.objects.get_bounded(oid, max_bytes);
-                if matches!(res, Err(WalkError::TooLarge))
-                    || matches!(&res, Ok(obj) if obj.data.len() > max_bytes)
-                {
-                    oversized_subtree = Some(oid.clone());
-                }
-                res
+            walk_board_tree(root, &mut oversized_subtree, |oid, max_bytes| {
+                self.helpers.objects.get_bounded(oid, max_bytes)
             })
         });
-        match primary {
+        let root = match primary {
             Ok(listing) => return Ok(listing),
-            Err(WalkError::Read(error)) => allow_fallback(error)?,
-            Err(WalkError::MalformedCommit) => {}
-            Err(WalkError::TooLarge) => {
-                self.verify_board_oversized_on_walk(tip, oversized_subtree.as_ref())?;
-                return Err(self.walk_error(tip, WalkError::TooLarge));
-            }
-            Err(error) => {
-                return Err(self.walk_error(
-                    tip,
-                    error.map_read(|error| Error::GitError(error.to_string())),
-                ));
-            }
-        }
-        let root = match self.fallback_root_tree(tip) {
-            Ok(root) => root,
-            Err(WalkError::TooLarge) => {
-                self.verify_board_oversized_root(tip)?;
-                return Err(self.walk_error(tip, WalkError::TooLarge));
-            }
-            Err(error) => return Err(self.walk_error(tip, error)),
+            Err(error) => self.fallback_board_root(tip, error, oversized_subtree.as_ref())?,
         };
-        oversized_subtree = None;
-        match walk_tree_with_subtrees(root, |oid, max_bytes| {
-            let res = self.read_object_bounded(tip, oid, max_bytes);
-            if matches!(res, Err(WalkError::TooLarge))
-                || matches!(&res, Ok(obj) if obj.data.len() > max_bytes)
-            {
-                oversized_subtree = Some(oid.clone());
-            }
-            res
-        }) {
-            Ok(listing) => Ok(listing),
-            Err(WalkError::TooLarge) => {
-                self.verify_board_oversized_on_walk(tip, oversized_subtree.as_ref())?;
-                Err(self.walk_error(tip, WalkError::TooLarge))
-            }
-            Err(error) => Err(self.walk_error(tip, error)),
-        }
+        let mut oversized_subtree = None;
+        walk_board_tree(root, &mut oversized_subtree, |oid, max_bytes| {
+            self.read_object_bounded(tip, oid, max_bytes)
+        })
+        .map_err(|error| self.board_walk_error(tip, error, oversized_subtree.as_ref()))
     }
 
-    fn verify_board_oversized_on_walk(
+    fn fallback_board_root(
         &mut self,
         tip: &Oid,
-        subtree_oid: Option<&Oid>,
-    ) -> Result<(), Error> {
-        if let Some(oid) = subtree_oid {
-            let verified = self.verify_board_oversized_object(oid)?;
-            if verified.kind != ObjectKind::Tree {
-                return Err(self.walk_error(
-                    tip,
-                    WalkError::NotTree {
-                        kind: verified.kind,
-                        oid: oid.clone(),
-                    },
-                ));
+        error: WalkError<ReadError>,
+        oversized_subtree: Option<&Oid>,
+    ) -> Result<Object, Error> {
+        match error {
+            WalkError::Read(error) => allow_fallback(error)?,
+            WalkError::MalformedCommit => {}
+            error => {
+                let error = error.map_read(|error| Error::GitError(error.to_string()));
+                return Err(self.board_walk_error(tip, error, oversized_subtree));
             }
-            return Ok(());
         }
-        self.verify_board_oversized_root(tip)
+        self.fallback_root_tree(tip)
+            .map_err(|error| self.board_walk_error(tip, error, None))
+    }
+
+    fn board_walk_error(
+        &mut self,
+        tip: &Oid,
+        error: WalkError<Error>,
+        oversized_subtree: Option<&Oid>,
+    ) -> Error {
+        if matches!(error, WalkError::TooLarge) {
+            let verified = match oversized_subtree {
+                Some(oid) => self.verify_board_oversized_tree(tip, oid),
+                None => self.verify_board_oversized_root(tip),
+            };
+            if let Err(error) = verified {
+                return error;
+            }
+        }
+        self.walk_error(tip, error)
     }
 
     fn verify_board_root_objects(&mut self, tip: &Oid) -> Result<(), Error> {
-        match root_tree(&mut self.helpers.objects, tip) {
-            Ok(_) => return Ok(()),
-            Err(WalkError::Read(error)) => allow_fallback(error)?,
-            Err(WalkError::MalformedCommit) => {}
-            Err(WalkError::TooLarge) => {
-                self.verify_board_oversized_root(tip)?;
-                return Err(self.walk_error(tip, WalkError::TooLarge));
-            }
-            Err(error) => {
-                return Err(self.walk_error(
-                    tip,
-                    error.map_read(|error| Error::GitError(error.to_string())),
-                ));
-            }
-        }
-        let root = match self.fallback_root_tree(tip) {
-            Ok(root) => root,
-            Err(WalkError::TooLarge) => {
-                self.verify_board_oversized_root(tip)?;
-                return Err(self.walk_error(tip, WalkError::TooLarge));
-            }
-            Err(error) => return Err(self.walk_error(tip, error)),
+        let Err(error) = root_tree(&mut self.helpers.objects, tip) else {
+            return Ok(());
         };
+        let root = self.fallback_board_root(tip, error, None)?;
         if !root.matches_name() {
             return Err(self.damage(&format!(
                 "{} {} does not hash to its name",
                 root.kind, root.oid
             )));
         }
-        if root.kind != ObjectKind::Tree {
-            return Err(self.walk_error(
-                tip,
-                WalkError::NotTree {
-                    kind: root.kind,
-                    oid: root.oid,
-                },
-            ));
+        self.require_board_tree(tip, &root.oid, root.kind)
+    }
+
+    fn require_board_tree(&self, tip: &Oid, oid: &Oid, kind: ObjectKind) -> Result<(), Error> {
+        if kind == ObjectKind::Tree {
+            return Ok(());
         }
-        Ok(())
+        Err(self.walk_error(
+            tip,
+            WalkError::NotTree {
+                kind,
+                oid: oid.clone(),
+            },
+        ))
     }
 
     fn verify_board_oversized_object(&mut self, oid: &Oid) -> Result<VerifiedObject, Error> {
@@ -185,38 +148,30 @@ impl Link<'_> {
         }
     }
 
+    fn verify_board_oversized_tree(&mut self, tip: &Oid, oid: &Oid) -> Result<(), Error> {
+        let verified = self.verify_board_oversized_object(oid)?;
+        self.require_board_tree(tip, oid, verified.kind)
+    }
+
     fn verify_board_oversized_root(&mut self, tip: &Oid) -> Result<(), Error> {
         let mut current = tip.clone();
         for _ in 0..=MAX_TAG_DEPTH {
             let verified = self.verify_board_oversized_object(&current)?;
-            let first = std::str::from_utf8(&verified.first_line).ok();
+            let target = |prefix: &str| {
+                let first = std::str::from_utf8(&verified.first_line).ok()?;
+                Oid::parse(first.strip_prefix(prefix)?)
+                    .filter(|oid| oid.format() == current.format())
+            };
             match verified.kind {
                 ObjectKind::Tag => {
-                    let Some(next) = first
-                        .and_then(|line| line.strip_prefix("object "))
-                        .and_then(Oid::parse)
-                        .filter(|oid| oid.format() == current.format())
-                    else {
+                    let Some(next) = target("object ") else {
                         return Ok(());
                     };
                     current = next;
                 }
                 ObjectKind::Commit => {
-                    if let Some(tree_oid) = first
-                        .and_then(|line| line.strip_prefix("tree "))
-                        .and_then(Oid::parse)
-                        .filter(|oid| oid.format() == current.format())
-                    {
-                        let tree_verified = self.verify_board_oversized_object(&tree_oid)?;
-                        if tree_verified.kind != ObjectKind::Tree {
-                            return Err(self.walk_error(
-                                tip,
-                                WalkError::NotTree {
-                                    kind: tree_verified.kind,
-                                    oid: tree_oid,
-                                },
-                            ));
-                        }
+                    if let Some(tree_oid) = target("tree ") {
+                        self.verify_board_oversized_tree(tip, &tree_oid)?;
                     }
                     return Ok(());
                 }
@@ -314,6 +269,22 @@ impl Link<'_> {
         }
         Ok(Some(Self::parse_oid(oid_str)?))
     }
+}
+
+fn walk_board_tree<E>(
+    root: Object,
+    oversized_subtree: &mut Option<Oid>,
+    mut read: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
+) -> Result<TreeListing, WalkError<E>> {
+    walk_tree_with_subtrees(root, |oid, max_bytes| {
+        let result = read(oid, max_bytes);
+        if matches!(result, Err(WalkError::TooLarge))
+            || matches!(&result, Ok(object) if object.data.len() > max_bytes)
+        {
+            *oversized_subtree = Some(oid.clone());
+        }
+        result
+    })
 }
 
 fn map_board_manifest_error(error: BoardManifestError, shown_ref: &str, url: &str) -> Error {
