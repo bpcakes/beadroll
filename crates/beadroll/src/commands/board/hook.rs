@@ -23,7 +23,7 @@ use beadroll_sync::{
     SyncDirection, ThrottledBoardPull, pull_board_if_stale,
 };
 
-use super::{BoardAgent, BoardContext, HookArgs, now_ms, resolve_alias_in};
+use super::{BoardAgent, BoardContext, HookArgs, resolve_alias_in};
 use crate::cli::{RunLifetime, read_hook_input, write_hook_notice};
 
 const HOOK_PULL_THROTTLE: Duration = Duration::from_secs(15);
@@ -146,7 +146,7 @@ fn run_inner(
             cancel,
         },
     )?;
-    let now = now_ms(&ctx.detached.clock);
+    let now = ctx.detached.clock.real_ms();
     let cursor = load_board_cursor_readonly(&store, &projection, &caller, now).ok()?;
     let plan = plan_board_inbox(
         &alias,

@@ -15,7 +15,6 @@ use super::ack::{
     should_invalidate_published_state,
 };
 use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
-use super::probe::utc_now;
 use crate::error::Error;
 use crate::link::{BoardFetchDirtyState, Link, MergeProgress, SyncDirection};
 use crate::synchronise::Rebuild;
@@ -450,7 +449,7 @@ fn pull_board_once<V: BoardValidator>(
         )?;
         clear_reconciled_uncertain(store, &ws_lock, &reconciled)?;
         let meta = BoardMeta {
-            last_sync: Some(utc_now(&store.workspace().settings.clock)),
+            last_sync: Some(store.workspace().settings.clock.real_utc_stamp()),
             published_state: Some(merge.published_state),
         };
         ws_lock.write_meta(&meta)?;

@@ -22,7 +22,7 @@ use crate::fs::{Unreadable, read_json_keyed, write_atomic_keyed};
 use crate::journal::{AttemptReads, paths::UnrelatedFiles};
 use crate::listing::Claims;
 use crate::memo::FileKey;
-use crate::settings::{Clock, Settings, normalize_path};
+use crate::settings::{Settings, normalize_path};
 
 pub use lock::WorkspaceLock;
 pub(crate) use remote::configured_url;
@@ -348,7 +348,7 @@ impl Workspace {
         }
         meta.insert(
             "last_sync".to_owned(),
-            Value::from(stamp(&self.settings.clock)),
+            Value::from(self.settings.clock.real_utc_stamp()),
         );
         let _ = self.write_meta_object(meta);
     }
@@ -409,11 +409,6 @@ fn opaque_token(id: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn stamp(clock: &Clock) -> String {
-    let seconds = u64::try_from(clock.real_ns() / 1_000_000_000).unwrap_or(0);
-    beadroll_core::time::utc_stamp(seconds)
 }
 
 pub fn relative(ws: &Workspace, path: &Path) -> String {

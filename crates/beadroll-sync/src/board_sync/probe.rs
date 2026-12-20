@@ -10,7 +10,7 @@ use beadroll_git::{
     EndpointCheck, Env, IoError, ObjectFormat, Oid, VerifiedEndpoint, display_remote_text,
     redact_urls_in_text, verify_detached_endpoint,
 };
-use beadroll_store::{Clock, Settings, StagedBoardDir, hex_token};
+use beadroll_store::{Settings, StagedBoardDir, hex_token};
 
 use crate::error::Error;
 use crate::link::{init_bare_repo, map_endpoint_error};
@@ -25,11 +25,6 @@ impl RemoteProbe {
     pub(super) fn exact_ref(&self, ref_name: &str) -> Option<&Oid> {
         self.refs.get(ref_name)
     }
-}
-
-pub(crate) fn utc_now(clock: &Clock) -> String {
-    let seconds = u64::try_from(clock.real_ns() / 1_000_000_000).unwrap_or(0);
-    beadroll_core::time::utc_stamp(seconds)
 }
 
 pub(super) fn reset_bare_repo(

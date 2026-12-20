@@ -12,7 +12,7 @@ use super::super::seed_watch;
 use super::super::setup::PendingBoard;
 use super::{TrackedBoard, WatchSession};
 use crate::commands::Failure;
-use crate::commands::board::{derive_identity_with_deadline, now_ms};
+use crate::commands::board::derive_identity_with_deadline;
 
 pub(super) fn retry_pending_boards(
     session: &mut WatchSession,
@@ -33,7 +33,7 @@ pub(super) fn retry_pending_boards(
 
     let mut still_pending = Vec::new();
     let first_new = session.boards.len();
-    let now = now_ms(&session.context.detached.clock);
+    let now = session.context.detached.clock.real_ms();
 
     for ((mut item, tracker), outcome) in pending.into_iter().zip(trackers).zip(outcomes) {
         item.tracker = tracker;

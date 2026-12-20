@@ -14,7 +14,7 @@ use beadroll_store::{
     validate_board_ssh_command,
 };
 
-use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo, utc_now};
+use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo};
 use crate::error::Error;
 use crate::link::{BoardManifestPolicy, BoardPushResult, Link, StagedBoardLinkSpec, SyncDirection};
 
@@ -261,7 +261,7 @@ pub fn init_board(
     let commit = push_initial_commit(&settings, &staged, &probe, &manifest, &req)?;
 
     let meta = BoardMeta {
-        last_sync: Some(utc_now(&settings.clock)),
+        last_sync: Some(settings.clock.real_utc_stamp()),
         published_state: Some(PublishedState::empty_for(&binding)),
     };
     // Once the remote board ref has been created, use a short uncancelled install budget so

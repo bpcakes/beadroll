@@ -15,7 +15,7 @@ use beadroll_sync::commit_board_inbox;
 use super::read::read_for_caller;
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
-    ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id, now_ms,
+    ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id,
     record_skipped_board, select_boards, u64_value,
 };
 use crate::cli::visible_multiline;
@@ -50,7 +50,7 @@ struct PlannedBoards {
 pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_boards(ctx, &args.select)?;
     let scope = selected.scope;
-    let now = now_ms(&ctx.detached.clock);
+    let now = ctx.detached.clock.real_ms();
     let planned = load_planned_boards(
         ctx,
         selected.boards,

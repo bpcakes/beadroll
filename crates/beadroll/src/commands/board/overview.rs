@@ -10,7 +10,7 @@ use beadroll_store::load_board_cursor_readonly;
 use super::read::read_for_caller;
 use super::{
     BOARD_SANDBOX_HINT, BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PrimeArgs,
-    PullFallbackNotice, now_ms, pull_for_read, select_board,
+    PullFallbackNotice, pull_for_read, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -42,7 +42,7 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         }
     }
 
-    let now_ms = now_ms(&ctx.detached.clock);
+    let now_ms = ctx.detached.clock.real_ms();
     let cursor =
         load_board_cursor_readonly(&selected.store, &snap.projection, &identity.caller, now_ms)?;
     let inbox_plan = plan_board_inbox(

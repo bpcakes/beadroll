@@ -11,7 +11,6 @@ use beadroll_store::{
 };
 
 use super::merge::BoardMergeAcc;
-use super::probe::utc_now;
 use super::pull::{BoardPublication, verify_binding_unchanged};
 use crate::error::Error;
 use crate::link::{BoardFetchDirtyState, Link, MergeProgress};
@@ -396,7 +395,7 @@ pub(super) fn acknowledge_push_ok(
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     ws_lock.clear_uncertain_push()?;
     let meta = BoardMeta {
-        last_sync: Some(utc_now(&store.workspace().settings.clock)),
+        last_sync: Some(store.workspace().settings.clock.real_utc_stamp()),
         published_state: Some(commit_published.clone()),
     };
     ws_lock.write_meta(&meta)?;

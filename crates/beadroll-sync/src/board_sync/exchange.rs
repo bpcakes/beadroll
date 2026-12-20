@@ -10,7 +10,6 @@ use super::ack::{
     seed_contradicts_published_state,
 };
 use super::merge::{BoardMergeScope, count_newly_pushed_lines, merge_board_segments};
-use super::probe::utc_now;
 use super::pull::{
     BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_reconciled_uncertain,
     fetch_and_list_round, reconcile_uncertain_push, recover_pending_rekey_under_transport,
@@ -399,7 +398,7 @@ fn prepare_under_ws_lock<V: BoardValidator>(
         // Persist fetched publication digests BEFORE validation or push so a refused/failed push
         // after a remote backup rollback never leaves obsolete digests authorizing safe forget.
         let meta = BoardMeta {
-            last_sync: Some(utc_now(&store.workspace().settings.clock)),
+            last_sync: Some(store.workspace().settings.clock.real_utc_stamp()),
             published_state: Some(merge.published_state.clone()),
         };
         ws_lock.write_meta(&meta)?;
