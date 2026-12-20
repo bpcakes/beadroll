@@ -53,7 +53,7 @@ pub(crate) use types::{
     StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
-pub(crate) use write::{post, reply, update_awaiting};
+pub(crate) use write::{post, reply, update_awaiting, validate_ask_handles, validate_post_channel};
 
 use super::{ExitKind, Failure, Line, Outcome, Reply, Streamed};
 

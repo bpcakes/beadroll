@@ -247,9 +247,15 @@ fn message_body(ns: &Namespace, ctx: &BoardContext, output: OutputMode) -> Resul
     }
     details.recommend = opt_text(ns, "recommend", "--recommend")?;
     details.validate().map_err(invalid_details)?;
-    details.links = super::links::message_links(ns, ctx, output)?;
+    let (links, review) = super::links::message_links(ns, ctx, output)?;
+    if !links.is_empty() {
+        details.links = links;
+        details.validate().map_err(invalid_details)?;
+    }
     let body = read_body(ns, &ctx.original.cwd, &ctx.detached.git)?;
-    details.append_to(body).map_err(invalid_details)
+    let body = details.append_to(body).map_err(invalid_details)?;
+    super::links::confirm_links(ctx, review)?;
+    Ok(body)
 }
 
 pub(super) fn post(
@@ -259,13 +265,16 @@ pub(super) fn post(
 ) -> Result<PostArgs, Failure> {
     let channel = opt_text(ns, "channel", "CHANNEL")?
         .ok_or_else(|| Failure::new(Code::Usage, "missing required CHANNEL"))?;
-    let body = message_body(ns, ctx, output)?;
     let kind = parse_kind_opt(ns, DEFAULT_THREAD_KIND)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
+    if !ns.texts("issue").is_empty() {
+        crate::commands::board::validate_post_channel(&channel)?;
+        crate::commands::board::validate_ask_handles(&ask, "--ask")?;
+    }
     Ok(PostArgs {
         channel,
-        body,
         board: opt_text(ns, "board", "--board")?,
+        body: message_body(ns, ctx, output)?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         kind,
         ask,
@@ -279,7 +288,6 @@ pub(super) fn reply(
     output: OutputMode,
 ) -> Result<ReplyArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
-    let body = message_body(ns, ctx, output)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
     let await_mode = match (ns.flag("keep_awaiting"), ns.flag("clear_awaiting")) {
         (true, true) => {
@@ -298,10 +306,13 @@ pub(super) fn reply(
         }
         other => other,
     };
+    if !ns.texts("issue").is_empty() {
+        crate::commands::board::validate_ask_handles(&ask, "--ask")?;
+    }
     Ok(ReplyArgs {
         thread_id,
-        body,
         board: opt_text(ns, "board", "--board")?,
+        body: message_body(ns, ctx, output)?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         reply_to,
         ask,

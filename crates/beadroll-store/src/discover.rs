@@ -184,6 +184,27 @@ pub(crate) fn anchored(origin: &OsStr, root: Option<&Path>) -> OsString {
 }
 
 pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
+    discover_with(settings, |file| {
+        Ok(std::fs::read(file).map_err(|error| IoError::at(&error, file))?)
+    })
+}
+
+pub fn find_local_workspace(settings: &Settings) -> Result<Workspace, Error> {
+    let local = Arc::new(settings.clone().without_lazy_fetch()?);
+    discover_with(&local, |file| {
+        crate::project::read_bounded_regular_file(file).ok_or_else(|| {
+            Error::Config(format!(
+                "{} must be a readable regular file of at most 64 KiB for local issue lookup",
+                file.display()
+            ))
+        })
+    })
+}
+
+fn discover_with(
+    settings: &Arc<Settings>,
+    read_config: impl FnOnce(&Path) -> Result<Vec<u8>, Error>,
+) -> Result<Workspace, Error> {
     let early = may_read_committed(settings).then(|| committed_query(settings));
     let (origin_urls, committed) = settings.checkout.origin_urls(&settings.git, early);
     let root: Option<PathBuf> = settings
@@ -202,7 +223,7 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     let config = match &tracked_file {
         Some(file) if file.exists() => {
             let shown = file.display().to_string();
-            let bytes = std::fs::read(file).map_err(|error| IoError::at(&error, file))?;
+            let bytes = read_config(file)?;
             Configuration::read(&bytes).map_err(|error| Error::Config(error.message(&shown)))?
         }
         _ => committed_config(

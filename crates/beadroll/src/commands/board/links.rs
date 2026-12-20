@@ -7,7 +7,7 @@ use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::State;
-use beadroll_store::{Workspace, find_workspace, view_outline};
+use beadroll_store::{Workspace, find_local_workspace, view_outline};
 
 use super::BoardContext;
 use crate::commands::{Failure, need_tracker, resolve};
@@ -21,16 +21,22 @@ pub(crate) fn select_issues(
     ctx: &BoardContext,
     keys: &[String],
 ) -> Result<Vec<IssueSelection>, Failure> {
-    let ws = find_workspace(&ctx.original)?;
+    let ws = find_local_workspace(&ctx.original)?;
     let st = view_outline(&ws)?;
     need_tracker(&st)?;
     keys.iter()
         .map(|key| {
-            let issue = resolve(&st, key)?;
+            let hint = "Use --issue-ref WORKSPACE/UID from the intended issue.";
+            let issue = resolve(&st, key).map_err(|error| error.with_hint(hint))?;
+            let expanded = format!("{}-{key}", st.key_prefix());
             if st
-                .renames()
-                .iter()
-                .any(|r| r.from == issue.key() && r.uid != issue.uid())
+                .keys()
+                .get(&expanded)
+                .is_some_and(|&id| id != issue.uid())
+                || st
+                    .renames()
+                    .iter()
+                    .any(|r| (r.from == *key || r.from == expanded) && r.uid != issue.uid())
             {
                 return Err(Failure::new(
                     Code::AmbiguousId,
@@ -39,13 +45,14 @@ pub(crate) fn select_issues(
                         issue.key()
                     ),
                 )
-                .with_hint("Use --issue-ref WORKSPACE/UID from the intended issue."));
+                .with_hint(hint));
             }
             if issue.status() == status::TOMBSTONE {
                 return Err(Failure::new(
                     Code::IssueNotFound,
                     format!("issue {key:?} was deleted"),
-                ));
+                )
+                .with_hint(hint));
             }
             let key = issue.key();
             let link = BoardLink::Issue {
@@ -79,7 +86,7 @@ impl<'a> LinkResolver<'a> {
     fn lookup(&self, workspace: &str, uid: EventId) -> (&'static str, Option<&str>) {
         let Some(ws) = self
             .workspace
-            .get_or_init(|| find_workspace(&self.ctx.original).ok())
+            .get_or_init(|| find_local_workspace(&self.ctx.original).ok())
         else {
             return ("unavailable", None);
         };
@@ -111,7 +118,7 @@ pub(super) fn link_value(link: &BoardLink, resolver: Option<&LinkResolver<'_>>) 
                 .with("type", "issue")
                 .with("workspace", workspace.as_str())
                 .with("uid", *uid)
-                .with_some("key", key.as_deref());
+                .with_some("key_when_posted", key.as_deref());
             if let Some(resolver) = resolver {
                 let (state, current_id) = resolver.lookup(workspace, *uid);
                 fields = fields
@@ -128,14 +135,25 @@ pub(super) fn link_value(link: &BoardLink, resolver: Option<&LinkResolver<'_>>) 
 }
 
 pub(super) fn link_line(link: &BoardLink, resolver: Option<&LinkResolver<'_>>) -> String {
-    if let (BoardLink::Issue { workspace, uid, .. }, Some(resolver)) = (link, resolver) {
+    let BoardLink::Issue {
+        workspace,
+        uid,
+        key,
+    } = link
+    else {
+        return link.to_string();
+    };
+    let mut line = format!("issue {workspace}/{uid}");
+    if let Some(key) = key {
+        line.push_str(&format!(" (posted as {key})"));
+    }
+    if let Some(resolver) = resolver {
         let (state, current) = resolver.lookup(workspace, *uid);
         let note = match current {
             Some(id) => format!("currently {id}"),
             None => state.replace('_', " "),
         };
-        format!("{link} ({note})")
-    } else {
-        link.to_string()
+        line.push_str(&format!(" ({note})"));
     }
+    line
 }

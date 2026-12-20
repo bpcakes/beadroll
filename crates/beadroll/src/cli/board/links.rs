@@ -29,7 +29,7 @@ pub(super) fn message_links(
     ns: &Namespace,
     ctx: &BoardContext,
     output: OutputMode,
-) -> Result<Vec<BoardLink>, Failure> {
+) -> Result<(Vec<BoardLink>, Option<String>), Failure> {
     let keys = ns.texts("issue");
     let exact = ns.texts("issue_ref");
     let prs = ns.texts("pr");
@@ -45,7 +45,7 @@ pub(super) fn message_links(
         .chain(prs.iter().map(|value| pull_request(value)))
         .collect::<Result<Vec<_>, _>>()?;
     if keys.is_empty() {
-        return Ok(links);
+        return Ok((links, None));
     }
     if output == OutputMode::Json
         || ns.text("file") == Some(OsStr::new("-"))
@@ -63,15 +63,31 @@ pub(super) fn message_links(
     let selected = select_issues(ctx, &keys)?;
     let mut text = String::from("Check each current issue. Keys can change owners after sync.\n");
     for issue in selected {
+        if let BoardLink::Issue { workspace, .. } = &issue.link
+            && workspace.starts_with("local-")
+            && beadroll_store::derived_shaped(workspace)
+        {
+            return Err(Failure::new(Code::Validation, "a local-only workspace ID is derived from a private checkout path")
+                .with_hint("Use a shared tracker, or explicitly pass --issue-ref WORKSPACE/UID if you intend to share that identifier."));
+        }
         text.push_str(&format!("  {}  {}\n", issue.link, visible(&issue.title)));
         links.push(issue.link);
     }
-    text.push_str("Share these issue identifiers on the board? Type yes to continue. ");
-    if output::prompt(&ctx.detached.git, text)?.as_deref() != Some("yes") {
+    Ok((links, Some(text)))
+}
+
+pub(super) fn confirm_links(ctx: &BoardContext, review: Option<String>) -> Result<(), Failure> {
+    if let Some(text) = review
+        && output::confirm(
+            &ctx.detached.git,
+            text,
+            "Share these issue identifiers on the board? Type yes to continue. ",
+        )? != Some(true)
+    {
         return Err(Failure::new(
             Code::Validation,
             "issue links were not confirmed, no message written",
         ));
     }
-    Ok(links)
+    Ok(())
 }

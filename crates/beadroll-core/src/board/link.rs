@@ -29,14 +29,18 @@ impl BoardLink {
             return None;
         }
         let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
-        let domain = match host.split_once(':') {
+        let (domain, port) = match host.split_once(':') {
             Some((domain, port)) => {
-                if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+                if !port.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
-                domain
+                let port = port.parse::<u16>().ok()?;
+                if port == 0 {
+                    return None;
+                }
+                (domain, port)
             }
-            None => host,
+            None => (host, 443),
         };
         if domain.len() > 253
             || !domain.split('.').all(|label| {
@@ -65,10 +69,12 @@ impl BoardLink {
         {
             return None;
         }
-        Some(Self::PullRequest(format!(
-            "https://{}/{path}",
-            host.to_ascii_lowercase()
-        )))
+        let mut host = domain.to_ascii_lowercase();
+        if port != 443 {
+            host.push(':');
+            host.push_str(&port.to_string());
+        }
+        Some(Self::PullRequest(format!("https://{host}/{path}")))
     }
 
     pub fn same_target(&self, other: &Self) -> bool {
@@ -159,6 +165,15 @@ mod tests {
         let url = "https://git.example.org:8443/org/my.repo/pull/42";
         let link = BoardLink::pull_request(&format!("{}/", url.replace("git.", "GIT."))).unwrap();
         assert_eq!(link.to_string(), format!("pr {url}"));
+        assert!(
+            link.same_target(&BoardLink::pull_request(&url.replace(":8443", ":08443")).unwrap())
+        );
+        let default = BoardLink::pull_request(&url.replace(":8443", ":443")).unwrap();
+        assert_eq!(
+            default,
+            BoardLink::pull_request(&url.replace(":8443", "")).unwrap()
+        );
+        assert_ne!(default, link);
         assert_eq!(BoardLink::parse(&link.to_string()).unwrap(), link);
         for bad in [
             "42",

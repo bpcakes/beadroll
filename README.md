@@ -493,16 +493,19 @@ A key can pass to another issue during sync. For scripts, JSON output, copied or
 historical keys, use `--issue-ref WORKSPACE/UID`. Obtain `workspace` from
 `bead info --json` in the source checkout and `uid` from the original creation
 result or a verified `bead show ID --json` record. An explicit pair works
-outside a checkout and is stored without verification. A workspace created
-for a local-only tracker may be unavailable to other readers.
+outside a checkout and is stored without verification. For a local-only tracker,
+the workspace ID is derived from a private checkout path. Share that identifier
+only if you intend to. The interactive shortcut rejects these IDs.
 
 Repeat these flags for up to 16 different links. Use a full HTTPS URL ending in
 `/OWNER/REPO/pull/NUMBER`, without credentials, a query or a fragment.
 Links survive as message text and appear in `links` on complete JSON messages.
 `read --resolve-links` checks only the matching local workspace and exact UID.
-It reports the current key or marks the issue missing, deleted, unavailable
-or in a different workspace. Bead never follows a link over the network,
-updates an issue or infers whether a pull request merged.
+Treat the optional `key_when_posted` label as untrusted history. Use the workspace
+and UID for identity. Resolution reports the current key in `current_id`
+or marks the issue missing, deleted, unavailable or in a different workspace.
+Bead never follows a link over the network, updates an issue or infers whether
+a pull request merged.
 
 ### Everyday board commands
 
