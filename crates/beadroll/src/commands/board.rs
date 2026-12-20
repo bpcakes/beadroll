@@ -15,6 +15,7 @@ mod preview;
 mod queue;
 mod read;
 mod requests;
+mod search;
 mod types;
 mod wait;
 mod write;
@@ -44,6 +45,7 @@ pub(crate) use ops::{rekey, sync, whoami};
 pub(crate) use overview::{channels, prime};
 pub(crate) use queue::pending;
 pub(crate) use read::read;
+pub(crate) use search::{SearchArgs, search};
 pub(crate) use types::{
     AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs,
     FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs,

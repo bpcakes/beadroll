@@ -142,6 +142,24 @@ fn create_offline(m: &Machine, parent: &str, title: &str) -> Json {
     m.expect_json(["create", title, "--parent", parent, "--offline"])
 }
 
+fn check_issue_search(
+    cli: &BoardCli<'_>,
+    [original, intermediate, current]: [&str; 3],
+    tid: &str,
+    link: &Json,
+) {
+    let search = |key| cli.expect_json(["board", "search", "--issue", key, "--local"]);
+    let found = search(current);
+    assert_eq!(found["reference"]["workspace"], link["workspace"]);
+    assert_eq!(found["reference"]["uid"], link["uid"]);
+    assert_eq!(found["matches"][0]["thread_id"], Json::from(tid));
+    assert_eq!(search(intermediate)["total"], Json::from(0i64));
+    cli.cmd(["board", "search", "--issue", original, "--local"])
+        .run_json()
+        .assert_exit(1)
+        .assert_error_code("AMBIGUOUS_ID");
+}
+
 #[test]
 fn a_link_survives_two_key_changes_even_when_the_intermediate_key_has_no_rename() {
     let sandbox = crate::sandbox();
@@ -215,6 +233,7 @@ fn a_link_survives_two_key_changes_even_when_the_intermediate_key_has_no_rename(
     );
     assert_eq!(link["resolution"], Json::from("found"));
     assert_eq!(link["current_id"], Json::from(current.as_str()));
+    check_issue_search(&cli, [&original, &intermediate, &current], &tid, link);
     assert!(
         cli.run(read)
             .stdout

@@ -166,6 +166,7 @@ pub(super) fn cancellable_output(ns: &Namespace) -> bool {
             | BoardCommand::Inbox
             | BoardCommand::Channels
             | BoardCommand::Read
+            | BoardCommand::Search
             | BoardCommand::Wait,
         ) => true,
         _ => false,
@@ -223,6 +224,7 @@ pub(crate) fn run(
         BoardCommand::Read => {
             call.execute(|ctx| board::read(ctx, args::read(ns)?, ns.texts("fields"), output_mode))
         }
+        BoardCommand::Search => call.execute(|ctx| board::search(ctx, args::search(ns, ctx)?)),
         BoardCommand::Wait => call.execute(|ctx| {
             let mut warn_emitter =
                 BoundedStderr::new(ctx.detached.git.clone(), output_mode, colors.stderr);
