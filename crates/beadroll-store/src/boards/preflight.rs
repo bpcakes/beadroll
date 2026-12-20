@@ -1,19 +1,18 @@
-use std::fs::File;
-use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::published::is_segment_file;
 use beadroll_git::IoError;
-use rustix::fs::{Mode, OFlags};
 
 use super::binding::BoardBinding;
 use super::hash::git_blob_oid_from_file;
 use super::meta::{BoardMeta, PublishedState};
 use super::sweep::SegmentTemps;
 use crate::error::Error;
-use crate::fs::{dir_entries, entry_type, is_real_directory, reject_symlink_dir};
+use crate::fs::{dir_entries, entry_type, is_real_directory, open_regular, reject_symlink_dir};
+use crate::journal::segment_ends_cleanly;
 use crate::layout;
 
 enum RecoveryKind {
@@ -143,34 +142,13 @@ fn verify_segment_file(
     binding: &BoardBinding,
     confirmed: Option<&PublishedState>,
 ) -> Result<(), Error> {
-    let mut file = rustix::fs::open(
-        file_path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|err| IoError::at(&io::Error::from(err), file_path))?;
-    let fmeta = file
-        .metadata()
-        .map_err(|err| IoError::at(&err, file_path))?;
-    if !fmeta.file_type().is_file() {
-        return Err(IoError::at(
-            &io::Error::new(io::ErrorKind::InvalidInput, "segment is not a regular file"),
-            file_path,
-        )
-        .into());
-    }
-    let len = fmeta.len();
-    if len > 0 {
-        let mut last = [0u8];
-        file.seek(SeekFrom::Start(len - 1))
-            .and_then(|_| file.read_exact(&mut last))
-            .map_err(|err| IoError::at(&err, file_path))?;
-        if last != *b"\n" {
-            return Err(Error::Config(format!(
-                "board segment events/{replica_name}/{file_name} has an unrepaired tail; run `bead board sync` or pass `--force`"
-            )));
-        }
+    let (mut file, meta) =
+        open_regular(file_path, "segment").map_err(|err| IoError::at(&err, file_path))?;
+    let len = meta.len();
+    if !segment_ends_cleanly(&mut file, file_path, len)? {
+        return Err(Error::Config(format!(
+            "board segment events/{replica_name}/{file_name} has an unrepaired tail; run `bead board sync` or pass `--force`"
+        )));
     }
     let rel_path = format!("events/{replica_name}/{file_name}");
     let Some(expected) = confirmed.and_then(|state| state.segments.get(&rel_path)) else {

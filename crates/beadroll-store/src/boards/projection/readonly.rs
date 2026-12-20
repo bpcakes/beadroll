@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::Path;
 use std::sync::Arc;
@@ -8,7 +7,7 @@ use beadroll_core::board::{BoardJournal, BoardProjection};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::time::parse_timestamp_nanos;
 use beadroll_git::IoError;
-use rustix::fs::{AtFlags, Mode, OFlags, openat};
+use rustix::fs::AtFlags;
 
 use super::super::io::{open_existing_dir_nofollow, write_existing_cache_parts};
 use super::super::meta::BoardMeta;
@@ -19,7 +18,7 @@ use super::{
     try_read_cache, verify_sources,
 };
 use crate::error::Error;
-use crate::fs::{LockedFile, OwnerLock};
+use crate::fs::{LockedFile, OwnerLock, open_regular_at};
 use crate::layout;
 
 const READONLY_RETRY_DELAYS_MS: [u64; 7] = [2, 4, 8, 16, 32, 64, 128];
@@ -69,16 +68,9 @@ fn is_timestamp_fresh(ts_ns: i128, now_ns: i128, throttle: Duration) -> bool {
 
 fn read_hook_pull_attempt_ns(store_dir: &Path) -> Option<i128> {
     let dir_fd = open_existing_dir_nofollow(store_dir).ok()?;
-    let fd = openat(
-        &dir_fd,
-        layout::BOARD_HOOK_PULL_ATTEMPT,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .ok()?;
-    let mut file = File::from(fd);
-    let meta = file.metadata().ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_PULL_ATTEMPT_BYTES {
+    let (mut file, meta) =
+        open_regular_at(&dir_fd, layout::BOARD_HOOK_PULL_ATTEMPT, "pull attempt").ok()?;
+    if meta.len() > MAX_PULL_ATTEMPT_BYTES {
         return None;
     }
     let mut text = String::new();

@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -7,10 +6,10 @@ use std::sync::Arc;
 
 use beadroll_core::configuration::Configuration;
 use beadroll_git::{Cancel, Deadline, Fact};
-use rustix::fs::{Mode, OFlags};
 
 use crate::discover::origin_name;
 use crate::error::Error;
+use crate::fs::open_regular;
 use crate::settings::{Settings, normalize_path};
 use crate::workspace::configured_url;
 
@@ -18,15 +17,8 @@ pub const MAX_HANDLE_BYTES: usize = 64;
 const MAX_CONFIG_BYTES: usize = 65_536;
 
 fn read_bounded_regular_file(path: &Path) -> Option<Vec<u8>> {
-    let file = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .ok()
-    .map(File::from)?;
-    let meta = file.metadata().ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_CONFIG_BYTES as u64 {
+    let (file, meta) = open_regular(path, "project config").ok()?;
+    if meta.len() > MAX_CONFIG_BYTES as u64 {
         return None;
     }
     let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_CONFIG_BYTES));

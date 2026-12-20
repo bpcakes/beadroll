@@ -4,15 +4,14 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
-use rustix::fs::{Mode, OFlags};
 
 pub use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
 
-use super::paths;
+use super::{paths, segment_ends_cleanly};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::temp::{TempFile, TempName};
-use crate::fs::{entry_type, flush_atomic, flush_parent, short_sha256_hex16};
+use crate::fs::{entry_type, flush_atomic, flush_parent, open_regular, short_sha256_hex16};
 use crate::settings::Clock;
 
 const SCAN_CHUNK: usize = 65_536;
@@ -272,33 +271,10 @@ fn repair_board_tail_at(
     failpoints: &Failpoints,
 ) -> Result<BoardTail, Error> {
     paths::reject_symlink_segment(path)?;
-    let mut file = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|error| IoError::at(&io::Error::from(error), path))?;
-    let meta = file.metadata().map_err(|e| IoError::at(&e, path))?;
-    if !meta.file_type().is_file() {
-        return Err(IoError::at(
-            &io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "board journal segment is not a regular file",
-            ),
-            path,
-        )
-        .into());
-    }
+    let (mut file, meta) =
+        open_regular(path, "board journal segment").map_err(|err| IoError::at(&err, path))?;
     let len = meta.len();
-    if len == 0 {
-        return Ok(BoardTail::Whole);
-    }
-    let mut last = [0u8];
-    file.seek(SeekFrom::Start(len - 1))
-        .and_then(|_| file.read_exact(&mut last))
-        .map_err(|e| IoError::at(&e, path))?;
-    if last == *b"\n" {
+    if segment_ends_cleanly(&mut file, path, len)? {
         return Ok(BoardTail::Whole);
     }
     let classification = find_tail_cut(&mut file, path, len)?;

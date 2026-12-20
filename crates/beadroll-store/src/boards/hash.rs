@@ -3,9 +3,9 @@ use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
 use beadroll_git::{IoError, ObjectFormat, ObjectHasher, ObjectKind, Oid, object_id};
-use rustix::fs::{Mode, OFlags};
 
 use crate::error::Error;
+use crate::fs::open_regular;
 
 const CHUNK_BYTES: usize = 65_536;
 
@@ -14,24 +14,8 @@ pub fn git_blob_oid(format: ObjectFormat, data: &[u8]) -> Result<Oid, Error> {
 }
 
 pub fn git_blob_oid_of_path(format: ObjectFormat, path: &Path) -> Result<(u64, Oid), Error> {
-    let mut file = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|err| IoError::at(&io::Error::from(err), path))?;
-    let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
-    if !meta.file_type().is_file() {
-        return Err(IoError::at(
-            &io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "board segment is not a regular file",
-            ),
-            path,
-        )
-        .into());
-    }
+    let (mut file, meta) =
+        open_regular(path, "board segment").map_err(|err| IoError::at(&err, path))?;
     let len = meta.len();
     let oid = git_blob_oid_from_file(format, &mut file, path, len)?;
     Ok((len, oid))

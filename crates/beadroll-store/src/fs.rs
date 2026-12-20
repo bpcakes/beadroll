@@ -18,14 +18,17 @@ pub(crate) use pinned::{
 };
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
-use std::fs::File;
+use std::ffi::OsStr;
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
+use rustix::fs::{Mode, OFlags};
 use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
@@ -279,44 +282,53 @@ pub(crate) fn read_keyed(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> 
     read_file(file, meta)
 }
 
+pub(crate) fn open_for_read_at(dir_fd: impl AsFd, name: &OsStr) -> io::Result<File> {
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    Ok(File::from(rustix::fs::openat(
+        dir_fd,
+        name,
+        flags,
+        Mode::empty(),
+    )?))
+}
+
+pub(crate) fn open_regular_at(
+    dir_fd: impl AsFd,
+    name: impl AsRef<OsStr>,
+    label: &str,
+) -> io::Result<(File, Metadata)> {
+    let file = open_for_read_at(dir_fd, name.as_ref())?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{label} is not a regular file"),
+        ));
+    }
+    Ok((file, meta))
+}
+
+pub(crate) fn open_regular(path: &Path, label: &str) -> io::Result<(File, Metadata)> {
+    open_regular_at(rustix::fs::CWD, path, label)
+}
+
 pub(crate) fn read_ahead(path: &Path, limit: u64) -> Option<(Vec<u8>, Option<FileKey>)> {
-    use rustix::fs::{Mode, OFlags, open};
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW;
-    let file = File::from(open(path, flags, Mode::empty()).ok()?);
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > limit {
+    let (file, meta) = open_regular(path, "journal entry").ok()?;
+    if meta.len() > limit {
         return None;
     }
     read_file(file, meta).ok()
 }
 
-fn read_file(file: File, meta: std::fs::Metadata) -> io::Result<(Vec<u8>, Option<FileKey>)> {
+fn read_file(file: File, meta: Metadata) -> io::Result<(Vec<u8>, Option<FileKey>)> {
     let data = read_up_to(file, meta.len())?;
     let key = FileKey::of_meta(&meta).map(|key| key.up_to(data.len() as u64));
     Ok((data, key))
 }
 
 pub(crate) fn read_keyed_regular(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::NONBLOCK,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    let file = File::from(fd);
-    let meta = file.metadata()?;
-    if !meta.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cache entry is not a regular file",
-        ));
-    }
-    let data = read_up_to(file, meta.len())?;
-    let key = FileKey::of_meta(&meta).map(|key| key.up_to(data.len() as u64));
-    Ok((data, key))
+    let (file, meta) = open_regular(path, "cache entry")?;
+    read_file(file, meta)
 }
 
 fn read_up_to(from: impl Read, len: u64) -> io::Result<Vec<u8>> {
