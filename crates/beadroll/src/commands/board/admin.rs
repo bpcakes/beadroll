@@ -13,7 +13,7 @@ use super::{
     BoardCommandOutput, BoardContext, DefaultMark, InitArgs, JoinArgs, LeaveArgs, LeaveMode,
     LeaveTarget, RebindArgs, binding_fields, safe_remote,
 };
-use crate::commands::{Failure, Line, Reply, Tone};
+use crate::commands::{Failure, Line, Reply, Tone, counted};
 
 fn default_mark_best_effort(
     settings: &beadroll_store::Settings,
@@ -99,10 +99,11 @@ pub(crate) fn join(ctx: &BoardContext, args: JoinArgs) -> Result<BoardCommandOut
             .with(Tone::Plain, format!(" {verb} board "))
             .with(Tone::Id, &outcome.alias)
             .with(
-                Tone::Dim,
+                Tone::Plain,
                 format!(
-                    " ({}, pulled {} event(s))",
-                    outcome.binding.workspace, outcome.pulled
+                    " ({}, pulled {})",
+                    outcome.binding.workspace,
+                    counted(outcome.pulled as usize, "event", "events")
                 ),
             ),
         Line::toned(Tone::Dim, "  remote: ").with(Tone::Plain, safe_remote(&outcome.binding)),
@@ -172,12 +173,14 @@ pub(crate) fn leave(ctx: &BoardContext, args: LeaveArgs) -> Result<BoardCommandO
         )
         .with("dir", outcome.dir.as_str())
         .with("forgotten", matches!(args.mode, LeaveMode::Forget(_)))
+        .with("default_cleared", outcome.default_cleared)
+        .with("remaining", outcome.remaining.clone())
         .into_value();
     let line = match (args.mode, outcome.alias.as_deref()) {
         (LeaveMode::Forget(_), Some(alias)) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Forgot board ")
             .with(Tone::Id, alias)
-            .with(Tone::Dim, format!(" (deleted {})", outcome.dir)),
+            .with(Tone::Plain, format!(" (deleted {})", outcome.dir)),
         (LeaveMode::Forget(_), None) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Forgot retained board store ")
             .with(Tone::Id, &outcome.dir),
@@ -185,12 +188,31 @@ pub(crate) fn leave(ctx: &BoardContext, args: LeaveArgs) -> Result<BoardCommandO
             .with(Tone::Plain, " Left board ")
             .with(Tone::Id, alias.unwrap_or(""))
             .with(
-                Tone::Dim,
+                Tone::Plain,
                 format!(
-                    " (store {} retained; run `bead board leave --store {} --forget` to delete)",
+                    " (store {} retained). To delete it, run `bead board leave --store {} --forget`.",
                     outcome.dir, outcome.dir
                 ),
             ),
     };
-    Ok(BoardCommandOutput::ok(Reply::new(result, vec![line])))
+    let mut lines = vec![line];
+    if outcome.default_cleared {
+        let mut notice = Line::toned(Tone::Warning, "Default board cleared.");
+        match outcome.remaining.as_slice() {
+            [] => {}
+            [only] => notice.push(
+                Tone::Plain,
+                format!(" To use {only}, run `bead board config --default {only}`."),
+            ),
+            aliases => notice.push(
+                Tone::Plain,
+                format!(
+                    " Run `bead board config --default ALIAS` to choose from {}.",
+                    aliases.join(", ")
+                ),
+            ),
+        }
+        lines.push(notice);
+    }
+    Ok(BoardCommandOutput::ok(Reply::new(result, lines)))
 }

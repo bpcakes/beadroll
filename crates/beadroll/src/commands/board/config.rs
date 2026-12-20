@@ -187,6 +187,17 @@ fn read_or_update_config(
 }
 
 pub(crate) fn config(ctx: &BoardContext, args: ConfigArgs) -> Result<BoardCommandOutput, Failure> {
+    if args.board.is_none()
+        && args.handle != FieldChange::Keep
+        && args.ssh_command != SshCommandUpdate::Keep
+        && env_board_alias(ctx)?.is_some()
+    {
+        return Err(Failure::new(
+            Code::Usage,
+            "BEAD_BOARD selects the SSH setting but the handle would change machine-wide. \
+             Pass --board ALIAS to change both on one board, or run two separate commands.",
+        ));
+    }
     validate_config_inputs(&args)?;
     let (registry, updated_binding) = read_or_update_config(ctx, &args)?;
 
@@ -269,9 +280,16 @@ pub(crate) fn list(ctx: &BoardContext, args: ListArgs) -> Result<BoardCommandOut
     let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
     let mut board_values = Vec::with_capacity(registry.boards.len());
     let mut lines = Vec::new();
+    let width = registry
+        .boards
+        .keys()
+        .map(String::len)
+        .max()
+        .unwrap_or_default();
 
     for (alias, entry) in &registry.boards {
         let mark = DefaultMark::for_alias(alias, registry.default.as_deref());
+        let label = format!("{alias:width$}");
         let marker = if mark == DefaultMark::Default {
             "* "
         } else {
@@ -302,7 +320,7 @@ pub(crate) fn list(ctx: &BoardContext, args: ListArgs) -> Result<BoardCommandOut
                 board_values.push(val);
 
                 let mut line = Line::toned(Tone::Strong, marker)
-                    .with(Tone::Id, alias)
+                    .with(Tone::Id, label)
                     .with(Tone::Plain, format!("  {}", safe_remote(binding)))
                     .with(
                         Tone::Dim,
@@ -323,7 +341,7 @@ pub(crate) fn list(ctx: &BoardContext, args: ListArgs) -> Result<BoardCommandOut
                 board_values.push(val);
                 lines.push(
                     Line::toned(Tone::Strong, marker)
-                        .with(Tone::Id, alias)
+                        .with(Tone::Id, label)
                         .with(Tone::Error, format!("  [unreadable: {err}]")),
                 );
             }
@@ -332,7 +350,7 @@ pub(crate) fn list(ctx: &BoardContext, args: ListArgs) -> Result<BoardCommandOut
 
     if lines.is_empty() && args.scope == ListScope::Active {
         lines.push(Line::toned(
-            Tone::Dim,
+            Tone::Plain,
             "No boards joined. Run `bead board init --remote URL` or `bead board join REMOTE`.",
         ));
     }
@@ -416,7 +434,7 @@ fn append_retained_stores(
         }
     }
     if lines.is_empty() {
-        lines.push(Line::toned(Tone::Dim, "No joined or retained boards."));
+        lines.push(Line::from("No joined or retained boards."));
     }
     Ok(retained_values)
 }

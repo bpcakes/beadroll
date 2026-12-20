@@ -12,8 +12,8 @@ use beadroll_git::{
 use beadroll_store::{BoardBinding, BoardStore};
 
 use super::CheckEntry;
-use crate::commands::Failure;
 use crate::commands::board::BoardContext;
+use crate::commands::{Failure, counted};
 
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECKOUT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -80,8 +80,12 @@ pub(super) fn check_ssh_config(
                 CheckEntry::ok(
                     "ssh",
                     format!(
-                        "`ssh -G -- {host}` resolves to {user}@{hostname}:{port} ({} identity file(s){pin_note})",
-                        parsed.identity_files.len()
+                        "`ssh -G -- {host}` resolves to {user}@{hostname}:{port} ({}{pin_note})",
+                        counted(
+                            parsed.identity_files.len(),
+                            "identity file",
+                            "identity files"
+                        )
                     ),
                 )
                 .with_details(details.into_value()),

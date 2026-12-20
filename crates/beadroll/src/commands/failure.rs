@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_core::code::Code;
+use beadroll_core::code::{Code, RetryPolicy};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::{Rename, State};
@@ -114,6 +114,14 @@ impl Failure {
 
     pub(crate) fn retryable(&self) -> Option<Retryability> {
         self.meta.as_deref().and_then(|m| m.retryable)
+    }
+
+    pub(crate) fn is_retryable(&self) -> bool {
+        match self.retryable() {
+            Some(Retryability::Retryable) => true,
+            Some(Retryability::NotRetryable) => false,
+            None => self.code.spec().retryability == RetryPolicy::Always,
+        }
     }
 
     pub(crate) fn hint(&self) -> Option<&str> {

@@ -40,11 +40,11 @@ pub(crate) use queue::pending;
 pub(crate) use read::read;
 pub(crate) use types::{
     AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs,
-    DoctorArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs,
-    LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PostArgs,
-    PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs,
-    RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
-    StatusTransitionArgs, StreamMode, SyncArgs, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
+    FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs,
+    LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PostArgs, PrimeArgs,
+    PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs, RekeyArgs,
+    ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard, StatusTransitionArgs,
+    StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
 pub(crate) use write::{post, reply, update_awaiting};
@@ -261,6 +261,29 @@ impl BoardScope {
     }
 }
 
+fn joined_boards(
+    ctx: &BoardContext,
+) -> Result<impl ExactSizeIterator<Item = (String, Result<SelectedBoard, Failure>)> + '_, Failure> {
+    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+    if registry.boards.is_empty() {
+        return Err(Failure::new(
+            Code::NotJoined,
+            "no boards joined; run `bead board init --remote URL` or `bead board join REMOTE`",
+        ));
+    }
+    Ok(registry.boards.into_iter().map(move |(alias, entry)| {
+        let board = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)
+            .map(|store| SelectedBoard {
+                alias: alias.clone(),
+                entry,
+                store,
+                machine_handle: registry.handle.clone(),
+            })
+            .map_err(Failure::from);
+        (alias, board)
+    }))
+}
+
 pub(crate) fn select_boards(
     ctx: &BoardContext,
     select: &BoardSelect,
@@ -273,28 +296,17 @@ pub(crate) fn select_boards(
             warnings: Vec::new(),
         }),
         BoardSelect::All => {
-            let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
-            if registry.boards.is_empty() {
-                return Err(Failure::new(
-                    Code::NotJoined,
-                    "no boards joined; run `bead board init --remote URL` or `bead board join REMOTE`",
-                ));
-            }
-            let mut boards = Vec::with_capacity(registry.boards.len());
+            let joined = joined_boards(ctx)?;
+            let mut boards = Vec::with_capacity(joined.len());
             let mut skipped = Vec::new();
             let mut warnings = Vec::new();
             let mut first_err: Option<Failure> = None;
-            for (alias, entry) in registry.boards {
-                match BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation) {
-                    Ok(store) => boards.push(SelectedBoard {
-                        alias,
-                        entry,
-                        store,
-                        machine_handle: registry.handle.clone(),
-                    }),
+            for (alias, board) in joined {
+                match board {
+                    Ok(selected) => boards.push(selected),
                     Err(err) => record_skipped_board(
                         &alias,
-                        err.into(),
+                        err,
                         BoardScope::Multi,
                         &mut skipped,
                         &mut warnings,

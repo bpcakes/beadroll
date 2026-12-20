@@ -139,13 +139,19 @@ const BOARD_LEAVE: &[ArgSpec] = &[
         .help("delete even if unpublished segments or recovery artifacts exist"),
 ];
 
-const BOARD_SYNC: &[ArgSpec] = &[BOARD_OPT];
+const BOARD_SYNC: &[ArgSpec] = &[
+    BOARD_OPT_MULTI,
+    ALL_BOARDS_FLAG.help("sync every joined board and report failures after trying each one"),
+];
 
 const BOARD_REKEY: &[ArgSpec] = &[BOARD_OPT, FORCE_FLAG];
 
 const BOARD_WHOAMI: &[ArgSpec] = &[BOARD_OPT, AS_OPT];
 
-const BOARD_DOCTOR: &[ArgSpec] = &[BOARD_OPT];
+const BOARD_DOCTOR: &[ArgSpec] = &[
+    BOARD_OPT_MULTI,
+    ALL_BOARDS_FLAG.help("check every joined board and summarize overall health"),
+];
 
 const BOARD_ONBOARD: &[ArgSpec] = &[opt(&["--agent"], "agent")
     .choices(BOARD_AGENTS)
@@ -286,7 +292,11 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BoardCommand::Config,
         "inspect or update board handles, default alias, or SSH command",
         BOARD_CONFIG,
-    ),
+    )
+    .epilog(&[crate::cli::layout::Block::Text(
+        "BEAD_BOARD selects the board for SSH settings. Handle changes are machine-wide unless \
+         you pass --board ALIAS. When BEAD_BOARD is set, pass --board to update both together.",
+    )]),
     sub(
         BoardCommand::List,
         "list joined boards (and retained stores with --all)",
@@ -317,7 +327,10 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BoardCommand::Doctor,
         "diagnose board store health, clock skew, and detached SSH configuration",
         BOARD_DOCTOR,
-    ),
+    )
+    .epilog(&[crate::cli::layout::Block::Text(
+        "Completed reports exit 0 even if unhealthy. Check the verdict or the JSON healthy field.",
+    )]),
     sub(
         BoardCommand::Onboard,
         "print hands-off board setup snippets and sandbox hints for coding agents",

@@ -1,6 +1,7 @@
 mod config_sync;
 mod config_updates;
 mod doctor;
+mod multi;
 
 use std::ffi::OsStr;
 

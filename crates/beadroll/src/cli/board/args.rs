@@ -13,10 +13,10 @@ use super::duration::parse_hook;
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
-    BoardAgent, BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs, FieldChange, HookArgs,
-    InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs,
-    ListScope, OnboardArgs, PendingArgs, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs,
-    RekeyArgs, SyncArgs, WhoamiArgs,
+    BoardAgent, BoardSelect, ChannelsArgs, ConfigArgs, FieldChange, HookArgs, InboxAdvance,
+    InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope,
+    OnboardArgs, PendingArgs, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs, RekeyArgs,
+    WhoamiArgs,
 };
 
 pub(super) fn utf8(value: &OsStr, label: &str) -> Result<String, Failure> {
@@ -193,12 +193,6 @@ pub(super) fn leave(ns: &Namespace) -> Result<LeaveArgs, Failure> {
     Ok(LeaveArgs { target, mode })
 }
 
-pub(super) fn sync(ns: &Namespace) -> Result<SyncArgs, Failure> {
-    Ok(SyncArgs {
-        board: opt_text(ns, "board", "--board")?,
-    })
-}
-
 pub(super) fn rekey(ns: &Namespace) -> Result<RekeyArgs, Failure> {
     Ok(RekeyArgs {
         board: opt_text(ns, "board", "--board")?,
@@ -210,12 +204,6 @@ pub(super) fn whoami(ns: &Namespace) -> Result<WhoamiArgs, Failure> {
     Ok(WhoamiArgs {
         board: opt_text(ns, "board", "--board")?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
-    })
-}
-
-pub(super) fn doctor(ns: &Namespace) -> Result<DoctorArgs, Failure> {
-    Ok(DoctorArgs {
-        board: opt_text(ns, "board", "--board")?,
     })
 }
 

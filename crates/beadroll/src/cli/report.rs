@@ -1,11 +1,11 @@
-use beadroll_core::code::{Code, RetryPolicy};
+use beadroll_core::code::Code;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::text::json_text_bytes;
 
 use super::OutputMode;
 use super::output::{BoundedStderr, Stream, emit};
 use super::paint::{self, Color};
-use crate::commands::{ExitKind, Failure, Line, Retryability, Tone};
+use crate::commands::{ExitKind, Failure, Line, Tone};
 
 fn message_fields(failure: &Failure) -> Fields {
     let message = failure
@@ -43,11 +43,7 @@ pub(crate) fn warn(failure: &Failure, output: OutputMode, color_mode: Color) {
 
 pub(super) fn json_error(failure: &Failure) -> String {
     let spec = failure.code.spec();
-    let retryable = match failure.retryable() {
-        Some(Retryability::Retryable) => true,
-        Some(Retryability::NotRetryable) => false,
-        None => spec.retryability == RetryPolicy::Always,
-    };
+    let retryable = failure.is_retryable();
     let hint = failure.hint().unwrap_or(spec.default_hint);
     let render = |details: Option<&Value>| {
         let error = message_fields(failure)

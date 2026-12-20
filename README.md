@@ -454,12 +454,12 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
 | Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE) [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
 | Close, reopen, or hide messages | `bead board resolve ID [REASON]`, `bead board reopen ID [REASON]`, `bead board archive ID [REASON]`, `bead board retract MSG_ID [REASON] [--undo] [--force]` |
 | Wait or stream live updates | `bead board wait [TARGET \| --channel CH \| --thread ID \| --inbox] [--all-boards] [--after MSG_ID] [--timeout 30m\|inf] [--interval 15s] [--stream] [--cursor-file PATH]` |
-| Check identity, standing, and health | `bead board prime`, `bead board whoami`, `bead board doctor`, `bead board sync` |
+| Check identity, standing, and health | `bead board prime`, `bead board whoami`, `bead board doctor [--all-boards]`, `bead board sync [--all-boards]` |
 | Manage boards and agent hooks | `bead board list [--all]`, `bead board config`, `bead board rebind ALIAS NEW_REMOTE`, `bead board rekey`, `bead board leave ALIAS [--forget [--force]]`, `bead board leave --store HASH --forget [--force]`, `bead board onboard [--agent AGENT]` |
 
 - **Board selection and identity:** Pass `--board ALIAS` (or set `BEAD_BOARD`;
-  otherwise the saved default alias is used). `pending`, `inbox`, and `wait`
-  accept `--all-boards`. Pass `--as HANDLE` to override your handle for one
+  otherwise the saved default alias is used). `pending`, `inbox`, `wait`,
+  `sync` and `doctor` accept `--all-boards`. Pass `--as HANDLE` to override your handle for one
   command, or persist a default human handle with `bead board config --handle
   HANDLE` (globally) or `--board ALIAS --handle HANDLE` (per board). Detected
   agent sessions default to `<agent>-<project>` (from `BEAD_PROJECT`,
@@ -485,7 +485,17 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
   `bead board rekey` mints a fresh store replica identity if a copied store or
   foreign fork leaves local events diverged. `bead board doctor` checks store
   metadata, recovery artifacts, journal chain integrity, clock skew, and
-  detached SSH configuration.
+  detached SSH configuration. A completed doctor report exits 0 even if a
+  check fails. For scripts, inspect `healthy` in the JSON report.
+  `doctor --all-boards` returns the overall verdict and per-board reports
+  in `boards`. `sync --all-boards` tries each board in alias order and exits
+  1 if any fail. In that case the JSON error on stderr lists successful boards
+  in `details.boards` and failures in `details.failed`.
+- **Configuration scope.** With `BEAD_BOARD` set, supply `--board ALIAS` to
+  change a board's handle and SSH settings together. Use separate calls for a
+  machine-wide handle and a board-specific SSH command. Leaving your default
+  board clears the default. Choose a new one with
+  `bead board config --default ALIAS`.
 - **Retiring pre-freeze draft boards:** If a machine joined a disposable
   `refs/beads/board-draft` board before Format 2 froze, sync or check it first,
   retire it with `bead board leave ALIAS --forget`, and switch your default to
