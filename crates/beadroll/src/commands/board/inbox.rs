@@ -258,9 +258,7 @@ fn inbox_hint(
     }
     let hint = match args.advance {
         InboxAdvance::Peek => {
-            let next = if args.limit.reached(plan.items.len())
-                && !plan.items.iter().any(|i| i.truncated)
-            {
+            let next = if plan.limited_by_count {
                 format!("Run `{rerun} --peek --limit 0` to remove the item limit.")
             } else {
                 "The 32 KiB body budget was reached. Remove --peek when ready to mark these items as read.".to_owned()

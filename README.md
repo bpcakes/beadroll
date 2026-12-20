@@ -467,6 +467,14 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
   humans, explicit identities (`--as`, `--actor`, `BEAD_ACTOR`), and
   sessionless agents share handle-based cursors (`bead board whoami` reports
   your resolved handle and ownership mode).
+- **Previews and limits.** Human `read` lists and `pending` show up to 120
+  terminal columns of the first line. Read a thread for the full text or use
+  `--json` for complete list bodies. A list shows the 20 most recently active
+  threads by default. A single thread shows all messages in order, starting
+  with the oldest even when you pass `--limit N`. Use `--limit 0` for all.
+  The inbox has a separate 32 KiB body budget. If the first message exceeds
+  it, its preview ends before the first grapheme that would exceed the budget.
+  Use `bead board read --thread ID` to see the rest.
 - **Read-only pulls, `--local`, and `--offline`:** Read commands (`pending`,
   `inbox`, `read`, `channels`, `prime`, `wait`) are pull-only and keep read
   cursors strictly local under `$BEAD_HOME/.boards/.../cursors/` so reading

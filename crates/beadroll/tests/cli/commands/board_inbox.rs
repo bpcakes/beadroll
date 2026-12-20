@@ -196,6 +196,42 @@ fn assert_truncated_inbox_preview(cli: &BoardCli<'_>, tid: &str) {
 }
 
 #[test]
+fn inbox_peek_only_recommends_a_higher_limit_if_the_next_body_fits() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-inbox-count-and-bytes");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "team", "team", "msg");
+    std::fs::write(cli.work.join("body"), "x".repeat(32 * 1024)).unwrap();
+    let post = cli.expect_json([
+        "board",
+        "post",
+        "team",
+        "--file",
+        "body",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    cli.expect_json([
+        "board",
+        "reply",
+        post["id"].as_str().unwrap(),
+        "more",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    let inbox = ["board", "inbox", "--as", "bob", "--peek", "--local"];
+    let preview = cli.run(inbox.into_iter().chain(["--limit", "1"]));
+    preview.assert_ok();
+    assert!(preview.stdout.contains("32 KiB body budget"));
+    assert!(!preview.stdout.contains("--limit 0"));
+    let unlimited = cli.expect_json(inbox.into_iter().chain(["--limit", "0"]));
+    assert_eq!(unlimited["delivered"].as_i64(), Some(1));
+    assert_eq!(unlimited["has_more"], Json::Bool(true));
+}
+
+#[test]
 fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-delivery");

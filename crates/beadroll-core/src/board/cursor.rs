@@ -171,6 +171,7 @@ pub struct InboxPlan {
     pub items: Vec<InboxItem>,
     pub total_unseen: usize,
     pub has_more: bool,
+    pub limited_by_count: bool,
     pub deltas: BTreeMap<String, BoardInboxDelta>,
 }
 
