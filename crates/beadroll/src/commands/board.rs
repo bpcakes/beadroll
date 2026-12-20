@@ -12,6 +12,7 @@ mod overview;
 mod preview;
 mod queue;
 mod read;
+mod requests;
 mod types;
 mod wait;
 mod write;

@@ -13,6 +13,7 @@ mod projection;
 mod reattach;
 mod registry;
 mod rekey;
+mod requests;
 mod staging;
 mod sweep;
 mod wait_cursor;
@@ -64,6 +65,7 @@ pub use rekey::{
     bounded_board_archive_base, has_pending_rekey_in_dir, recover_rekey_locked,
     rekey_cleanup_dir_name, rekey_stage_dir_name, stage_rekey_locked,
 };
+pub use requests::{BoardRequestScope, BoardRequestTokens};
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 pub use wait_cursor::{LockedCursorFile, PinnedCursorDir};
 

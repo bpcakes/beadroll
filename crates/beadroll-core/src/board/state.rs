@@ -324,6 +324,17 @@ impl BoardProjection {
             })
     }
 
+    /// Retracted message operations can affect handoffs again after an undo.
+    pub fn retracted_handoffs<'a>(
+        &'a self,
+        thread: &'a BoardThread,
+    ) -> impl Iterator<Item = &'a AwaitOpRecord> {
+        thread.await_ops.iter().filter(|op| {
+            self.message(op.event_id)
+                .is_some_and(BoardMessage::is_retracted)
+        })
+    }
+
     pub fn pending_for(&self, handle: &str) -> Vec<PendingItem> {
         let mut items = Vec::new();
         for (&thread_uid, thread) in &self.threads {

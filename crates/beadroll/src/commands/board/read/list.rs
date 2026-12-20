@@ -1,8 +1,8 @@
-use beadroll_core::board::{BoardProjection, BoardThread, ThreadStatus};
+use beadroll_core::board::{BoardThread, ThreadStatus};
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
-use super::{limit_notice, thread_latest_at_ms};
+use super::{RequestViewer, limit_notice, thread_latest_at_ms};
 use crate::commands::board::preview::{first_line_preview, kind_tone};
 use crate::commands::board::{ListScope, ReadSnapshot, display_thread_id};
 use crate::commands::{Line, Reply, Tone, counted};
@@ -11,7 +11,7 @@ const DEFAULT_READ_LIST_LIMIT: usize = 20;
 
 pub(super) struct ThreadListQuery<'a> {
     pub(super) channel: Option<&'a str>,
-    pub(super) viewer: Option<&'a str>,
+    pub(super) viewer: Option<&'a RequestViewer>,
     pub(super) kinds: &'a [String],
     pub(super) scope: ListScope,
     pub(super) limit: Option<usize>,
@@ -22,7 +22,6 @@ pub(super) fn render_thread_list(
     snap: &ReadSnapshot,
     query: ThreadListQuery<'_>,
 ) -> Reply {
-    let prefix = snap.binding.prefix.as_str();
     let projection = &snap.projection;
     let mut matched: Vec<(&BoardThread, u64)> = Vec::new();
     for (&uid, thread) in projection.threads() {
@@ -60,8 +59,7 @@ pub(super) fn render_thread_list(
     let mut lines = Vec::new();
     for &(thread, latest_at_ms) in shown {
         thread_values.push(push_thread_summary(
-            projection,
-            prefix,
+            snap,
             thread,
             latest_at_ms,
             query.viewer,
@@ -95,13 +93,14 @@ pub(super) fn render_thread_list(
 }
 
 fn push_thread_summary(
-    projection: &BoardProjection,
-    prefix: &str,
+    snap: &ReadSnapshot,
     thread: &BoardThread,
     latest_at_ms: u64,
-    viewer: Option<&str>,
+    viewer: Option<&RequestViewer>,
     lines: &mut Vec<Line>,
 ) -> Value {
+    let projection = &snap.projection;
+    let prefix = snap.binding.prefix.as_str();
     let short_id = display_thread_id(projection, prefix, thread.uid);
     let root_retracted = projection.root_retracted(thread.uid);
     let root = projection.message(thread.uid);
@@ -153,6 +152,10 @@ fn push_thread_summary(
     row = row.with_some(
         "awaiting_you",
         super::mark_viewer(&mut line, &awaiting, viewer),
+    );
+    row = row.with_some(
+        "requests",
+        viewer.map(|viewer| viewer.read_requests(snap, thread, None)),
     );
     lines.push(line);
 

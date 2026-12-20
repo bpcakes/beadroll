@@ -193,7 +193,7 @@ const BOARD_PENDING: &[ArgSpec] = &[
         .append()
         .metavar("KIND")
         .help("filter pending threads by kind (repeat or use commas)"),
-    FIELDS.help("keep only these JSON fields per pending item (repeat or use commas)"),
+    FIELDS.help("keep JSON fields per item (repeat or use commas). Select requests for handoffs, source message UIDs and review tokens"),
     LOCAL_FLAG,
 ];
 
@@ -239,7 +239,7 @@ const BOARD_READ: &[ArgSpec] = &[
         .help("read one thread by short id or UUID"),
     BOARD_OPT,
     AS_OPT
-        .help("highlight requests awaiting this lowercase handle and include awaiting_you in JSON"),
+        .help("highlight requests awaiting this lowercase handle and include awaiting_you and requests in JSON"),
     opt(&["--kind"], "kind")
         .append()
         .metavar("KIND")

@@ -281,6 +281,13 @@ fn retracting_earlier_answer_preserves_q_return_via_later_answer_and_supports_un
         Some("wrong answer"),
     ));
     let after_ret = assert_all_orders_converge(&events);
+    assert_eq!(
+        after_ret
+            .retracted_handoffs(after_ret.thread(t).unwrap())
+            .map(|op| op.event_id)
+            .collect::<Vec<_>>(),
+        [x]
+    );
     assert!(after_ret.thread(t).unwrap().awaiting.explicit.is_empty());
     assert!(after_ret.thread(t).unwrap().awaiting.auto["q"].contains_key(&y));
     assert!(after_ret.thread(t).unwrap().awaiting.auto["r"].contains_key(&y));
@@ -294,6 +301,12 @@ fn retracting_earlier_answer_preserves_q_return_via_later_answer_and_supports_un
         None,
     ));
     let after_undo = assert_all_orders_converge(&events);
+    assert!(
+        after_undo
+            .retracted_handoffs(after_undo.thread(t).unwrap())
+            .next()
+            .is_none()
+    );
     assert!(after_undo.thread(t).unwrap().awaiting.auto["q"].contains_key(&x));
     assert!(!after_undo.thread(t).unwrap().awaiting.auto["q"].contains_key(&y));
     assert!(after_undo.thread(t).unwrap().awaiting.auto["r"].contains_key(&y));

@@ -213,7 +213,9 @@ pub(crate) fn run(
         BoardCommand::Doctor => {
             call.execute(|ctx| board::doctor(ctx, args::parse_board_select(ns)?))
         }
-        BoardCommand::Pending => call.execute(|ctx| board::pending(ctx, args::pending(ns)?)),
+        BoardCommand::Pending => {
+            call.execute(|ctx| board::pending(ctx, args::pending(ns)?, output_mode))
+        }
         BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
         BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),
         BoardCommand::Channels => call.execute(|ctx| board::channels(ctx, args::channels(ns)?)),

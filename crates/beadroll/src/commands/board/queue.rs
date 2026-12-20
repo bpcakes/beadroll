@@ -6,12 +6,12 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
 use super::preview::{first_line_preview, kind_tone};
-use super::read::read_for_caller;
+use super::requests::{RequestViewer, read_for_viewer};
 use super::{
-    BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PullFallbackNotice,
-    ReadSnapshot, display_thread_id, record_skipped_board, select_boards, u64_value,
+    BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, ReadSnapshot,
+    display_thread_id, record_skipped_board, select_boards, u64_value,
 };
-use crate::commands::{Failure, Line, Reply, Tone, counted};
+use crate::commands::{Failure, Line, OutputMode, Reply, Tone, counted};
 
 struct PendingRow {
     board: String,
@@ -23,6 +23,7 @@ struct PendingRow {
     status: &'static str,
     earliest_at_ms: u64,
     requesters: Vec<String>,
+    requests: Vec<Value>,
     handoffs: &'static [&'static str],
     author: Option<String>,
     body: Option<String>,
@@ -39,12 +40,12 @@ fn handoffs_for(answer_kind: Option<AwaitAnswerKind>) -> &'static [&'static str]
 fn collect_board_pending(
     alias: &str,
     snap: &ReadSnapshot,
-    handle: &str,
+    viewer: &RequestViewer,
     kinds: &[String],
     rows: &mut Vec<PendingRow>,
 ) {
     let prefix = snap.binding.prefix.as_str();
-    for item in snap.projection.pending_for(handle) {
+    for item in snap.projection.pending_for(viewer.handle()) {
         if !kinds.is_empty() && !kinds.contains(&item.kind.to_ascii_lowercase()) {
             continue;
         }
@@ -71,6 +72,7 @@ fn collect_board_pending(
             status: thread.status().as_str(),
             earliest_at_ms: item.earliest_at_ms,
             requesters,
+            requests: viewer.values(&snap.projection, thread, &item.actionable.tags),
             handoffs: handoffs_for(item.actionable.answer_kind),
             author: root.map(|m| m.actor.name.clone()),
             body: root.and_then(|m| m.visible_body()).map(str::to_owned),
@@ -82,6 +84,7 @@ fn collect_board_pending(
 pub(crate) fn pending(
     ctx: &BoardContext,
     args: PendingArgs,
+    output: OutputMode,
 ) -> Result<BoardCommandOutput, Failure> {
     let selected = select_boards(ctx, &args.select)?;
     let scope = selected.scope;
@@ -94,14 +97,8 @@ pub(crate) fn pending(
     let mut first_err: Option<Failure> = None;
 
     for board in &selected.boards {
-        let loaded = read_for_caller(
-            ctx,
-            board,
-            args.pull,
-            args.as_handle.as_deref(),
-            PullFallbackNotice::Detailed,
-        );
-        let (snap, identity) = match loaded {
+        let loaded = read_for_viewer(ctx, board, args.pull, args.as_handle.as_deref(), output);
+        let (snap, viewer) = match loaded {
             Ok(inputs) => inputs,
             Err(err) => {
                 record_skipped_board(
@@ -121,15 +118,9 @@ pub(crate) fn pending(
         warnings.extend(snap.warnings.iter().cloned());
         board_names.push(board.alias.clone());
         if scope == BoardScope::Single {
-            single_handle = Some(identity.actor.name.clone());
+            single_handle = Some(viewer.handle().to_owned());
         }
-        collect_board_pending(
-            &board.alias,
-            &snap,
-            &identity.actor.name,
-            &args.kinds,
-            &mut rows,
-        );
+        collect_board_pending(&board.alias, &snap, &viewer, &args.kinds, &mut rows);
     }
 
     if board_names.is_empty()
@@ -147,7 +138,7 @@ pub(crate) fn pending(
     });
 
     let reply = render_pending_reply(
-        &rows,
+        rows,
         scope,
         board_names,
         single_handle.as_deref(),
@@ -158,16 +149,15 @@ pub(crate) fn pending(
 }
 
 fn render_pending_reply(
-    rows: &[PendingRow],
+    rows: Vec<PendingRow>,
     scope: BoardScope,
     board_names: Vec<String>,
     single_handle: Option<&str>,
     freshness: Freshness,
     skipped: &[super::SkippedBoard],
 ) -> Reply {
-    let item_values: Vec<Value> = rows.iter().map(row_to_value).collect();
     let mut lines = Vec::new();
-    for row in rows {
+    for row in &rows {
         push_row_lines(row, scope, &mut lines);
     }
     if lines.is_empty() {
@@ -178,14 +168,16 @@ fn render_pending_reply(
         lines.push(Line::from(msg));
     }
 
+    let count = rows.len();
+    let item_values: Vec<Value> = rows.into_iter().map(row_to_value).collect();
     let fields = Fields::new()
         .with("items", item_values)
-        .with("count", rows.len() as i64)
+        .with("count", count as i64)
         .with("stale", freshness.is_stale());
     scope.reply(fields, lines, board_names, single_handle, skipped)
 }
 
-fn row_to_value(row: &PendingRow) -> Value {
+fn row_to_value(row: PendingRow) -> Value {
     let handoffs: Vec<Value> = row.handoffs.iter().copied().map(Value::from).collect();
     Fields::new()
         .with("board", row.board.as_str())
@@ -196,7 +188,8 @@ fn row_to_value(row: &PendingRow) -> Value {
         .with("status", row.status)
         .with("earliest_at_ms", u64_value(row.earliest_at_ms))
         .with("earliest_at", event_time(row.earliest_at_ms))
-        .with("requesters", row.requesters.clone())
+        .with("requesters", row.requesters)
+        .with("requests", row.requests)
         .with("handoffs", handoffs)
         .with("replies", row.replies as i64)
         .with("body", row.body.as_deref().map_or(Value::Null, Value::from))
