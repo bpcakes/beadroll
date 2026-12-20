@@ -111,7 +111,7 @@ pub(crate) fn update_awaiting(
         "publication",
         publication_name(executed.outcome.publication),
     );
-    Ok(BoardCommandOutput::with_warnings(
+    Ok(BoardCommandOutput::with_notices(
         Reply::new(fields.into_value(), vec![line]),
         warnings,
     ))

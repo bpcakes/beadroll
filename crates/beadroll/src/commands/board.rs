@@ -54,9 +54,15 @@ use super::{ExitKind, Failure, Line, Outcome, Reply, Streamed};
 const READ_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
+pub(crate) enum BoardWarnings {
+    Failures(Vec<Failure>),
+    Unpublished(String),
+}
+
+#[derive(Debug)]
 pub(crate) struct BoardCommandOutput {
     pub(crate) outcome: Outcome,
-    pub(crate) warnings: Vec<Failure>,
+    pub(crate) warnings: BoardWarnings,
     pub(crate) output_deadline: Deadline,
 }
 
@@ -66,6 +72,10 @@ impl BoardCommandOutput {
     }
 
     pub(crate) fn with_warnings(reply: Reply, warnings: Vec<Failure>) -> Self {
+        Self::with_notices(reply, BoardWarnings::Failures(warnings))
+    }
+
+    fn with_notices(reply: Reply, warnings: BoardWarnings) -> Self {
         Self {
             outcome: Outcome::Structured(reply),
             warnings,
@@ -85,7 +95,7 @@ impl BoardCommandOutput {
     pub(crate) fn stream(streamed: Streamed, warnings: Vec<Failure>) -> Self {
         Self {
             outcome: Outcome::Stream(streamed),
-            warnings,
+            warnings: BoardWarnings::Failures(warnings),
             output_deadline: Deadline::Never,
         }
     }
@@ -325,7 +335,7 @@ fn redact_prime_failure(alias: &str, err: beadroll_sync::Error) -> Failure {
     let mut redacted = Failure::new(
         raw.code,
         format!(
-            "board {alias} could not be refreshed ({}); run `bead board doctor --board {alias}` or `bead board sync --board {alias}`",
+            "board {alias} could not be refreshed ({})",
             raw.code.as_str()
         ),
     )

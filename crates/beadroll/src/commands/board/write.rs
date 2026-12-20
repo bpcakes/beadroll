@@ -22,8 +22,8 @@ pub(super) use super::read::{
     resolve_thread_id_or_fail as resolve_thread_in_tx,
 };
 use super::{
-    BoardCommandOutput, BoardContext, PostArgs, ReplyArgs, SelectedBoard, derive_identity,
-    display_message_id, display_thread_id, publication_name, select_board,
+    BoardCommandOutput, BoardContext, BoardWarnings, PostArgs, ReplyArgs, SelectedBoard,
+    derive_identity, display_message_id, display_thread_id, publication_name, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -139,7 +139,7 @@ pub(super) fn execute_board_write<T>(
 }
 
 impl<T> ExecutedBoardWrite<T> {
-    pub(super) fn warnings(&self) -> Vec<Failure> {
+    pub(super) fn warnings(&self) -> BoardWarnings {
         let alias = &self.selected.alias;
         let outcome = &self.outcome;
         let change = if outcome.event_id.is_some() {
@@ -150,16 +150,19 @@ impl<T> ExecutedBoardWrite<T> {
 
         let messages = warning_messages(alias, change, outcome.publication, &outcome.warnings);
         if messages.is_empty() {
-            return Vec::new();
+            return BoardWarnings::Failures(Vec::new());
         }
 
         let code = outcome
             .publish_error
             .as_ref()
             .map(beadroll_sync::Error::code)
-            .or_else(|| outcome.warnings.first().map(|w| w.code))
-            .unwrap_or(Code::Unpublished);
-        vec![Failure::new(code, messages.join("; "))]
+            .or_else(|| outcome.warnings.first().map(|w| w.code));
+        let message = messages.join("; ");
+        match code {
+            Some(code) => BoardWarnings::Failures(vec![Failure::new(code, message)]),
+            None => BoardWarnings::Unpublished(message),
+        }
     }
 }
 
@@ -228,8 +231,8 @@ fn emitted_message<T>(outcome: &BoardWriteOutcome<T>) -> Result<(Fields, Line), 
     Ok((fields, Line::toned(Tone::Plain, id)))
 }
 
-fn message_reply(fields: Fields, line: Line, warnings: Vec<Failure>) -> BoardCommandOutput {
-    BoardCommandOutput::with_warnings(
+fn message_reply(fields: Fields, line: Line, warnings: BoardWarnings) -> BoardCommandOutput {
+    BoardCommandOutput::with_notices(
         Reply::new(fields.into_value(), vec![line]).first_line_alone(),
         warnings,
     )

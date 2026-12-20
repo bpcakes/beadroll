@@ -317,12 +317,6 @@ const THREAD_NOT_FOUND: CodeSpec = input_and_env(
     "no board thread matches the requested ID",
     "list board channels or threads with `bead board channels` or `bead board read`",
 );
-const UNPUBLISHED: CodeSpec = input_and_env(
-    Code::Unpublished,
-    18,
-    "local board changes still need publication (warning only)",
-    "run `bead board sync --board ALIAS` without repeating the write",
-);
 const CONFIG: CodeSpec = stop_and_ask(
     Code::Config,
     0,
@@ -412,7 +406,6 @@ impl Code {
             Code::SyncRepoDamaged => SYNC_REPO_DAMAGED,
             Code::ThreadNotFound => THREAD_NOT_FOUND,
             Code::Timeout => TIMEOUT,
-            Code::Unpublished => UNPUBLISHED,
             Code::Unresolved => UNRESOLVED,
             Code::Usage => USAGE,
             Code::Validation => VALIDATION,

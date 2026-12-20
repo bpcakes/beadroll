@@ -24,6 +24,17 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
     for args in [&["board", "prime"][..], &["board", "prime", "--json"][..]] {
         let failed = cli.human_cmd(&path_env, args).run();
         failed.assert_exit(1);
+        for action in [
+            "bead board doctor --board team",
+            "bead board sync --board team",
+        ] {
+            assert_eq!(
+                failed.stderr.matches(action).count(),
+                1,
+                "{}",
+                failed.stderr
+            );
+        }
         assert!(
             !failed.stdout.contains(remote_sentinel) && !failed.stderr.contains(remote_sentinel),
             "prime leaked remote sentinel on hard error: stdout={} stderr={}",

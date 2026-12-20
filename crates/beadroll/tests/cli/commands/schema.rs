@@ -431,7 +431,6 @@ fn schema_exports_all_board_error_codes_in_wire_order_and_resolves_board_help() 
         "MESSAGE_NOT_FOUND",
         "NOT_JOINED",
         "THREAD_NOT_FOUND",
-        "UNPUBLISHED",
     ] {
         let entry = json_find(&doc["error_codes"], "code", name);
         assert_eq!(entry["retryability"].as_str(), Some("never"), "{entry:?}");

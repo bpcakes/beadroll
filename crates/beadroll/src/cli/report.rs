@@ -19,20 +19,38 @@ fn message_fields(failure: &Failure) -> Fields {
 }
 
 pub(crate) fn json_warning(failure: &Failure) -> String {
-    let body = Fields::new()
-        .with("warning", message_fields(failure))
-        .into_value();
+    warning_envelope(message_fields(failure))
+}
+
+fn warning_envelope(fields: Fields) -> String {
+    let body = Fields::new().with("warning", fields).into_value();
     json::write(&body, Format::ASCII).unwrap_or_default()
+}
+
+fn human_warning(message: impl Into<String>, color_mode: Color) -> String {
+    let line = Line::toned(Tone::Warning, "Warning:")
+        .with(Tone::Plain, " ")
+        .with(Tone::Plain, message);
+    paint::render_all(&[line], color_mode)
+}
+
+pub(super) fn warn_unpublished(message: &str, output: OutputMode, color_mode: Color) {
+    let text = match output {
+        OutputMode::Json => warning_envelope(
+            Fields::new()
+                .with("code", "UNPUBLISHED")
+                .with("message", message),
+        ),
+        OutputMode::Human => human_warning(message, color_mode),
+    };
+    let _ = emit(&text, Stream::Stderr);
 }
 
 pub(crate) fn format_warning(failure: &Failure, output: OutputMode, color_mode: Color) -> String {
     if output == OutputMode::Json {
         json_warning(failure)
     } else {
-        let line = Line::toned(Tone::Warning, "Warning:")
-            .with(Tone::Plain, " ")
-            .with(Tone::Plain, failure.printed());
-        paint::render_all(&[line], color_mode)
+        human_warning(failure.printed(), color_mode)
     }
 }
 

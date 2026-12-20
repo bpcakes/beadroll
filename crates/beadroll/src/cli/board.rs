@@ -14,7 +14,7 @@ use beadroll_store::{Settings, TerminalPresence};
 use super::output::{self, BoundedStderr, Unwritten};
 use super::paint::Colors;
 use super::parse::{Globals, Namespace, Page, Parsed};
-use super::report::warn;
+use super::report::{warn, warn_unpublished};
 use super::spec::{
     BoardCommand, COMMANDS, CommandId, CommandSpec, FreeCommand, TokenLookup,
     resolve_command_tokens_in,
@@ -289,11 +289,19 @@ fn emit_board_output(
     colors: Colors,
     limits: Option<&beadroll_git::Env>,
 ) -> Result<Option<Printed>, Failure> {
-    let mut bounded = limits.map(|env| BoundedStderr::new(env.clone(), output_mode, colors.stderr));
-    for warning in &output.warnings {
-        match &mut bounded {
-            Some(writer) => writer.warn(warning),
-            None => warn(warning, output_mode, colors.stderr),
+    match output.warnings {
+        board::BoardWarnings::Unpublished(message) => {
+            warn_unpublished(&message, output_mode, colors.stderr);
+        }
+        board::BoardWarnings::Failures(warnings) => {
+            let mut bounded =
+                limits.map(|env| BoundedStderr::new(env.clone(), output_mode, colors.stderr));
+            for warning in &warnings {
+                match &mut bounded {
+                    Some(writer) => writer.warn(warning),
+                    None => warn(warning, output_mode, colors.stderr),
+                }
+            }
         }
     }
     match output.outcome {
