@@ -122,6 +122,12 @@ fn board_doctor_checks_future_stamps_artifacts_ssh_g_and_scrubs_checkout_credent
     );
 
     let checkout_cfg = json_find(checks, "name", "checkout_config");
+    assert!(
+        checkout_cfg["message"]
+            .as_str()
+            .unwrap()
+            .contains("bead board config --board ops --ssh-command CMD")
+    );
     assert_eq!(
         checkout_cfg["status"].as_str(),
         Some("warn"),

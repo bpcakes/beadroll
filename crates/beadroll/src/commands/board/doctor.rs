@@ -127,7 +127,7 @@ fn inspect(
         &mut checks,
     );
     ssh::check_ssh_config(ctx, &binding, &mut checks)?;
-    ssh::check_checkout_config(ctx, &selected.store, &binding, &mut checks)?;
+    ssh::check_checkout_config(ctx, selected, &binding, &mut checks)?;
 
     Ok((binding, checks))
 }
@@ -183,7 +183,7 @@ fn check_meta_and_artifacts(
             if meta.published_state.is_none() && meta.last_sync.is_none() {
                 checks.push(CheckEntry::warn(
                     "meta",
-                    "meta.json has no recorded sync state yet; run `bead board sync`",
+                    format!("No sync state recorded in meta.json. Run `bead board sync --board {alias}`."),
                 ));
             } else if meta
                 .published_state

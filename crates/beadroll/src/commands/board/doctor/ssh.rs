@@ -12,7 +12,7 @@ use beadroll_git::{
 use beadroll_store::{BoardBinding, BoardStore};
 
 use super::CheckEntry;
-use crate::commands::board::BoardContext;
+use crate::commands::board::{BoardContext, SelectedBoard};
 use crate::commands::{Failure, counted};
 
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -252,7 +252,7 @@ fn detached_board_config_env(ctx: &BoardContext, store: &BoardStore) -> Env {
 
 pub(super) fn check_checkout_config(
     ctx: &BoardContext,
-    store: &BoardStore,
+    selected: &SelectedBoard,
     binding: &BoardBinding,
     checks: &mut Vec<CheckEntry>,
 ) -> Result<(), Failure> {
@@ -270,7 +270,7 @@ pub(super) fn check_checkout_config(
             return Ok(());
         }
     };
-    let detached_env = detached_board_config_env(ctx, store);
+    let detached_env = detached_board_config_env(ctx, &selected.store);
     let detached_entries = match query_effective_transport_config(&detached_env)? {
         ConfigQueryResult::Entries(entries) => entries,
         ConfigQueryResult::Unavailable(reason) => {
@@ -308,13 +308,17 @@ pub(super) fn check_checkout_config(
             .with("ssh_command_differs", ssh_differs)
             .with("url_rewrite_differences", url_rewrite_differences as i64)
             .into_value();
-        checks.push(
-            CheckEntry::warn(
-                "checkout_config",
-                "current checkout or includeIf Git config defines SSH or URL rewrite rules not active in detached boards; pin with `bead board config --ssh-command` or move to ~/.gitconfig",
-            )
-            .with_details(details),
-        );
+        let mut guidance = Vec::new();
+        if ssh_differs {
+            guidance.push(format!(
+                "The checkout SSH command differs. Pin a command with `bead board config --board {} --ssh-command CMD`.",
+                selected.alias
+            ));
+        }
+        if url_rewrite_differences > 0 {
+            guidance.push("Checkout URL rewrites differ from the detached board. Check your global Git configuration.".to_owned());
+        }
+        checks.push(CheckEntry::warn("checkout_config", guidance.join(" ")).with_details(details));
     }
     Ok(())
 }

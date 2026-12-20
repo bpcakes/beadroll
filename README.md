@@ -486,7 +486,9 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
   foreign fork leaves local events diverged. `bead board doctor` checks store
   metadata, recovery artifacts, journal chain integrity, clock skew, and
   detached SSH configuration. A completed doctor report exits 0 even if a
-  check fails. For scripts, inspect `healthy` in the JSON report.
+  check fails. For scripts, inspect `healthy` in the JSON report. Doctor
+  reports whether an SSH command is pinned and masks its value. Inspect the
+  command locally with `bead board config --board ALIAS`.
   `doctor --all-boards` returns the overall verdict and per-board reports
   in `boards`. `sync --all-boards` tries each board in alias order and exits
   1 if any fail. In that case the JSON error on stderr lists successful boards

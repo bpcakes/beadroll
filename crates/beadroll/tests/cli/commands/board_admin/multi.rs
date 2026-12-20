@@ -197,6 +197,30 @@ fn all_board_commands_honor_signals_while_opening_a_damaged_last_board() {
 }
 
 #[test]
+fn all_board_doctor_points_recovery_at_the_board_missing_metadata() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("recover-metadata");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "team", "team", "msg");
+    cli.init_named_board(&root, "ops", "ops", "msg");
+    let meta = cli
+        .store_path(&cli.board_dir_name("ops"))
+        .join(layout::META);
+    std::fs::remove_file(&meta).unwrap();
+    let report = cli.expect_json(["board", "doctor", "--all-boards"]);
+    let ops = json_find(&report["boards"], "alias", "ops");
+    let check = json_find(&ops["checks"], "name", "meta");
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .contains("bead board sync --board ops")
+    );
+    cli.run(["board", "sync", "--board", "ops"]).assert_ok();
+    assert!(meta.is_file());
+}
+
+#[test]
 fn doctor_reports_ssh_pins_without_exposing_private_arguments() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("doctor-ssh");
