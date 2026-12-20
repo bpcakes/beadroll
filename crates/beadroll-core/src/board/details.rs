@@ -1,3 +1,5 @@
+use unicode_width::UnicodeWidthChar as _;
+
 use super::BOARD_MAX_BODY_BYTES;
 use crate::json::{self, Format};
 use crate::text::is_terminal_control;
@@ -21,19 +23,19 @@ pub struct QuestionOption {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DetailsError {
-    #[error("supply 2 to {MAX_OPTIONS} options with --option KEY=LABEL")]
+    #[error("a question must have 2 to {MAX_OPTIONS} options")]
     Count,
     #[error("option keys must match [a-z][a-z0-9_-]{{0,31}}")]
     Key,
     #[error("duplicate option key {0:?}")]
     Duplicate(String),
-    #[error("each option needs a nonblank label of at most {MAX_LABEL_BYTES} UTF-8 bytes")]
+    #[error("each option needs a visible label of at most {MAX_LABEL_BYTES} UTF-8 bytes")]
     Label,
     #[error(
         "option labels cannot contain bidirectional controls, Unicode line separators, DEL or C1 controls"
     )]
     Control,
-    #[error("--recommend must name one of the supplied option keys")]
+    #[error("the recommendation must name one of the supplied option keys")]
     Recommendation,
     #[error("the message text already contains a board details block")]
     ExistingBlock,
@@ -50,8 +52,8 @@ fn valid_key(key: &str) -> bool {
 }
 
 impl MessageDetails {
-    fn validate(&self) -> Result<(), DetailsError> {
-        if !(2..=MAX_OPTIONS).contains(&self.options.len()) {
+    pub fn validate(&self) -> Result<(), DetailsError> {
+        if !self.options.is_empty() && !(2..=MAX_OPTIONS).contains(&self.options.len()) {
             return Err(DetailsError::Count);
         }
         for (index, option) in self.options.iter().enumerate() {
@@ -65,10 +67,9 @@ impl MessageDetails {
                 return Err(DetailsError::Duplicate(option.key.clone()));
             }
             if option.label.len() > MAX_LABEL_BYTES
-                || !option
-                    .label
-                    .chars()
-                    .any(|c| !c.is_whitespace() && !is_terminal_control(c))
+                || !option.label.chars().any(|c| {
+                    !c.is_whitespace() && !is_terminal_control(c) && c.width().unwrap_or(0) > 0
+                })
             {
                 return Err(DetailsError::Label);
             }
@@ -117,7 +118,7 @@ impl MessageDetails {
             return Ok(body);
         }
         self.validate()?;
-        if body.contains(START) {
+        if Self::contains_block(&body) {
             return Err(DetailsError::ExistingBlock);
         }
         body.push_str(START);
@@ -134,10 +135,17 @@ impl MessageDetails {
         if body.len() > BOARD_MAX_BODY_BYTES {
             return None;
         }
+        let (text, details) = Self::decode_suffix(body)?;
+        (!text.is_empty() && !Self::contains_block(text)).then_some((text, details))
+    }
+
+    fn contains_block(text: &str) -> bool {
+        text.split_inclusive(END)
+            .any(|part| Self::decode_suffix(part).is_some())
+    }
+
+    fn decode_suffix(body: &str) -> Option<(&str, Self)> {
         let (text, block) = body.strip_suffix(END)?.rsplit_once(START)?;
-        if text.is_empty() || text.contains(START) {
-            return None;
-        }
         let mut details = Self::default();
         for line in block.split('\n') {
             if let Some(raw) = line.strip_prefix("option ") {

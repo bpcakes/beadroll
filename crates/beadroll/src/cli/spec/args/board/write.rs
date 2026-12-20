@@ -2,6 +2,7 @@ use super::super::super::{ArgSpec, Nargs, flag, positional};
 use super::{AS_OPT, BOARD_OPT, opt};
 
 const OFFLINE_FLAG: ArgSpec = flag(&["--offline"], "offline")
+    .aliases(&["o"])
     .help("append locally without contacting the remote; sync later with `bead board sync`");
 const ASK_OPT: ArgSpec = opt(&["--ask"], "ask")
     .append()

@@ -4,7 +4,7 @@ use beadroll_core::time::event_time;
 
 use super::{RequestViewer, limit_notice, thread_latest_at_ms};
 use crate::commands::board::details::MessageView;
-use crate::commands::board::preview::{first_line_preview, kind_tone};
+use crate::commands::board::preview::kind_tone;
 use crate::commands::board::{ListScope, ReadSnapshot, display_thread_id};
 use crate::commands::{Line, Reply, Tone, counted};
 
@@ -129,9 +129,6 @@ fn push_thread_summary(
         row = row
             .with("author", root_msg.actor.name.as_str())
             .with("body", body);
-        if let Some(body) = body {
-            row = MessageView::full(body).with_fields(row);
-        }
     }
 
     let mut line = Line::toned(Tone::Id, &short_id)
@@ -162,8 +159,9 @@ fn push_thread_summary(
     if root_retracted {
         lines.push(Line::from("    [retracted]"));
     } else if let Some(root_msg) = root {
-        let preview = first_line_preview(&root_msg.body);
-        lines.push(Line::toned(Tone::Plain, "    ").with(Tone::Verbatim, preview));
+        let view = MessageView::full(&root_msg.body);
+        lines.push(view.preview("    "));
+        row = view.with_fields(row);
     }
     row.into_value()
 }

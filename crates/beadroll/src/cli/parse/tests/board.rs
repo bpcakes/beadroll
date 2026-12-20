@@ -2,6 +2,24 @@ use super::{Parsed, os_args, parse, parsed, text, usage, usage_with_globals};
 use crate::commands::OutputMode;
 
 #[test]
+fn the_offline_prefix_stays_available_beside_longer_option_prefixes() {
+    for command in ["post", "reply"] {
+        let args = parsed(&[
+            "board",
+            command,
+            "target",
+            "Choose",
+            "--o",
+            "--op",
+            "a=A",
+            "--opt=b=B",
+        ]);
+        assert!(args.flag("offline"));
+        assert_eq!(super::texts(&args, "option"), ["a=A", "b=B"]);
+    }
+}
+
+#[test]
 fn board_options_reject_a_following_flag_as_their_value() {
     for args in [
         &["read", "--kind", "--all"][..],

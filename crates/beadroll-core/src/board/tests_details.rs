@@ -68,6 +68,42 @@ fn only_the_complete_canonical_block_is_decoded() {
 }
 
 #[test]
+fn incomplete_and_malformed_blocks_are_literal_even_before_a_valid_suffix() {
+    let details = question();
+    for text in [
+        "Example\n\n[bead board v1]\nWhat next?",
+        "Example\n\n[bead board v1]\nunknown future field\n[/bead board]",
+        "Example\n\n[bead board v1]\noption send \"Send preview\"\n[/bead board]\nmore",
+    ] {
+        assert!(MessageDetails::parse(text).is_none());
+        let body = details.append_to(text.to_owned()).unwrap();
+        assert_eq!(MessageDetails::parse(&body), Some((text, details.clone())));
+        let embedded = format!("{body}\nexample continued");
+        assert_eq!(
+            details.append_to(embedded),
+            Err(DetailsError::ExistingBlock)
+        );
+    }
+}
+
+#[test]
+fn recommended_options_need_visible_content_beyond_whitespace_and_zero_width_marks() {
+    let mut details = question();
+    for label in ["\u{200b}", "\u{200d}", " \u{301}\u{fe0f}\t", "\u{feff}\x1b"] {
+        details.options[1].label = label.to_owned();
+        assert_eq!(details.validate(), Err(DetailsError::Label), "{label:?}");
+    }
+    for label in ["東京", "👩‍💻", "e\u{301}", "\x1b[31mYes\nnow"] {
+        details.options[1].label = label.to_owned();
+        let body = details.append_to("Choose".to_owned()).unwrap();
+        assert_eq!(
+            MessageDetails::parse(&body),
+            Some(("Choose", details.clone()))
+        );
+    }
+}
+
+#[test]
 fn nine_options_at_key_and_label_limits_fit_even_with_escaped_labels() {
     let mut details = MessageDetails::default();
     for n in 1..=9 {

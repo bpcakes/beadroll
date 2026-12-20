@@ -3,6 +3,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
+use beadroll_core::board::details::DetailsError;
 use beadroll_core::board::{
     BOARD_MAX_BODY_BYTES, BOARD_MAX_REASON_BYTES, DEFAULT_THREAD_KIND, MessageDetails,
     QuestionOption, RetractState,
@@ -221,6 +222,17 @@ fn parse_kind_opt(ns: &Namespace, default_kind: &str) -> Result<String, Failure>
     Ok(kind)
 }
 
+fn invalid_details(error: DetailsError) -> Failure {
+    let failure = Failure::new(Code::Validation, error.to_string());
+    match error {
+        DetailsError::Count => failure.with_hint("Repeat --option KEY=LABEL for each choice."),
+        DetailsError::Recommendation => {
+            failure.with_hint("Use --recommend KEY with a key offered by --option KEY=LABEL.")
+        }
+        _ => failure,
+    }
+}
+
 fn message_body(ns: &Namespace, ctx: &BoardContext) -> Result<String, Failure> {
     let mut details = MessageDetails::default();
     for raw in ns.texts("option") {
@@ -234,10 +246,9 @@ fn message_body(ns: &Namespace, ctx: &BoardContext) -> Result<String, Failure> {
         });
     }
     details.recommend = opt_text(ns, "recommend", "--recommend")?;
+    details.validate().map_err(invalid_details)?;
     let body = read_body(ns, &ctx.original.cwd, &ctx.detached.git)?;
-    details
-        .append_to(body)
-        .map_err(|error| Failure::new(Code::Validation, error.to_string()))
+    details.append_to(body).map_err(invalid_details)
 }
 
 pub(super) fn post(ns: &Namespace, ctx: &BoardContext) -> Result<PostArgs, Failure> {

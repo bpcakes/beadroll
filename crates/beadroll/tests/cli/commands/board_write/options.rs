@@ -1,7 +1,12 @@
+use std::process::Stdio;
+use std::time::Duration;
+
 use beadroll_core::board::{BOARD_MAX_BODY_BYTES, INBOX_BODY_BUDGET_BYTES};
 use beadroll_store::layout;
-use beadroll_test_support::{Json, json_find, path_text};
+use beadroll_test_support::{Json, exited_within, json_find, parse_json, path_text};
+use unicode_width::UnicodeWidthStr as _;
 
+use super::super::board_fixture::ReapOnDrop;
 use super::{BoardCli, init_board_env};
 
 const OFFER: [&str; 6] = [
@@ -53,6 +58,14 @@ fn malformed_options_and_recommendations_do_not_append_any_messages() {
         &["--option", "one=A", "--option", "=B"],
         &["--option", "one=A", "--option", "2=B"],
         &["--option", "one=A", "--option", "two=\t "],
+        &[
+            "--option",
+            "one=A",
+            "--option",
+            "two=\u{200b}",
+            "--recommend",
+            "two",
+        ],
         &["--option", "one=A", "--option", "two=A\u{202e}B"],
         &[
             "--option",
@@ -69,6 +82,97 @@ fn malformed_options_and_recommendations_do_not_append_any_messages() {
     }
     let read = cli.expect_json(["board", "read", "qa", "--local"]);
     assert_eq!(read["total"], Json::from(0));
+}
+
+#[test]
+fn invalid_options_report_cli_advice_before_opening_a_file_or_waiting_for_stdin() {
+    let sandbox = crate::sandbox();
+    let cli = init_board_env(&sandbox, sandbox.root(), "input", "team");
+    let post = cli.expect_json(["board", "post", "qa", "What next?", "--as", "amy", "--o"]);
+    assert_eq!(post["publication"], Json::from("unconfirmed"));
+    let uid = post["uid"].as_str().unwrap();
+    for (command, target) in [("post", "qa"), ("reply", uid)] {
+        let args = [
+            "board", command, target, "--as", "amy", "--o", "--json", "--file",
+        ];
+        let missing = cli.run(args.into_iter().chain([
+            "absent.txt",
+            "--option",
+            "a=A",
+            "--option",
+            "b=B",
+            "--recommend",
+            "missing",
+        ]));
+        missing.assert_exit(1).assert_error_code("VALIDATION");
+        let doc = parse_json(&missing.stderr).unwrap();
+        assert!(
+            doc["error"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("--recommend")
+        );
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        let child = cli
+            .cmd(args.into_iter().chain(["-", "--op", "a=A"]))
+            .command()
+            .stdin(reader)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut child = ReapOnDrop::new(child);
+        let status = exited_within(child.as_mut(), Duration::from_secs(5))
+            .expect("option validation should not wait for EOF");
+        drop(writer);
+        assert_eq!(status.code(), Some(1));
+        let stderr = std::io::read_to_string(child.as_mut().stderr.take().unwrap()).unwrap();
+        let doc = parse_json(&stderr).unwrap();
+        assert_eq!(doc["error"]["code"], Json::from("VALIDATION"));
+        assert!(
+            doc["error"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("--option KEY=LABEL")
+        );
+    }
+}
+
+#[test]
+fn short_and_long_structured_previews_signal_options_within_the_first_line_budget() {
+    let sandbox = crate::sandbox();
+    let cli = init_board_env(&sandbox, sandbox.root(), "previews", "team");
+    let long = "漢".repeat(75);
+    for text in ["Send?", long.as_str(), "Details\nnext line"] {
+        let mut args = vec![
+            "board",
+            "post",
+            "qa",
+            text,
+            "--ask",
+            "bob",
+            "--as",
+            "amy",
+            "--offline",
+        ];
+        args.extend(OFFER);
+        cli.expect_json(args);
+    }
+    for args in [
+        &["board", "read", "qa", "--local"][..],
+        &["board", "pending", "--as", "bob", "--local"],
+    ] {
+        let output = cli.run(args);
+        let lines: Vec<_> = output.assert_ok().stdout.lines().map(str::trim).collect();
+        assert!(lines.contains(&"[2 options] Send?"), "{lines:?}");
+        assert!(lines.contains(&"[2 options] Details..."), "{lines:?}");
+        let wide = lines
+            .iter()
+            .find(|line| line.starts_with("[2 options] 漢"))
+            .unwrap();
+        assert!(wide.ends_with("...") && wide.width() <= 120);
+        assert!(!output.stdout.contains("[bead board v1]"));
+    }
 }
 
 #[test]
