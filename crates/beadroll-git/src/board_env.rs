@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::Path;
 
-use crate::env::{DEFAULT_SSH_COMMAND, REPO_LOCATION_ENV, SYNC_REPO_CONFIG, append_config};
+use crate::env::{DEFAULT_SSH_COMMAND, SYNC_REPO_CONFIG, append_config};
 use crate::error::Error;
 use crate::runner::Env;
 
@@ -135,17 +135,8 @@ pub fn board_sync_env(
     ssh_default: SshDefault,
     protocol_overrides: &[(OsString, OsString)],
 ) -> Result<Env, Error> {
-    let mut env: BTreeMap<OsString, OsString> = detached
-        .vars()
-        .iter()
-        .filter(|(name, _)| {
-            *name != OsStr::new("GIT_CONFIG")
-                && !REPO_LOCATION_ENV
-                    .iter()
-                    .any(|gone| OsStr::new(gone) == *name)
-        })
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
+    let mut env = detached.vars_without_repo_location();
+    env.remove(OsStr::new("GIT_CONFIG"));
     let mut set = |name: &str, value: &OsStr| {
         env.insert(name.into(), value.to_owned());
     };
@@ -221,6 +212,7 @@ mod tests {
             ("GIT_DIR", "/checkout/.git"),
             ("GIT_WORK_TREE", "/checkout"),
             ("GIT_CONFIG", "/dev/null"),
+            ("GIT_NO_REPLACE_OBJECTS", "0"),
             ("GIT_CONFIG_GLOBAL", "/etc/custom.gitconfig"),
             ("GIT_SSH", "/usr/bin/custom-ssh"),
         ]);
@@ -235,6 +227,9 @@ mod tests {
         assert_eq!(get(&overridden, "GIT_DIR"), Some("/boards/s/sync.git"));
         assert_eq!(get(&overridden, "GIT_WORK_TREE"), None);
         assert_eq!(get(&overridden, "GIT_CONFIG"), None);
+        assert_eq!(get(&overridden, "GIT_NO_REPLACE_OBJECTS"), Some("1"));
+        assert_eq!(get(&overridden, "LC_ALL"), Some("C"));
+        assert_eq!(get(&overridden, "GIT_TERMINAL_PROMPT"), Some("0"));
         assert_eq!(
             get(&overridden, "GIT_CONFIG_GLOBAL"),
             Some("/etc/custom.gitconfig")

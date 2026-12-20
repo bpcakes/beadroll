@@ -130,21 +130,26 @@ pub(crate) fn append_config<'a>(
     Ok(vars)
 }
 
+impl Env {
+    pub fn vars_without_repo_location(&self) -> BTreeMap<OsString, OsString> {
+        self.vars()
+            .iter()
+            .filter(|(name, _)| {
+                !REPO_LOCATION_ENV
+                    .iter()
+                    .any(|gone| OsStr::new(gone) == *name)
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+}
+
 pub fn sync_env(
     checkout: &Env,
     git_dir: &Path,
     carried: &[(OsString, OsString)],
 ) -> Result<Env, Error> {
-    let mut env: BTreeMap<OsString, OsString> = checkout
-        .vars()
-        .iter()
-        .filter(|(name, _)| {
-            !REPO_LOCATION_ENV
-                .iter()
-                .any(|gone| OsStr::new(gone) == *name)
-        })
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
+    let mut env = checkout.vars_without_repo_location();
     let mut set = |name: &str, value: &OsStr| {
         env.insert(name.into(), value.to_owned());
     };
@@ -235,6 +240,8 @@ mod tests {
         let base = checkout(&[
             ("GIT_DIR", "/elsewhere"),
             ("GIT_WORK_TREE", "/w"),
+            ("GIT_CONFIG", "/custom/config"),
+            ("GIT_NO_REPLACE_OBJECTS", "0"),
             ("GIT_CONFIG_COUNT", "1"),
             ("GIT_CONFIG_KEY_0", "user.name"),
             ("GIT_CONFIG_VALUE_0", "x"),
@@ -247,6 +254,8 @@ mod tests {
         let env = sync_env(&base, Path::new("/s/sync.git"), &carried).unwrap();
         assert_eq!(get(&env, "GIT_DIR"), Some("/s/sync.git"));
         assert_eq!(get(&env, "GIT_WORK_TREE"), None);
+        assert_eq!(get(&env, "GIT_CONFIG"), Some("/custom/config"));
+        assert_eq!(get(&env, "GIT_NO_REPLACE_OBJECTS"), None);
         assert_eq!(get(&env, "HOME"), Some("/h"));
         assert_eq!(get(&env, "LC_ALL"), Some("C"));
         assert_eq!(get(&env, "GIT_CONFIG_KEY_1"), Some("credential.helper"));

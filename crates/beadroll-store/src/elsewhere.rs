@@ -2,7 +2,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::text::printed_text;
-use beadroll_git::REPO_LOCATION_ENV;
 
 use crate::error::Error;
 use crate::settings::Settings;
@@ -55,15 +54,7 @@ pub fn elsewhere(settings: &Settings, path: &str) -> Result<Elsewhere, Error> {
     }
     let top = settings.toplevel()?;
     let worktrees = git.git(["worktree", "list", "--porcelain", "-z"]).run()?;
-    let own = (git.vars().iter())
-        .filter(|(name, _)| {
-            !name
-                .to_str()
-                .is_some_and(|name| REPO_LOCATION_ENV.contains(&name))
-        })
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    let in_its_own = git.with_vars(own)?;
+    let in_its_own = git.with_vars(git.vars_without_repo_location())?;
     for field in worktrees.stdout.split(|byte| *byte == 0) {
         let Some(tree) = field.strip_prefix(b"worktree ") else {
             continue;

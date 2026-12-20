@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beadroll_core::text::{parse_float, parse_integer, repr_str};
-use beadroll_git::{Checkout, Env, Fact, Output, REPO_LOCATION_ENV};
+use beadroll_git::{Checkout, Env, Fact, Output};
 
 use crate::error::Error;
 use crate::failpoint::{Failpoints, Fired};
@@ -157,18 +157,8 @@ impl Settings {
     }
 
     pub fn detached(&self) -> Result<Settings, Error> {
-        let mut vars: BTreeMap<OsString, OsString> = self
-            .git
-            .vars()
-            .iter()
-            .filter(|(name, _)| {
-                *name != OsStr::new("GIT_CONFIG")
-                    && !REPO_LOCATION_ENV
-                        .iter()
-                        .any(|gone| OsStr::new(gone) == *name)
-            })
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
+        let mut vars = self.git.vars_without_repo_location();
+        vars.remove(OsStr::new("GIT_CONFIG"));
         for key in [
             "HOME",
             "GIT_CONFIG_GLOBAL",
