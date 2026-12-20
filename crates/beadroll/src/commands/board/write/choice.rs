@@ -143,10 +143,12 @@ pub(crate) fn choose(
     )?;
     let outcome = &mut executed.outcome;
     let status = match outcome.synced_choice {
-        Some(ChoiceReport::Matched { .. }) => Some("matches_question"),
+        Some(ChoiceReport::Matched { .. }) => (outcome.publication
+            == beadroll_sync::BoardPublication::Confirmed)
+            .then_some("matches_question"),
         Some(ChoiceReport::Conflict { .. }) => Some("conflict"),
-        None if outcome.publish_error.is_some() => None,
-        _ => {
+        None => None,
+        Some(ChoiceReport::Mismatch | ChoiceReport::Unavailable) => {
             let mismatch = matches!(outcome.synced_choice, Some(ChoiceReport::Mismatch));
             choice = None;
             outcome.value.answered = None;

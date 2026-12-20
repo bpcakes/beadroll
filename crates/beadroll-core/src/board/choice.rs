@@ -185,6 +185,12 @@ impl BoardProjection {
         })
     }
 
+    /// Ignored answer operations, including withdrawn ones. Valid answers
+    /// remain part of the request history even while retracted.
+    pub fn mismatched_answers(&self, thread: &BoardThread) -> BTreeSet<EventId> {
+        mismatched_answers(thread, &self.messages)
+    }
+
     /// A return originates in an explicit answer to a request from this handle.
     /// Both the request and its answer can reappear when a retraction is undone.
     pub fn has_other_auto_request(
@@ -193,7 +199,7 @@ impl BoardProjection {
         handle: &str,
         request: EventId,
     ) -> bool {
-        let mut excluded = mismatched_answers(thread, &self.messages);
+        let mut excluded = self.mismatched_answers(thread);
         excluded.insert(request);
         super::awaiting::has_potential_return(&thread.await_ops, &excluded, self.ancestry(), handle)
     }

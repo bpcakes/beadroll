@@ -509,7 +509,9 @@ means the key, label and fingerprint match the referenced question.
 carry no typed choice. After a successful sync, the reply result reports the
 same status. If a retry discovers that the question changed or was withdrawn,
 the reply is still saved. Its result warns you to review the thread and omits
-the choice and any claim that it answered a request.
+the choice and any claim that it answered a request. This also applies if
+the next push fails. If a simultaneous rekey prevents checking the saved
+reply ID, the result omits `choice_status`.
 
 Older readers see ordinary replies with a readable
 `[bead choice v1 …]` marker and cannot check for a changed question. Treat

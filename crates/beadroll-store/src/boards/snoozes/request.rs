@@ -13,6 +13,7 @@ pub(super) struct RequestHistory<'a> {
     projection: &'a BoardProjection,
     thread: &'a BoardThread,
     changed_replies: Vec<&'a AwaitOpRecord>,
+    mismatched: BTreeSet<EventId>,
 }
 
 impl<'a> RequestHistory<'a> {
@@ -21,7 +22,7 @@ impl<'a> RequestHistory<'a> {
         if projection.root_retracted(uid) {
             return None;
         }
-        let changed_replies = thread
+        let mut changed_replies: Vec<_> = thread
             .await_ops
             .iter()
             .filter(|op| {
@@ -31,10 +32,18 @@ impl<'a> RequestHistory<'a> {
                         .is_some_and(|msg| !msg.retract_heads.is_empty())
             })
             .collect();
+        let mismatched = if changed_replies.is_empty() {
+            BTreeSet::new()
+        } else {
+            let ids = projection.mismatched_answers(thread);
+            changed_replies.retain(|op| !ids.contains(&op.event_id));
+            ids
+        };
         Some(Self {
             projection,
             thread,
             changed_replies,
+            mismatched,
         })
     }
 
@@ -153,7 +162,9 @@ impl<'a> RequestHistory<'a> {
         maximal_ids(
             ancestry,
             self.thread.await_ops.iter().filter_map(|op| {
-                if !ancestry.reaches(answer.event_id, op.event_id) {
+                if self.mismatched.contains(&op.event_id)
+                    || !ancestry.reaches(answer.event_id, op.event_id)
+                {
                     return None;
                 }
                 let removes = match &op.kind {

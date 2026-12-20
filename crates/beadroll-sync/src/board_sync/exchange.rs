@@ -69,7 +69,7 @@ pub fn exchange_board<V: BoardValidator>(
     seeded: Option<SeededTip>,
     lock_deadline: Deadline,
 ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
-    exchange_board_for(store, None, validator, seeded, lock_deadline)
+    exchange_board_for(store, None, validator, seeded, lock_deadline, |_, _| {})
 }
 
 pub(crate) fn exchange_board_for<V: BoardValidator>(
@@ -78,6 +78,7 @@ pub(crate) fn exchange_board_for<V: BoardValidator>(
     validator: &mut V,
     mut seeded: Option<SeededTip>,
     lock_deadline: Deadline,
+    mut observe: impl FnMut(&BoardBinding, &V::State),
 ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
     let mut acc = ExchangeAccum::default();
     let git_env = &store.workspace().settings.git;
@@ -113,7 +114,7 @@ pub(crate) fn exchange_board_for<V: BoardValidator>(
         }
         let round_seed = seeded.take().filter(|seed| seed.matches(&binding));
         let mut round_state: Option<V::State> = None;
-        let step2 = match prepare_round(
+        let prepared = prepare_round(
             PrepareRound {
                 store,
                 binding: &binding,
@@ -124,7 +125,13 @@ pub(crate) fn exchange_board_for<V: BoardValidator>(
             validator,
             &mut acc,
             &mut round_state,
-        ) {
+        );
+        // A retry can change what an appended answer means even if its push fails.
+        // Observe the validated state after unlocking and before any exit discards it.
+        if let Some(state) = &round_state {
+            observe(&binding, state);
+        }
+        let step2 = match prepared {
             Ok(plan) => plan,
             Err(error) if rebuild.consume_for_damage(&error) => {
                 drop(round_state);

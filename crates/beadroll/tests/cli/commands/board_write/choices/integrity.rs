@@ -1,7 +1,9 @@
 use super::super::super::board_fixture::confirm_at_terminal;
-use super::{choose, init_board_env, question, request, thread};
+use super::{
+    BoardCli, assert_publication_warning, choose, init_board_env, question, request, thread,
+};
 use beadroll_store::layout;
-use beadroll_test_support::{Gate, ProcessGroup, Spawned, json_find, path_text};
+use beadroll_test_support::{Gate, ProcessGroup, Run, Spawned, json_find, parse_json, path_text};
 use std::time::Duration;
 
 #[test]
@@ -137,19 +139,18 @@ fn the_registry_selection_is_locked_through_a_guarded_append() {
     run.assert_ok();
     assert_eq!(blocked, Err(rustix::io::Errno::AGAIN));
     assert_eq!(
-        super::parse_json(&run.stdout).unwrap()["choice_status"].as_str(),
+        parse_json(&run.stdout).unwrap()["choice_status"].as_str(),
         Some("matches_question")
     );
 }
 
-#[test]
-fn a_question_withdrawn_during_publication_does_not_confirm_a_handoff() {
+fn withdraw_during_publication(injection: Option<&str>) -> Run {
     use rustix::fs::{FlockOperation, flock};
 
     let (sandbox, machine) = crate::fresh_this_build_machine("choices");
     let cli = init_board_env(&sandbox, sandbox.root(), "retry", "ops");
     let tid = &question(&cli, "bob");
-    let reader = super::BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
+    let reader = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
     let remote = sandbox.root().join("retry.git");
     reader.expect_json([
         "board",
@@ -166,25 +167,109 @@ fn a_question_withdrawn_during_publication_does_not_confirm_a_handoff() {
             .into_iter()
             .chain(["--json"]),
     );
-    let (run, ()) = Gate::new(&sandbox, "publishing").run_at("push.before", cmd, || {
+    let gate = Gate::new(&sandbox, "publishing");
+    let mut points = gate.at("push.before");
+    if let Some(injection) = injection {
+        points.push(';');
+        points.push_str(injection);
+    }
+    let (run, ()) = gate.run_paused(cmd.failpoints(&points), || {
         let file = std::fs::File::open(reader.store_path(layout::BOARD_REGISTRY_LOCK)).unwrap();
         flock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
         cli.expect_json(["board", "retract", tid, "--as", "alice"]);
     });
     run.assert_ok();
-    let doc = super::parse_json(&run.stdout).unwrap();
-    assert_eq!(doc["publication"].as_str(), Some("confirmed"));
-    assert_eq!(doc["choice_status"].as_str(), Some("unavailable"));
+    let doc = parse_json(&run.stdout).unwrap();
+    assert_eq!(
+        doc["choice_status"].as_str(),
+        Some("unavailable"),
+        "{doc:?}"
+    );
     assert!(doc.get("choice").is_none());
     assert!(doc["await_answered"].as_array().unwrap().is_empty());
-    assert!(
-        run.stderr.contains("EXPECTATION_MISMATCH"),
-        "{}",
-        run.stderr
+    let warning = parse_json(&run.stderr).unwrap();
+    let message = warning["warning"]["message"].as_str().unwrap();
+    assert!(message.contains("question is unavailable"), "{message}");
+    let check_saved_reply = |board: &BoardCli<'_>| {
+        let state = thread(board, tid);
+        assert_eq!(state["total_messages"].as_i64(), Some(2));
+        assert_eq!(state["messages"][1]["uid"], doc["uid"]);
+        assert_eq!(state["messages"][1]["choice_status"], doc["choice_status"]);
+    };
+    check_saved_reply(&reader);
+    reader.expect_json(["board", "sync"]);
+    cli.expect_json(["board", "sync"]);
+    check_saved_reply(&cli);
+    run
+}
+
+#[test]
+fn a_question_withdrawn_during_publication_does_not_confirm_a_handoff() {
+    let run = withdraw_during_publication(None);
+    let doc = parse_json(&run.stdout).unwrap();
+    assert_eq!(doc["publication"].as_str(), Some("confirmed"));
+    let warning = parse_json(&run.stderr).unwrap();
+    assert_eq!(
+        warning["warning"]["code"].as_str(),
+        Some("EXPECTATION_MISMATCH")
     );
-    let state = thread(&reader, tid);
+}
+
+#[test]
+fn a_failed_retry_preserves_the_observed_withdrawal_and_the_publication_error() {
+    let run = withdraw_during_publication(Some("publish.result@nth(2)=error(IO)"));
+    assert_publication_warning(&run, "unconfirmed", "IO");
+}
+
+#[test]
+fn a_lost_retry_reply_preserves_the_observed_withdrawal_and_publication_uncertainty() {
+    let run = withdraw_during_publication(Some("push.reply@nth(2)=fail-reply"));
+    assert_publication_warning(&run, "unknown", "REMOTE_UNREACHABLE");
+}
+
+#[test]
+fn concurrent_rekey_makes_publication_uncertain_without_implying_a_withdrawn_question() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("choices");
+    let cli = init_board_env(&sandbox, sandbox.root(), "concurrent", "ops");
+    let tid = &question(&cli, "bob");
+    let token = &request(&cli, tid, "bob");
+    let cmd = cli.pinned(
+        &machine,
+        choose(tid, "bob", "ship", token)
+            .into_iter()
+            .chain(["--json"]),
+    );
+    let (run, original) =
+        Gate::new(&sandbox, "rekey").run_at("board.before-required-exchange", cmd, || {
+            let before = thread(&cli, tid);
+            assert_eq!(before["total_messages"].as_i64(), Some(2));
+            let result = cli.expect_json(["board", "rekey"]);
+            assert_eq!(result["reemitted"].as_i64(), Some(1));
+            before["messages"][1]["uid"].clone()
+        });
+    run.assert_ok();
+    let doc = parse_json(&run.stdout).unwrap();
+    assert_eq!(doc["uid"], original);
+    assert_eq!(doc["publication"].as_str(), Some("unknown"), "{doc:?}");
+    assert!(doc.get("choice_status").is_none(), "{doc:?}");
+    let warning = parse_json(&run.stderr).unwrap();
+    assert_eq!(warning["warning"]["code"].as_str(), Some("SYNC_CONFLICT"));
+    let message = warning["warning"]["message"].as_str().unwrap();
+    assert!(message.contains("concurrently rekeyed"), "{message}");
+    assert!(!message.contains("question is unavailable"), "{message}");
+    assert!(!message.contains("question no longer matches"), "{message}");
+    let state = thread(&cli, tid);
     assert_eq!(state["total_messages"].as_i64(), Some(2));
-    assert_eq!(state["messages"][1]["uid"], doc["uid"]);
+    let replacement = &state["messages"][1];
+    assert_ne!(replacement["uid"], original);
+    assert_eq!(
+        replacement["choice_status"].as_str(),
+        Some("matches_question")
+    );
+    assert_eq!(
+        replacement["choice"]["question_uid"].as_str(),
+        Some(tid.as_str())
+    );
 }
 
 #[test]
@@ -227,7 +312,7 @@ fn rekey_preserves_a_choice_on_a_reply_and_its_parent_chain() {
         .run_json();
     run.assert_ok();
     assert_eq!(
-        super::parse_json(&run.stdout).unwrap()["publication"].as_str(),
+        parse_json(&run.stdout).unwrap()["publication"].as_str(),
         Some("unconfirmed")
     );
     let before = thread(&cli, tid);
