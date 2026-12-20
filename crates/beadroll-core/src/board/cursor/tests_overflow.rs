@@ -1,9 +1,9 @@
 use super::tests::{
-    DAY_MS, HOUR_MS, actor, encode, id_at, ids_of, open_ev, plan_default, rep, replay_events,
-    reply_ev, retract_ev, status_ev,
+    DAY_MS, HOUR_MS, actor, encode, id_at, ids_of, open_awaiting_ev, open_ev, plan_default, rep,
+    replay_events, reply_ev, retract_ev, status_ev,
 };
 use super::*;
-use crate::board::event::{BoardEvent, BoardOp, RetractState, ThreadStatus};
+use crate::board::event::{RetractState, ThreadStatus};
 use crate::board::journal::BoardJournal;
 use crate::id::EventId;
 
@@ -18,7 +18,7 @@ fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_d
     let close1 = id_at(now_ms - HOUR_MS, 4);
     let undo1 = id_at(now_ms - 30 * 60 * 1_000, 5);
 
-    let closed_proj = replay_events(&[
+    let mut events = vec![
         open_ev(t1, r, vec![], actor("alice"), "ops", "closed root"),
         reply_ev(m1, r, vec![t1], actor("bob"), t1, "hidden reply"),
         retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
@@ -30,7 +30,8 @@ fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_d
             t1,
             ThreadStatus::Resolved,
         ),
-    ]);
+    ];
+    let closed_proj = replay_events(&events);
     let cursor = BoardCursor::seed_initial(&closed_proj, &georg, now_ms);
     assert!(cursor.threads[&t1].deferred_retracted.contains(&m1));
     let frontier =
@@ -39,27 +40,15 @@ fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_d
     assert_eq!(frontier.heads[0].id, close1);
     assert!(frontier.deferred_retracted.is_empty());
 
-    let restored_proj = replay_events(&[
-        open_ev(t1, r, vec![], actor("alice"), "ops", "closed root"),
-        reply_ev(m1, r, vec![t1], actor("bob"), t1, "hidden reply"),
-        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
-        status_ev(
-            close1,
-            r,
-            vec![ret1],
-            actor("alice"),
-            t1,
-            ThreadStatus::Resolved,
-        ),
-        retract_ev(
-            undo1,
-            r,
-            vec![close1],
-            actor("bob"),
-            m1,
-            RetractState::Active,
-        ),
-    ]);
+    events.push(retract_ev(
+        undo1,
+        r,
+        vec![close1],
+        actor("bob"),
+        m1,
+        RetractState::Active,
+    ));
+    let restored_proj = replay_events(&events);
     let plan = plan_default(&restored_proj, &cursor, &georg);
     assert_eq!(ids_of(&plan), vec![m1]);
 
@@ -94,30 +83,19 @@ fn multi_board_tie_breaks_by_alias_and_uses_per_board_callers() {
     let alice = BoardCaller::by_handle("alice").unwrap();
     let bob = BoardCaller::by_handle("bob").unwrap();
     let same_id = id_at(now_ms - 30 * 60 * 1_000, 1);
-    let proj_a = replay_events(&[BoardEvent {
-        id: same_id,
-        replica: r,
-        deps: vec![],
-        actor: actor("bob"),
-        op: BoardOp::ThreadOpen {
-            channel: "ops".to_owned(),
-            body: "for alice on alpha".to_owned(),
-            kind: "fyi".to_owned(),
-            awaiting: vec!["alice".to_owned()],
-        },
-    }]);
-    let proj_b = replay_events(&[BoardEvent {
-        id: same_id,
-        replica: r,
-        deps: vec![],
-        actor: actor("alice"),
-        op: BoardOp::ThreadOpen {
-            channel: "ops".to_owned(),
-            body: "for bob on beta".to_owned(),
-            kind: "fyi".to_owned(),
-            awaiting: vec!["bob".to_owned()],
-        },
-    }]);
+    let board = |who, recipient: &str, body| {
+        replay_events(&[open_awaiting_ev(
+            same_id,
+            r,
+            vec![],
+            actor(who),
+            "ops",
+            body,
+            vec![recipient.to_owned()],
+        )])
+    };
+    let proj_a = board("bob", "alice", "for alice on alpha");
+    let proj_b = board("alice", "bob", "for bob on beta");
     let cur_a = BoardCursor::empty(&alice, now_ms);
     let cur_b = BoardCursor::empty(&bob, now_ms);
     let multi = plan_multi_board_inbox(

@@ -21,13 +21,14 @@ fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
     let h = id_at(now_ms - 3 * HOUR_MS, 5);
     let undo = id_at(now_ms - 2 * HOUR_MS, 6);
 
-    let orig = replay_events(&[
+    let mut events = vec![
         open_ev(t_a, r, vec![], actor("alice"), "dev", "A"),
         open_ev(t_b, r, vec![t_a], actor("alice"), "ops", "B"),
         reply_ev(m, r, vec![t_b], actor("bob"), t_a, "secret M"),
         retract_ev(ret, r, vec![m], actor("bob"), m, RetractState::Retracted),
         reply_ev(h, r, vec![ret], actor("carol"), t_a, "visible H"),
-    ]);
+    ];
+    let orig = replay_events(&events);
     let mut cursor = BoardCursor::empty(&alice, now_ms);
     let p1 = plan_default(&orig, &cursor, &alice);
     assert_eq!(ids_of(&p1), vec![h]);
@@ -35,11 +36,10 @@ fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
     assert!(cursor.threads[&t_a].deferred_retracted.contains(&m));
 
     // Foreign fork replaces M into thread B and drops R, H.
-    let forked = replay_events(&[
-        open_ev(t_a, r, vec![], actor("alice"), "dev", "A"),
-        open_ev(t_b, r, vec![t_a], actor("alice"), "ops", "B"),
-        reply_ev(m, r, vec![t_b], actor("bob"), t_b, "replacement M in B"),
-    ]);
+    let mut fork = events[..2].to_vec();
+    let replacement = reply_ev(m, r, vec![t_b], actor("bob"), t_b, "replacement M in B");
+    fork.push(replacement);
+    let forked = replay_events(&fork);
     let p2 = plan_default(&forked, &cursor, &alice);
     assert_eq!(ids_of(&p2), vec![m]);
     cursor.apply_delivery_delta(&forked, &alice, &p2.deltas["main"], now_ms);
@@ -52,14 +52,9 @@ fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
     );
 
     // Original history returns + undo(R): original M in A MUST still be delivered.
-    let reverted = replay_events(&[
-        open_ev(t_a, r, vec![], actor("alice"), "dev", "A"),
-        open_ev(t_b, r, vec![t_a], actor("alice"), "ops", "B"),
-        reply_ev(m, r, vec![t_b], actor("bob"), t_a, "secret M"),
-        retract_ev(ret, r, vec![m], actor("bob"), m, RetractState::Retracted),
-        reply_ev(h, r, vec![ret], actor("carol"), t_a, "visible H"),
-        retract_ev(undo, r, vec![h], actor("bob"), m, RetractState::Active),
-    ]);
+    let restore = retract_ev(undo, r, vec![h], actor("bob"), m, RetractState::Active);
+    events.push(restore);
+    let reverted = replay_events(&events);
     let p3 = plan_default(&reverted, &cursor, &alice);
     assert!(ids_of(&p3).contains(&m));
 }

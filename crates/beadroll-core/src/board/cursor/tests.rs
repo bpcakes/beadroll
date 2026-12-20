@@ -50,6 +50,18 @@ pub(super) fn open_ev(
     channel: &str,
     body: &str,
 ) -> BoardEvent {
+    open_awaiting_ev(id, replica, deps, who, channel, body, Vec::new())
+}
+
+pub(super) fn open_awaiting_ev(
+    id: EventId,
+    replica: ReplicaId,
+    deps: Vec<EventId>,
+    who: ActorMeta,
+    channel: &str,
+    body: &str,
+    awaiting: Vec<String>,
+) -> BoardEvent {
     BoardEvent {
         id,
         replica,
@@ -59,7 +71,7 @@ pub(super) fn open_ev(
             channel: channel.to_owned(),
             body: body.to_owned(),
             kind: "fyi".to_owned(),
-            awaiting: Vec::new(),
+            awaiting,
         },
     }
 }
@@ -72,6 +84,18 @@ pub(super) fn reply_ev(
     thread_uid: EventId,
     body: &str,
 ) -> BoardEvent {
+    message_ev(id, replica, deps, who, thread_uid, None, body)
+}
+
+pub(super) fn message_ev(
+    id: EventId,
+    replica: ReplicaId,
+    deps: Vec<EventId>,
+    who: ActorMeta,
+    thread_uid: EventId,
+    reply_to: Option<EventId>,
+    body: &str,
+) -> BoardEvent {
     BoardEvent {
         id,
         replica,
@@ -80,7 +104,7 @@ pub(super) fn reply_ev(
         op: BoardOp::MessageAdd {
             thread_uid,
             body: body.to_owned(),
-            reply_to: None,
+            reply_to,
             await_delta: MessageAwaitDelta::default(),
         },
     }
@@ -243,8 +267,7 @@ fn fresh_open_thread_message_not_swallowed_by_concurrent_unrelated_resolve_at_cu
     assert!(!cursor.threads.contains_key(&t_open));
 
     let plan = plan_default(&proj, &cursor, &georg);
-    let ids: Vec<EventId> = plan.items.iter().map(|it| it.event_id).collect();
-    assert_eq!(ids, vec![t_open]);
+    assert_eq!(ids_of(&plan), vec![t_open]);
 }
 
 #[test]
@@ -390,10 +413,14 @@ fn foreign_fork_replacement_and_trimmed_head_mutated_ancestor_detected_via_diges
     let d = id_at(now_ms - 3 * HOUR_MS, 1);
     let h = id_at(now_ms - 2 * HOUR_MS, 2);
 
-    let original_proj = replay_events(&[
-        open_ev(d, r, vec![], actor("alice"), "general", "original D"),
-        reply_ev(h, r, vec![d], actor("bob"), d, "reply H"),
-    ]);
+    let history = |body: &str| {
+        [
+            open_ev(d, r, vec![], actor("alice"), "general", body),
+            reply_ev(h, r, vec![d], actor("bob"), d, "reply H"),
+        ]
+    };
+    let original = history("original D");
+    let original_proj = replay_events(&original);
 
     let georg = BoardCaller::by_handle("georg").unwrap();
     let mut cursor = BoardCursor::empty(&georg, now_ms);
@@ -403,40 +430,18 @@ fn foreign_fork_replacement_and_trimmed_head_mutated_ancestor_detected_via_diges
     assert_eq!(plan_default(&original_proj, &cursor, &georg).items.len(), 0);
 
     // 1. Covered-ancestor replacement: D -> D', H remains with same ID but new transitive digest.
-    let replaced_ancestor_proj = replay_events(&[
-        open_ev(d, r, vec![], actor("alice"), "general", "MUTATED D"),
-        reply_ev(h, r, vec![d], actor("bob"), d, "reply H"),
-    ]);
+    let replaced = history("MUTATED D");
+    let replaced_ancestor_proj = replay_events(&replaced);
     let plan_after_replace = plan_default(&replaced_ancestor_proj, &cursor, &georg);
-    let ids: Vec<EventId> = plan_after_replace
-        .items
-        .iter()
-        .map(|i| i.event_id)
-        .collect();
-    assert_eq!(ids, vec![d, h]);
+    assert_eq!(ids_of(&plan_after_replace), vec![d, h]);
 
     // 2. Trimmed head with UNCHANGED ancestor D: degrades safely to D (zero redelivery).
-    let trimmed_unchanged_proj = replay_events(&[open_ev(
-        d,
-        r,
-        vec![],
-        actor("alice"),
-        "general",
-        "original D",
-    )]);
+    let trimmed_unchanged_proj = replay_events(&original[..1]);
     let plan_trimmed_ok = plan_default(&trimmed_unchanged_proj, &cursor, &georg);
     assert!(plan_trimmed_ok.items.is_empty());
 
     // 3. Trimmed head with MUTATED ancestor D': dep digest mismatches so degradation is rejected.
-    let trimmed_mutated_proj = replay_events(&[open_ev(
-        d,
-        r,
-        vec![],
-        actor("alice"),
-        "general",
-        "MUTATED D",
-    )]);
+    let trimmed_mutated_proj = replay_events(&replaced[..1]);
     let plan_trimmed_mut = plan_default(&trimmed_mutated_proj, &cursor, &georg);
-    let ids: Vec<EventId> = plan_trimmed_mut.items.iter().map(|i| i.event_id).collect();
-    assert_eq!(ids, vec![d]);
+    assert_eq!(ids_of(&plan_trimmed_mut), vec![d]);
 }
