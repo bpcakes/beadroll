@@ -16,7 +16,7 @@ fn board_config_guards_uncertain_push_noop_ssh_invalid_board_and_broken_ambient_
     let remote_str = path_text(&remote);
 
     let init = cli.expect_json(["board", "init", "--remote", remote_str, "--alias", "alpha"]);
-    let dir_name = init["dir"].as_str().unwrap().to_owned();
+    let dir_name = init["dir"].as_str().unwrap();
     let tip = init["tip"].as_str().unwrap().to_owned();
 
     // Clearing an already-unset ssh_command is a no-op and does not bump binding_epoch.
@@ -52,13 +52,7 @@ fn board_config_guards_uncertain_push_noop_ssh_invalid_board_and_broken_ambient_
     .assert_error_code("CONFIG");
 
     // Once uncertain-push.json is cleared, SSH config update re-pins meta so `sync` succeeds!
-    std::fs::remove_file(
-        cli.home
-            .join(".boards")
-            .join(&dir_name)
-            .join(layout::BOARD_UNCERTAIN_PUSH),
-    )
-    .unwrap();
+    std::fs::remove_file(cli.store_path(dir_name).join(layout::BOARD_UNCERTAIN_PUSH)).unwrap();
     let updated = cli.expect_json(["board", "config", "--ssh-command", "ssh -F /dev/null"]);
     assert_eq!(updated["board"]["binding_epoch"].as_i64(), Some(2));
 
@@ -75,7 +69,7 @@ fn board_config_rejects_missing_board_before_commit_and_keeps_machine_handle_ind
     let remote_str = path_text(&remote);
 
     let init = cli.expect_json(["board", "init", "--remote", remote_str, "--alias", "alpha"]);
-    let dir_name = init["dir"].as_str().unwrap().to_owned();
+    let dir_name = init["dir"].as_str().unwrap();
 
     // Unset default first, then verify `--board missing --default alpha` does NOT mutate registry.
     cli.expect_json(["board", "config", "--clear-default"]);
@@ -94,14 +88,7 @@ fn board_config_rejects_missing_board_before_commit_and_keeps_machine_handle_ind
     assert_eq!(shown["default"], Json::Null);
 
     // Corrupt default board binding; machine-level `config --handle` still succeeds cleanly!
-    std::fs::write(
-        cli.home
-            .join(".boards")
-            .join(&dir_name)
-            .join("binding.json"),
-        b"not json",
-    )
-    .unwrap();
+    std::fs::write(cli.store_path(dir_name).join("binding.json"), b"not json").unwrap();
     let set_handle = cli
         .cmd(["board", "config", "--handle", "georg"])
         .env("BEAD_BOARD", "alpha")
@@ -273,13 +260,8 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
 
     let retired = cli.expect_json(["board", "leave", "draft", "--forget"]);
     assert_eq!(retired["forgotten"], Json::Bool(true));
-    assert!(!cli.home.join(".boards").join(&draft_dir).exists());
-    assert!(
-        cli.home
-            .join(".boards")
-            .join(frozen["dir"].as_str().unwrap())
-            .is_dir()
-    );
+    assert!(!cli.store_path(&draft_dir).exists());
+    assert!(cli.store_path(frozen["dir"].as_str().unwrap()).is_dir());
     assert_eq!(
         git(["rev-parse", "refs/beads/board-draft"], Some(&remote)),
         draft_tip_before

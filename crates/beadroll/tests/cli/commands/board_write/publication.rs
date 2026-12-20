@@ -114,9 +114,7 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     let list = cli.expect_json(["board", "list"]);
     let dir = list["boards"][0]["dir"].as_str().unwrap();
     assert!(
-        cli.home
-            .join(".boards")
-            .join(dir)
+        cli.store_path(dir)
             .join(layout::BOARD_UNCERTAIN_PUSH)
             .exists(),
         "uncertain-push.json must be retained on unknown publication"

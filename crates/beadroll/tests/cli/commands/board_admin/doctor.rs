@@ -51,7 +51,7 @@ fn setup_doctor_fixture<'s>(
     let remote_text = path_text(&remote);
     let cli = BoardCli::new(sandbox, checkout, home);
     let init = cli.expect_json(["board", "init", "--remote", remote_text, "--alias", "ops"]);
-    let dir_name = init["dir"].as_str().unwrap().to_owned();
+    let store = cli.store_path(init["dir"].as_str().unwrap());
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -64,20 +64,9 @@ fn setup_doctor_fixture<'s>(
         "from the future",
         now_ms + 2 * 60 * 60 * 1_000,
     );
-    std::fs::write(
-        cli.home
-            .join(".boards")
-            .join(&dir_name)
-            .join("000001.jsonl.fork-123"),
-        b"",
-    )
-    .unwrap();
+    std::fs::write(store.join("000001.jsonl.fork-123"), b"").unwrap();
 
-    let binding_path = cli
-        .home
-        .join(".boards")
-        .join(&dir_name)
-        .join("binding.json");
+    let binding_path = store.join("binding.json");
     let binding_text = std::fs::read_to_string(&binding_path).unwrap();
     let old_ep = format!("\"endpoint\": \"{remote_text}\"");
     assert!(binding_text.contains(&old_ep), "{binding_text}");
@@ -167,8 +156,7 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-doctor-edge");
     let checkout = root.join("work-repo");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &checkout, &home);
+    let cli = BoardCli::new(&sandbox, &checkout, root.join("home"));
     std::fs::create_dir_all(&checkout).unwrap();
     git(["init", "-b", "main"], Some(&checkout));
 
@@ -189,10 +177,10 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
     let remote = make_bare_remote(&root, "ipv6-board.git", ObjectFormat::Sha1);
     let remote_text = path_text(&remote);
     let init = cli.expect_json(["board", "init", "--remote", remote_text, "--alias", "v6"]);
-    let dir_name = init["dir"].as_str().unwrap().to_owned();
+    let dir_name = init["dir"].as_str().unwrap();
 
     // Rewrite binding endpoint to bracketed IPv6 SCP.
-    let binding_path = home.join(".boards").join(&dir_name).join("binding.json");
+    let binding_path = cli.store_path(dir_name).join("binding.json");
     let binding_text = std::fs::read_to_string(&binding_path).unwrap();
     let old_ep = format!("\"endpoint\": \"{remote_text}\"");
     std::fs::write(

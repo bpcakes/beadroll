@@ -97,7 +97,7 @@ fn board_init_join_reattach_list_and_leave_lifecycle() {
         "--forget",
     ]);
     assert_eq!(forgot["forgotten"], Json::Bool(true));
-    assert!(!cli_b.home.join(".boards").join(&retained_dir).exists());
+    assert!(!cli_b.store_path(&retained_dir).exists());
 }
 
 #[test]
