@@ -1,11 +1,5 @@
 use super::*;
-use crate::fixtures::{assert_fallback_ran, refuse_kept_reader};
-
-fn assert_tree_read(log: &Path, tree: &str) {
-    let reads = assert_fallback_ran(log, tree);
-    let expected = format!("cat-file tree {tree}");
-    assert!(reads.lines().any(|line| line == expected), "{reads}");
-}
+use crate::fixtures::{assert_tree_read, refuse_kept_reader};
 
 fn assert_recovered(sandbox: &Sandbox, run: &Run, machine: &Machine) -> Machine {
     assert_rebuilt_and_synced(run, machine);

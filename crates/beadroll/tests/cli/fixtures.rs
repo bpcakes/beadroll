@@ -312,6 +312,12 @@ pub(crate) fn assert_fallback_ran(log: &Path, label: &str) -> String {
     reads
 }
 
+pub(crate) fn assert_tree_read(log: &Path, tree: &str) {
+    let reads = assert_fallback_ran(log, tree);
+    let expected = format!("cat-file tree {tree}");
+    assert!(reads.lines().any(|line| line == expected), "{reads}");
+}
+
 pub(crate) fn coordination_refs(remote: &Path) -> String {
     git(
         ["for-each-ref", "--format=%(refname)", "refs/beads"],
