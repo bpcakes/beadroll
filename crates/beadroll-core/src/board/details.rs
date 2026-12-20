@@ -60,6 +60,41 @@ fn valid_key(key: &str) -> bool {
 }
 
 impl QuestionOption {
+    fn validate_label(&self) -> Result<(), DetailsError> {
+        if self.label.len() > MAX_LABEL_BYTES
+            || !self.label.chars().any(|c| {
+                !c.is_whitespace() && !is_terminal_control(c) && c.width().unwrap_or(0) > 0
+            })
+        {
+            return Err(DetailsError::Label);
+        }
+        if self
+            .label
+            .chars()
+            .any(|c| c >= '\u{7f}' && is_terminal_control(c))
+        {
+            return Err(DetailsError::Control);
+        }
+        Ok(())
+    }
+
+    fn decode(raw: &str) -> Option<Self> {
+        let (key, quoted) = raw.split_once(' ')?;
+        if quoted.len() > 6 * MAX_LABEL_BYTES + 2 || !valid_key(key) {
+            return None;
+        }
+        Some(Self {
+            key: key.to_owned(),
+            label: json::deserialize(quoted.as_bytes()).ok()?,
+        })
+    }
+
+    pub(super) fn canonical(raw: &str) -> Option<Self> {
+        let option = Self::decode(raw)?;
+        option.validate_label().ok()?;
+        (option.quoted_label() == raw.split_once(' ')?.1).then_some(option)
+    }
+
     pub(super) fn quoted_label(&self) -> String {
         let mut quoted = String::new();
         json::write_chars(&mut quoted, self.label.chars(), Format::COMPACT);
@@ -97,20 +132,7 @@ impl MessageDetails {
             {
                 return Err(DetailsError::Duplicate(option.key.clone()));
             }
-            if option.label.len() > MAX_LABEL_BYTES
-                || !option.label.chars().any(|c| {
-                    !c.is_whitespace() && !is_terminal_control(c) && c.width().unwrap_or(0) > 0
-                })
-            {
-                return Err(DetailsError::Label);
-            }
-            if option
-                .label
-                .chars()
-                .any(|c| c >= '\u{7f}' && is_terminal_control(c))
-            {
-                return Err(DetailsError::Control);
-            }
+            option.validate_label()?;
         }
         if let Some(recommend) = &self.recommend
             && !self.options.iter().any(|option| &option.key == recommend)
@@ -183,14 +205,10 @@ impl MessageDetails {
         let mut details = Self::default();
         for line in block.split('\n') {
             if let Some(raw) = line.strip_prefix("option ") {
-                let (key, quoted) = raw.split_once(' ')?;
-                if details.options.len() >= MAX_OPTIONS || quoted.len() > 6 * MAX_LABEL_BYTES + 2 {
+                if details.options.len() >= MAX_OPTIONS {
                     return None;
                 }
-                details.options.push(QuestionOption {
-                    key: key.to_owned(),
-                    label: json::deserialize(quoted.as_bytes()).ok()?,
-                });
+                details.options.push(QuestionOption::decode(raw)?);
             } else if let Some(key) = line.strip_prefix("recommend ")
                 && details.recommend.is_none()
             {

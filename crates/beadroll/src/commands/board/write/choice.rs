@@ -9,9 +9,9 @@ use super::{
     BoardCommandOutput, BoardContext, ReplyPlanInput, execute_board_write, finish_reply,
     plan_reply_in_tx, resolve_message_in_tx, select_board,
 };
-use crate::cli::{visible, visible_multiline};
-use crate::commands::Failure;
+use crate::cli::visible;
 use crate::commands::board::{ChoiceArgs, PullFallbackNotice, PullMode, read::read_for_caller};
+use crate::commands::{Failure, Line};
 
 fn selection(
     args: &ChoiceArgs,
@@ -50,7 +50,7 @@ fn selection(
 pub(crate) fn review_choice(
     ctx: &BoardContext,
     args: &ChoiceArgs,
-) -> Result<(String, String), Failure> {
+) -> Result<(String, Vec<Line>, String), Failure> {
     let board = select_board(ctx, args.board.as_deref())?;
     let (snap, identity) = read_for_caller(
         ctx,
@@ -77,31 +77,27 @@ pub(crate) fn review_choice(
     .ok_or_else(|| Failure::new(Code::Validation, "no open request for this handle"))?;
     let (question, option) = selection(args, projection, &snap.binding, &request)?;
     let thread = request.thread;
-    let mut prompt = format!(
-        "Board {}  #{}  thread {}\n",
+    let mut lines = vec![Line::from(format!(
+        "Board {}  #{}  thread {}",
         board.alias, thread.channel, thread.uid
-    );
+    ))];
     for &uid in &thread.message_order {
         if let Some(msg) = projection.message(uid)
             && let Some(text) = msg.visible_body()
         {
-            prompt.push_str(&format!("  {}  {}\n", msg.actor.name, uid));
-            for line in visible_multiline(text).split('\n') {
-                prompt.push_str("    ");
-                prompt.push_str(line);
-                prompt.push('\n');
-            }
+            lines.push(Line::from(format!("  {}  {}", msg.actor.name, uid)));
+            super::MessageView::full(text).push_lines("    ", &mut lines);
         }
     }
-    prompt.push_str(&format!(
-        "Answer {} as {} on {} with [{}] {}? Type yes to send. ",
+    let prompt = format!(
+        "Reply to {} as {} on {} with [{}] {} and answer your request? Type yes to send. ",
         question.uid,
         identity.actor.name,
         board.alias,
         option.key,
         visible(&option.label)
-    ));
-    Ok((request.token, prompt))
+    );
+    Ok((request.token, lines, prompt))
 }
 
 pub(crate) fn choose(

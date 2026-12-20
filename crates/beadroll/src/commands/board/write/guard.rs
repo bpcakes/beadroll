@@ -26,6 +26,9 @@ pub(super) fn request<'a>(
     thread_id: &str,
     expected: Option<&str>,
 ) -> Result<Option<Request<'a>>, Failure> {
+    if !BoardRequestScope::still_selected(&selected.store, selected.registry_key)? {
+        return Err(changed());
+    }
     let uid = resolve_thread_in_tx(projection, &binding.prefix, thread_id)?;
     let thread = projection.thread(uid).ok_or_else(changed)?;
     let handle = identity.caller.handle();
@@ -33,19 +36,29 @@ pub(super) fn request<'a>(
     if thread.status() != ThreadStatus::Open || tags.is_empty() {
         return Ok(None);
     }
-    let scope = BoardRequestScope::new(&selected.store, &selected.alias, binding, identity)?;
-    let tokens = scope.for_thread(projection, thread, &tags);
     if tags.len() != 1 {
         return Err(ambiguous());
     }
+    let scope = BoardRequestScope::new(
+        &selected.store,
+        selected.registry_key,
+        &selected.alias,
+        binding,
+        identity,
+    )?;
+    let tokens = scope.for_thread(projection, thread, &tags);
     let tag = tags.pop().ok_or_else(changed)?;
     let token = tokens.token(&tag);
     if expected.is_some_and(|candidate| candidate != token) {
         return Err(changed());
     }
-    if tag.handoff == HandoffKind::Explicit
-        && projection.has_other_explicit_request(thread, handle, tag.event_id)
-    {
+    let other = match tag.handoff {
+        HandoffKind::Explicit => {
+            projection.has_other_explicit_request(thread, handle, tag.event_id)
+        }
+        HandoffKind::Auto => projection.has_other_auto_request(thread, handle, tag.event_id),
+    };
+    if other {
         return Err(ambiguous());
     }
     Ok(Some(Request { thread, tag, token }))
@@ -55,12 +68,12 @@ pub(super) fn ambiguous() -> Failure {
     Failure::new(Code::AmbiguousTarget, "a reply could answer more than one board request")
         .with_hint("Use separate threads for independent requests, or reply with --keep-awaiting to leave all requests pending.")
 }
+
 pub(crate) fn reviewed_reply(
     ctx: &super::BoardContext,
     args: &super::ReplyArgs,
     expected: &str,
 ) -> Result<super::BoardCommandOutput, Failure> {
-    use beadroll_core::board::MessageDetails;
     use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
     if args.write_mode == BoardWriteMode::Offline
         || args.await_mode != ReplyAwaitMode::Default
@@ -87,11 +100,7 @@ pub(crate) fn reviewed_reply(
             )?
             .ok_or_else(changed)?;
             if item.tag.handoff == HandoffKind::Explicit
-                && item.thread.message_order.iter().any(|id| {
-                    projection.message(*id).is_some_and(|msg| {
-                        MessageDetails::parse(&msg.body).is_some_and(|(_, d)| !d.options.is_empty())
-                    })
-                })
+                && projection.has_question_history(item.thread)
             {
                 return Err(Failure::new(
                     Code::Validation,

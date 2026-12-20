@@ -4,7 +4,11 @@ use std::io::{self, IsTerminal as _};
 use beadroll_core::code::Code;
 
 use super::args::{opt_text, required_text};
-use crate::cli::{output, parse::Namespace};
+use crate::cli::{
+    output,
+    paint::{self, Color},
+    parse::Namespace,
+};
 use crate::commands::board::{self, BoardCommandOutput, BoardContext, ChoiceArgs};
 use crate::commands::{Failure, OutputMode};
 
@@ -40,8 +44,9 @@ pub(super) fn choose(
             return Err(Failure::new(Code::Usage, "--choose requires --expect-request TOKEN or interactive confirmation")
                 .with_hint("Review the thread with bead board read --as HANDLE --json and use its requests[].token."));
         }
-        let (token, prompt) = board::review_choice(ctx, &args)?;
-        if output::prompt(&ctx.detached.git, prompt)?.as_deref() != Some("yes") {
+        let (token, lines, prompt) = board::review_choice(ctx, &args)?;
+        let review = paint::render_all(&lines, Color::Plain) + "\n";
+        if output::confirm(&ctx.detached.git, review, &prompt)? != Some(true) {
             return Err(Failure::new(
                 Code::Validation,
                 "choice not confirmed, no message written",

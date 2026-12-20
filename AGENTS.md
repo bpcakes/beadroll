@@ -126,6 +126,10 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
     `message_retract`) plus internal inert `checkpoint` (emitted while
     `(placed_frontier ∪ own_predecessor).len() > 1,024`, or when compacting `deps` on an event
     whose encoded line would otherwise exceed 262,144 bytes).
+    A choice uses a `message_add` with `reply_to`, only an explicit answer, and a canonical
+    `Choice: KEY "LABEL"\n[bead choice v1 HEX]` body. The fingerprint binds the channel,
+    opening kind, authors, bodies and direct recipients of the root and question, independent of
+    rekeyed IDs. A mismatched choice remains readable but contributes no answer on replay.
   - `cursors/<caller_hash>.json` (machine-local only, never pushed; `indent=1` with compact
     fallback under 16 MiB): top-level `baseline_heads` (downward-closed >24h creation baseline),
     `unassigned_unknown` (plus optional `unassigned_unknown_overflow_digest`), and per-thread

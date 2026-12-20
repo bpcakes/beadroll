@@ -221,6 +221,7 @@ impl BoardJournal {
                 thread.message_order = state.ancestry.poset_order(&thread.message_order);
             }
             thread.await_ops.sort_unstable_by_key(|op| op.event_id);
+            super::choice::drop_mismatched_answers(thread, &state.messages);
             thread.recompute_awaiting(&state.messages, &state.ancestry);
         }
 

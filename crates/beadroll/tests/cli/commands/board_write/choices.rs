@@ -1,3 +1,5 @@
+mod integrity;
+
 use beadroll_test_support::{Json, parse_json};
 
 use super::{BoardCli, init_board_env, publication::assert_publication_warning};

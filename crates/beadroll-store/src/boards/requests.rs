@@ -9,6 +9,19 @@ pub struct BoardRequestScope(Sha256);
 pub struct BoardRequestTokens(Sha256);
 
 impl BoardRequestScope {
+    /// Check the atomic registry file without reversing registry and store lock order.
+    pub fn still_selected(
+        store: &BoardStore,
+        selected_key: Option<FileKey>,
+    ) -> Result<bool, Error> {
+        let root = super::boards_root(&store.workspace().settings)?;
+        let dir_fd = super::dir_io::open_existing_dir_nofollow(&root)?;
+        let name = crate::layout::BOARD_REGISTRY;
+        let (_, meta) = crate::fs::open_regular_at(dir_fd, name, "board registry")
+            .map_err(|err| beadroll_git::IoError::at(&err, root.join(name)))?;
+        Ok(selected_key.is_some() && selected_key == FileKey::of_meta(&meta))
+    }
+
     pub fn new(
         store: &BoardStore,
         selected_key: Option<FileKey>,
