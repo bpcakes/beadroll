@@ -6,7 +6,7 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::text::strip;
 use beadroll_git::{Cancel, Deadline, Env};
 
-use crate::actor::detect_harness_env;
+use crate::actor::{detect_harness_env, select_harness};
 use crate::error::Error;
 use crate::project::{MAX_HANDLE_BYTES, slugify_project, try_current_project_for_agent};
 use crate::settings::Settings;
@@ -194,60 +194,30 @@ fn detect_board_agent(
     probe: HarnessProbe,
     nearest: &HarnessLookup<'_>,
 ) -> Result<(Option<String>, Option<String>), Error> {
-    if let Some(raw_agent) = settings.var("BEAD_AGENT") {
-        let agent = validate_bead_agent(raw_agent, mode)?;
-        let thread = parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
-        return Ok((Some(agent), thread));
-    }
+    let (agent, env_thread) = if let Some(raw) = settings.var("BEAD_AGENT") {
+        (validate_bead_agent(raw, mode)?, None)
+    } else {
+        let detected = detect_harness_env(settings);
+        let nearest = if probe == HarnessProbe::Allow && detected.len() != 1 {
+            nearest(&settings.git)?
+        } else {
+            None
+        };
+        let Some((agent, thread)) = select_harness(detected, nearest) else {
+            return Ok((None, None));
+        };
+        (agent.to_owned(), thread)
+    };
 
-    let detected = detect_harness_env(settings);
-
-    match detected.as_slice() {
-        [] => {
-            if probe == HarnessProbe::Allow
-                && let Some(harness) = nearest(&settings.git)?
-            {
-                let thread =
-                    parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
-                return Ok((Some(harness.to_owned()), thread));
-            }
-            Ok((None, None))
-        }
-        [(harness, env_thread)] => {
-            let bead_thread =
-                parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
-            let thread = match bead_thread {
-                Some(t) => Some(t),
-                None => parse_optional_thread(
-                    env_thread.as_deref(),
-                    BoardIdentityMode::Read,
-                    "harness thread",
-                )?,
-            };
-            Ok((Some((*harness).to_owned()), thread))
-        }
-        many => {
-            let picked = if probe == HarnessProbe::Allow {
-                nearest(&settings.git)?
-                    .and_then(|name| many.iter().position(|(kind, _)| *kind == name))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let (harness, env_thread) = &many[picked];
-            let bead_thread =
-                parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
-            let thread = match bead_thread {
-                Some(t) => Some(t),
-                None => parse_optional_thread(
-                    env_thread.as_deref(),
-                    BoardIdentityMode::Read,
-                    "harness thread",
-                )?,
-            };
-            Ok((Some((*harness).to_owned()), thread))
-        }
-    }
+    let thread = match parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")? {
+        Some(thread) => Some(thread),
+        None => parse_optional_thread(
+            env_thread.as_deref(),
+            BoardIdentityMode::Read,
+            "harness thread",
+        )?,
+    };
+    Ok((Some(agent), thread))
 }
 
 fn validate_bead_agent(raw: &OsStr, mode: BoardIdentityMode) -> Result<String, Error> {

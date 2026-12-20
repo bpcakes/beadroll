@@ -289,14 +289,16 @@ impl Label {
     }
 }
 
-pub(crate) fn detect_harness_env(settings: &Settings) -> Vec<(&'static str, Option<OsString>)> {
+type Harness = (&'static str, Option<OsString>);
+
+pub(crate) fn detect_harness_env(settings: &Settings) -> Vec<Harness> {
     let raw = |key: &str| settings.var(key).map(OsStr::to_os_string);
     let claude_thread = raw("CLAUDE_CODE_SESSION_ID");
     let codex_thread = raw("CODEX_THREAD_ID").or_else(|| raw("CODEX_SESSION_ID"));
     let cursor_thread = raw("CURSOR_CONVERSATION_ID");
     let antigravity_conversation = raw("ANTIGRAVITY_CONVERSATION_ID");
 
-    let mut detected: Vec<(&'static str, Option<OsString>)> = Vec::new();
+    let mut detected = Vec::new();
     if codex_thread.is_some() {
         detected.push(("codex", codex_thread));
     }
@@ -313,6 +315,19 @@ pub(crate) fn detect_harness_env(settings: &Settings) -> Vec<(&'static str, Opti
     detected
 }
 
+pub(crate) fn select_harness(
+    detected: Vec<Harness>,
+    nearest: Option<&'static str>,
+) -> Option<Harness> {
+    if detected.is_empty() {
+        return nearest.map(|agent| (agent, None));
+    }
+    let index = nearest
+        .and_then(|agent| detected.iter().position(|(kind, _)| *kind == agent))
+        .unwrap_or(0);
+    detected.into_iter().nth(index)
+}
+
 /// With more than one harness's variables set, the nearest harness in the process tree decides
 /// when it is one of them; otherwise the first in the fallback order Codex, Claude, Cursor,
 /// Antigravity does. A harness learned later goes last, so every earlier pair keeps its answer.
@@ -327,21 +342,13 @@ pub fn detect_actor(
         printed_text(value.as_bytes())
     };
     let raw = |key: &str| settings.var(key).map(OsStr::to_os_string);
-    let (agent, thread): (OsString, Option<OsString>) = if let Some(agent) = raw("BEAD_AGENT") {
-        (agent, raw("BEAD_THREAD"))
+    let (agent, thread) = if let Some(agent) = raw("BEAD_AGENT") {
+        (agent, None)
     } else {
         let detected = detect_harness_env(settings);
-        let chosen = match detected.len() {
-            0 => ("human", None),
-            1 => detected.into_iter().next().unwrap_or(("human", None)),
-            _ => {
-                let index = nearest()
-                    .and_then(|agent| detected.iter().position(|(kind, _)| *kind == agent))
-                    .unwrap_or(0);
-                detected.into_iter().nth(index).unwrap_or(("human", None))
-            }
-        };
-        (OsString::from(chosen.0), chosen.1)
+        let nearest = if detected.len() > 1 { nearest() } else { None };
+        let (agent, thread) = select_harness(detected, nearest).unwrap_or(("human", None));
+        (OsString::from(agent), thread)
     };
     let thread = raw("BEAD_THREAD").or(thread);
     let name = name
