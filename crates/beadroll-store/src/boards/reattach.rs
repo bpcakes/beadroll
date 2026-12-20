@@ -2,15 +2,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_core::board::is_valid_board_alias;
 use beadroll_git::{Cancel, Deadline};
 
 use super::binding::BoardBinding;
-use super::io::{PreparedBoardFile, validate_handle_text};
+use super::io::PreparedBoardFile;
 use super::leave::ForceMode;
 use super::meta::{BoardMeta, PublishedState, UncertainPush};
-use super::registry::{AliasChoice, BoardRegistryLock, RegistryEntry, SetDefault};
-use super::staging::active_alias_for_board;
+use super::registry::{AliasChoice, BoardRegistryLock, SetDefault};
 use super::{BoardStore, BoardTransportLock, BoardWsLock};
 use crate::error::Error;
 use crate::settings::Settings;
@@ -153,14 +151,7 @@ pub fn reattach_retained_store(
     settings: Arc<Settings>,
     req: ReattachRequest<'_>,
 ) -> Result<ReattachOutcome, Error> {
-    if let AliasChoice::Explicit(alias) = req.alias
-        && !is_valid_board_alias(alias)
-    {
-        return Err(Error::Config(format!("invalid board alias {alias:?}")));
-    }
-    if let Some(ref handle) = req.alias_handle {
-        validate_handle_text(handle, "board alias handle")?;
-    }
+    req.alias.validate_for_join(req.alias_handle.as_deref())?;
     req.expected_binding.validate()?;
     if req.expected_binding.dir_name() != req.dir_name {
         return Err(Error::Config(format!(
@@ -170,20 +161,8 @@ pub fn reattach_retained_store(
     }
 
     let reg_lock = BoardRegistryLock::acquire(&settings, req.deadline, req.cancel)?;
-    let mut registry = reg_lock.load()?;
-    let alias = registry.resolve_alias(req.alias)?;
     // Check active board conflicts BEFORE opening or waiting on store locks.
-    if let Some(existing_alias) = active_alias_for_board(
-        reg_lock.boards_dir(),
-        &registry,
-        &req.expected_binding.store_id,
-        &req.expected_binding.workspace,
-        &req.expected_binding.ref_name,
-    )? {
-        return Err(Error::Config(format!(
-            "board is already joined under alias {existing_alias:?}"
-        )));
-    }
+    let (mut registry, alias) = reg_lock.load_for_join(req.alias, req.expected_binding)?;
 
     let lock_deadline = req.deadline.min(Deadline::after(REATTACH_LOCK_TIMEOUT));
     let store = BoardStore::open(
@@ -218,15 +197,12 @@ pub fn reattach_retained_store(
             None
         }
     };
-    registry.boards.insert(
-        alias.clone(),
-        RegistryEntry {
-            dir: req.dir_name.to_owned(),
-            generation: req.expected_binding.generation.clone(),
-            handle: req.alias_handle,
-        },
+    registry.register(
+        &alias,
+        req.expected_binding,
+        req.alias_handle,
+        req.set_default,
     );
-    registry.apply_default(&alias, req.set_default);
     let prepared_reg = reg_lock.prepare_save(&registry, &settings.failpoints)?;
 
     // Commit meta.json and clear acknowledged uncertain-push.json BEFORE committing binding.json

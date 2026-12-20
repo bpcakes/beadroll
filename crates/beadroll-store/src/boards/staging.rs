@@ -5,21 +5,18 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use beadroll_core::board::is_valid_board_alias;
 use beadroll_git::{Cancel, Deadline, IoError};
 use rustix::fs::{Mode, OFlags};
 
 use super::BoardStore;
 use super::binding::BoardBinding;
-use super::io::{remove_children_except, validate_handle_text};
+use super::io::remove_children_except;
 use super::meta::BoardMeta;
 use super::registry::{
-    AliasChoice, BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault, parse_store_dir_name,
+    AliasChoice, BoardRegistry, BoardRegistryLock, SetDefault, parse_store_dir_name,
 };
 use crate::error::Error;
-use crate::fs::{
-    LockedFile, dir_entries, flush_parent, is_real_directory, private_dir, reject_symlink_dir,
-};
+use crate::fs::{LockedFile, dir_entries, flush_parent, is_real_directory, private_dir};
 use crate::identity::hex_token;
 use crate::layout;
 use crate::settings::Settings;
@@ -69,44 +66,10 @@ fn create_private_empty_file(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn active_alias_for_board(
-    boards_dir: &Path,
-    registry: &BoardRegistry,
-    store_id: &str,
-    workspace: &str,
-    ref_name: &str,
-) -> Result<Option<String>, Error> {
-    for (alias, entry) in &registry.boards {
-        let Some((entry_store_id, _)) = parse_store_dir_name(&entry.dir) else {
-            continue;
-        };
-        if entry_store_id != store_id {
-            continue;
-        }
-        let store_dir = boards_dir.join(&entry.dir);
-        reject_symlink_dir(&store_dir)?;
-        match BoardBinding::read(&store_dir)? {
-            Some(existing) if existing.workspace == workspace && existing.ref_name == ref_name => {
-                return Ok(Some(alias.clone()));
-            }
-            Some(_) => {}
-            None => {
-                return Err(Error::Config(format!(
-                    "active board alias {alias:?} references store {:?} with missing binding.json; repair or run `bead board leave {alias} --forget --force` first",
-                    entry.dir
-                )));
-            }
-        }
-    }
-    Ok(None)
-}
-
 fn find_retained_store(
     boards_dir: &Path,
     registry: &BoardRegistry,
-    store_id: &str,
-    workspace: &str,
-    ref_name: &str,
+    requested: &BoardBinding,
 ) -> Result<Option<(String, BoardBinding)>, Error> {
     for path in dir_entries(boards_dir)? {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -115,7 +78,7 @@ fn find_retained_store(
         let Some((entry_store_id, entry_gen)) = parse_store_dir_name(name) else {
             continue;
         };
-        if entry_store_id != store_id {
+        if entry_store_id != requested.store_id {
             continue;
         }
         if registry.boards.values().any(|entry| entry.dir == name) {
@@ -127,8 +90,8 @@ fn find_retained_store(
         if let Some(binding) = BoardBinding::read(&path)?
             && binding.generation == entry_gen
             && binding.dir_name() == name
-            && binding.workspace == workspace
-            && binding.ref_name == ref_name
+            && binding.workspace == requested.workspace
+            && binding.ref_name == requested.ref_name
         {
             return Ok(Some((name.to_owned(), binding)));
         }
@@ -213,14 +176,7 @@ impl StagedBoardDir {
         settings: Arc<Settings>,
         req: InstallRequest<'_>,
     ) -> Result<InstallOutcome, Error> {
-        if let AliasChoice::Explicit(alias) = req.alias
-            && !is_valid_board_alias(alias)
-        {
-            return Err(Error::Config(format!("invalid board alias {alias:?}")));
-        }
-        if let Some(ref handle) = req.alias_handle {
-            validate_handle_text(handle, "board alias handle")?;
-        }
+        req.alias.validate_for_join(req.alias_handle.as_deref())?;
         if req.binding.generation != self.generation {
             return Err(Error::Config(
                 "board binding generation must match the freshly minted staging generation"
@@ -240,26 +196,10 @@ impl StagedBoardDir {
         req.meta.write_existing(&self.path, &settings.failpoints)?;
 
         let reg_lock = BoardRegistryLock::acquire(&settings, req.deadline, req.cancel)?;
-        let mut registry = reg_lock.load()?;
-        let alias = registry.resolve_alias(req.alias)?;
-        if let Some(existing_alias) = active_alias_for_board(
-            reg_lock.boards_dir(),
-            &registry,
-            &req.binding.store_id,
-            &req.binding.workspace,
-            &req.binding.ref_name,
-        )? {
-            return Err(Error::Config(format!(
-                "board is already joined under alias {existing_alias:?}"
-            )));
-        }
-        if let Some((dir, retained)) = find_retained_store(
-            reg_lock.boards_dir(),
-            &registry,
-            &req.binding.store_id,
-            &req.binding.workspace,
-            &req.binding.ref_name,
-        )? {
+        let (mut registry, alias) = reg_lock.load_for_join(req.alias, req.binding)?;
+        if let Some((dir, retained)) =
+            find_retained_store(reg_lock.boards_dir(), &registry, req.binding)?
+        {
             return Ok(InstallOutcome::RetainedStoreExists {
                 dir,
                 binding: Box::new(retained),
@@ -277,15 +217,7 @@ impl StagedBoardDir {
 
         // Prepare and fsync the updated registry BEFORE renaming the staged directory so
         // pre-commit validation/flush errors never mutate disk state.
-        registry.boards.insert(
-            alias.clone(),
-            RegistryEntry {
-                dir: dir_name.clone(),
-                generation: req.binding.generation.clone(),
-                handle: req.alias_handle,
-            },
-        );
-        registry.apply_default(&alias, req.set_default);
+        registry.register(&alias, req.binding, req.alias_handle, req.set_default);
         let prepared_reg = reg_lock.prepare_save(&registry, &settings.failpoints)?;
         self.commit_staged_dir(&reg_lock, &dir_name, &final_dir, prepared_reg, &settings)?;
         let opened = BoardStore::open(settings, &dir_name, &req.binding.generation)?;
