@@ -85,6 +85,7 @@ pub(crate) fn pending(
     ctx: &BoardContext,
     args: PendingArgs,
     output: OutputMode,
+    columns: Option<&[String]>,
 ) -> Result<BoardCommandOutput, Failure> {
     let selected = select_boards(ctx, &args.select)?;
     let scope = selected.scope;
@@ -97,7 +98,14 @@ pub(crate) fn pending(
     let mut first_err: Option<Failure> = None;
 
     for board in &selected.boards {
-        let loaded = read_for_viewer(ctx, board, args.pull, args.as_handle.as_deref(), output);
+        let loaded = read_for_viewer(
+            ctx,
+            board,
+            args.pull,
+            args.as_handle.as_deref(),
+            output,
+            columns,
+        );
         let (snap, viewer) = match loaded {
             Ok(inputs) => inputs,
             Err(err) => {

@@ -178,6 +178,19 @@ fn request_tokens_distinguish_sessions_even_for_an_explicit_shared_handle() {
     assert_ne!(token("a", &[]), token("b", &[]));
     assert_ne!(token("a", &explicit), token("b", &explicit));
     assert_ne!(token("a", &explicit), token("a", &[]));
+    let nested = |child, project| {
+        cli.cmd(["board", "pending", "--local", "--as", "codex-demo"])
+            .env_remove("BEAD_AGENT")
+            .env_remove("BEAD_THREAD")
+            .env("BEAD_PROJECT", project)
+            .env("CODEX_THREAD_ID", "parent")
+            .env("CLAUDE_CODE_SESSION_ID", child)
+            .expect_json()["items"][0]["requests"][0]["token"]
+            .clone()
+    };
+    assert_eq!(nested("one", "demo"), nested("one", "demo"));
+    assert_ne!(nested("one", "demo"), nested("two", "demo"));
+    assert_ne!(nested("one", "demo"), nested("one", "other"));
 }
 
 fn pending_token(cli: &BoardCli<'_>) -> Json {
@@ -306,4 +319,51 @@ fn identical_request_ids_are_bound_to_the_selected_board_and_transitive_history(
     };
     assert_ne!(*token, replace("Context", "Revised"));
     assert_ne!(*token, replace("Confirm?", "Proceed?"));
+}
+
+#[test]
+fn rejoining_during_board_selection_invalidates_inflight_tokens_but_plain_ids_need_no_token() {
+    use beadroll_test_support::{Gate, ProcessGroup, Spawned, parse_json};
+    use std::time::Duration;
+    let (sandbox, machine) = crate::fresh_this_build_machine("reviews");
+    let (cli, tid) = query_board(&sandbox);
+    cli.expect_json(["board", "sync"]);
+    let remote = sandbox.root().join("board.git");
+    let limit = Duration::from_secs(10);
+    for fields in ["requests", "id"] {
+        let gate = Gate::new(&sandbox, fields);
+        let command = cli
+            .pinned(
+                &machine,
+                [
+                    "board",
+                    "pending",
+                    "--as",
+                    "bob",
+                    "--local",
+                    "--all-boards",
+                    "--fields",
+                    fields,
+                    "--json",
+                ],
+            )
+            .failpoints(&gate.at("board.before-open"))
+            .command();
+        let mut child = Spawned::start(command, ProcessGroup::Inherited);
+        child.wait_for(&gate.ready(), limit);
+        cli.expect_json(["board", "leave", "team"]);
+        cli.expect_json(["board", "join", path_text(&remote), "--alias", "team"]);
+        gate.open();
+        let run = child.communicate(limit);
+        if fields == "requests" {
+            run.assert_exit(1).assert_error_code("CONFIG");
+            assert!(run.stderr.contains("registry changed"));
+        } else {
+            run.assert_ok();
+            assert_eq!(
+                parse_json(&run.stdout).unwrap()["items"][0]["id"].as_str(),
+                Some(tid.as_str())
+            );
+        }
+    }
 }

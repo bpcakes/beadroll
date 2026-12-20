@@ -213,9 +213,9 @@ pub(crate) fn run(
         BoardCommand::Doctor => {
             call.execute(|ctx| board::doctor(ctx, args::parse_board_select(ns)?))
         }
-        BoardCommand::Pending => {
-            call.execute(|ctx| board::pending(ctx, args::pending(ns)?, output_mode))
-        }
+        BoardCommand::Pending => call.execute_projected(|ctx, columns| {
+            board::pending(ctx, args::pending(ns)?, output_mode, columns)
+        }),
         BoardCommand::Prime => call.execute(|ctx| board::prime(ctx, args::prime(ns)?)),
         BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),
         BoardCommand::Channels => call.execute(|ctx| board::channels(ctx, args::channels(ns)?)),
@@ -271,6 +271,16 @@ impl BoardInvocation<'_> {
         self,
         action: impl FnOnce(&BoardContext) -> Result<board::BoardCommandOutput, Failure>,
     ) -> Result<Option<Printed>, Failure> {
+        self.execute_projected(|ctx, _| action(ctx))
+    }
+
+    fn execute_projected(
+        self,
+        action: impl FnOnce(
+            &BoardContext,
+            Option<&[String]>,
+        ) -> Result<board::BoardCommandOutput, Failure>,
+    ) -> Result<Option<Printed>, Failure> {
         let (prepared, _signals) = prepare(self.settings, self.run_lifetime)?;
         self.ns.validate_bounds()?;
         // Read resolves its own projection after distinguishing a channel from a thread.
@@ -288,7 +298,10 @@ impl BoardInvocation<'_> {
             self.globals.actor,
             std::os::unix::process::parent_id(),
         );
-        let mut output = action(&ctx)?;
+        let mut output = action(
+            &ctx,
+            projection.as_ref().map(|(fields, _)| fields.as_slice()),
+        )?;
         if let Some((fields, target)) = projection
             && let Outcome::Structured(reply) = output.outcome
         {

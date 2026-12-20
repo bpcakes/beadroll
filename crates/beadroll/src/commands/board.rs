@@ -200,7 +200,7 @@ pub(crate) fn select_board(
     ctx: &BoardContext,
     board_flag: Option<&str>,
 ) -> Result<SelectedBoard, Failure> {
-    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+    let (registry, registry_key) = BoardRegistry::read_selection(&ctx.detached)?;
     let alias = resolve_alias_in(ctx, &registry, board_flag)?;
     let Some(entry) = registry.boards.get(&alias).cloned() else {
         return Err(not_joined_alias(&alias, &registry));
@@ -210,6 +210,7 @@ pub(crate) fn select_board(
         alias,
         entry,
         store,
+        registry_key,
         machine_handle: registry.handle,
     })
 }
@@ -278,7 +279,7 @@ fn for_each_joined_board(
     ctx: &BoardContext,
     mut visit: impl FnMut(String, Result<SelectedBoard, Failure>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
-    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+    let (registry, registry_key) = BoardRegistry::read_selection(&ctx.detached)?;
     ctx.detached.git.check_cancel()?;
     if registry.boards.is_empty() {
         return Err(Failure::new(
@@ -293,6 +294,7 @@ fn for_each_joined_board(
                 alias: alias.clone(),
                 entry,
                 store,
+                registry_key,
                 machine_handle: registry.handle.clone(),
             })
             .map_err(Failure::from);

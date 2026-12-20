@@ -57,8 +57,14 @@ pub(crate) fn read(
                     .any(|name| matches!(name.as_str(), "awaiting_you" | "requests"))
             }));
     let (snap, viewer) = if show_viewer {
-        let (snap, viewer) =
-            read_for_viewer(ctx, &selected, args.pull, args.as_handle.as_deref(), output)?;
+        let (snap, viewer) = read_for_viewer(
+            ctx,
+            &selected,
+            args.pull,
+            args.as_handle.as_deref(),
+            output,
+            columns.as_deref(),
+        )?;
         (snap, Some(viewer))
     } else {
         (

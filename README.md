@@ -549,7 +549,9 @@ with `--to`. Use `--keep-awaiting` to leave them pending.
 
 Each request's opaque `token` identifies the reviewed state on this machine.
 Review again if the caller or session, thread history, board binding or local
-board registry changes. A token provides no proof of identity or approval.
+board registry changes. The author’s project also matters. Changing checkouts
+or losing access to Git can change the inferred project. Set `BEAD_PROJECT`
+to keep it consistent. A token provides no proof of identity or approval.
 
 Use `--fields` with `--json` on `board list`, `channels`, `pending`, `read` and
 `inbox --peek` to choose fields in the order you want. Metadata such as the

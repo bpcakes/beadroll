@@ -12,16 +12,27 @@ pub struct BoardRequestTokens(Sha256);
 impl BoardRequestScope {
     pub fn new(
         store: &BoardStore,
+        selected_key: Option<FileKey>,
         alias: &str,
         binding: &BoardBinding,
         identity: &BoardIdentity,
     ) -> Result<Self, Error> {
         // Rejoining a retained store can reuse both its generation and its binding epoch.
         // Any atomic registry replacement therefore expires earlier local reviews.
-        let path = boards_root(&store.workspace().settings)?.join(layout::BOARD_REGISTRY);
-        let meta = std::fs::symlink_metadata(&path).map_err(|err| IoError::at(&err, &path))?;
-        let key = FileKey::of_meta(&meta)
-            .ok_or_else(|| Error::Config(format!("{} is not a regular file", path.display())))?;
+        let settings = &store.workspace().settings;
+        let root = boards_root(settings)?;
+        let dir_fd = super::dir_io::open_existing_dir_nofollow(&root)?;
+        let path = root.join(layout::BOARD_REGISTRY);
+        let (_, meta) =
+            crate::fs::open_regular_at(dir_fd, layout::BOARD_REGISTRY, "board registry")
+                .map_err(|err| IoError::at(&err, &path))?;
+        let key = selected_key
+            .filter(|key| Some(*key) == FileKey::of_meta(&meta))
+            .ok_or_else(|| {
+                Error::Config(
+                    "board registry changed during review, select the board again".to_owned(),
+                )
+            })?;
 
         let mut hash = Sha256::new();
         hash.update(b"bead board request v1");
@@ -41,6 +52,18 @@ impl BoardRequestScope {
         ] {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field);
+        }
+        // An explicit handle can be shared by nested harness sessions.
+        if settings.var("BEAD_AGENT").is_none() && settings.var("BEAD_THREAD").is_none() {
+            for (agent, session) in crate::actor::detect_harness_env(settings) {
+                if let Some(session) = session {
+                    let bytes = session.as_encoded_bytes();
+                    hash.update((agent.len() as u64).to_be_bytes());
+                    hash.update(agent);
+                    hash.update((bytes.len() as u64).to_be_bytes());
+                    hash.update(bytes);
+                }
+            }
         }
         Ok(Self(hash))
     }

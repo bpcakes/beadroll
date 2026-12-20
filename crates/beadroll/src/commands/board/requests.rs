@@ -14,6 +14,7 @@ use crate::commands::{Failure, Line, OutputMode, Tone};
 
 pub(super) struct RequestViewer {
     pub(super) identity: BoardIdentity,
+    output: OutputMode,
     scope: Option<BoardRequestScope>,
 }
 
@@ -23,19 +24,33 @@ pub(super) fn read_for_viewer(
     pull: PullMode,
     as_handle: Option<&OsStr>,
     output: OutputMode,
+    columns: Option<&[String]>,
 ) -> Result<(ReadSnapshot, RequestViewer), Failure> {
     let (snap, identity) =
         read_for_caller(ctx, board, pull, as_handle, PullFallbackNotice::Detailed)?;
     let scope = match output {
         OutputMode::Human => None,
+        OutputMode::Json
+            if columns.is_some_and(|names| !names.iter().any(|name| name == "requests")) =>
+        {
+            None
+        }
         OutputMode::Json => Some(BoardRequestScope::new(
             &board.store,
+            board.registry_key,
             &board.alias,
             &snap.binding,
             &identity,
         )?),
     };
-    Ok((snap, RequestViewer { identity, scope }))
+    Ok((
+        snap,
+        RequestViewer {
+            identity,
+            scope,
+            output,
+        },
+    ))
 }
 
 impl RequestViewer {
@@ -77,6 +92,7 @@ impl RequestViewer {
         thread: &BoardThread,
         detail: Option<&mut Vec<Line>>,
     ) -> Vec<Value> {
+        let detail = detail.filter(|_| self.output == OutputMode::Human);
         if self.scope.is_none() && detail.is_none() {
             return Vec::new();
         }
