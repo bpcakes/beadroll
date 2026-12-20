@@ -6,7 +6,7 @@ use super::{Comment, HydratedIssue, Issue};
 use crate::id::EventId;
 use crate::json::Value;
 
-pub(crate) use work::{IssueWork, PlacedTip, ReleasedWork};
+pub(crate) use work::{IssueWork, PlacedTip, ReleasedWork, TipUpdate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tip<'a> {

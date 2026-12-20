@@ -16,7 +16,7 @@ use crate::op::{DepRemoval, Op, OpName};
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
     Awaiting, Comment, Edge, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs, Stale,
-    State, Target, ValueField,
+    State, Target, TipUpdate, ValueField,
 };
 use writes::{write_register, write_status};
 
@@ -283,6 +283,10 @@ impl<'a> Ctx<'a> {
         self.names.of(name)
     }
 
+    fn record_tip(&self) -> TipUpdate<'a> {
+        TipUpdate::Record(self.eid, self.place)
+    }
+
     fn stale(&self, issue: &mut Issue, op: OpName, claim: Option<Target>) -> bool {
         issue.ignored(Stale {
             op,
@@ -316,52 +320,30 @@ impl<'a> Ctx<'a> {
     }
 }
 
-fn record_holder_comment_tip(c: &Ctx<'_>, issue: &mut Issue) {
+fn update_holder_tip(c: &Ctx<'_>, issue: &mut Issue, update: TipUpdate<'_>) {
+    if c.place.is_none() {
+        return;
+    }
     if c.claim.is_some_and(Held::owns_work) {
-        issue.work.record_confirmed(c.eid, c.place);
+        issue.work.update_confirmed(update);
         return;
     }
-    let provisional_ids: Vec<EventId> = issue
-        .provisional_claims
-        .iter()
-        .filter(|claim| *claim.owner == *c.who)
-        .map(|claim| claim.id)
-        .collect();
-    if !provisional_ids.is_empty() {
-        for id in provisional_ids {
-            issue.work.record_provisional(id, c.eid, c.place);
+    let mut matched = false;
+    for claim in &issue.provisional_claims {
+        if *claim.owner == *c.who {
+            issue.work.update_provisional(claim.id, update);
+            matched = true;
         }
-        return;
     }
-    if issue.claim.is_none() {
+    if !matched && issue.claim.is_none() {
         issue
             .work
-            .record_released_if_owner(c.eid, c.who, c.place, |event| c.k.saw_at(c.at, event));
+            .update_released_if_owner(c.who, update, |event| c.k.saw_at(c.at, event));
     }
 }
 
 fn advance_holder_same_branch(c: &Ctx<'_>, issue: &mut Issue) {
-    if c.claim.is_some_and(Held::owns_work) {
-        issue.work.advance_confirmed_same_branch(c.place);
-        return;
-    }
-    let provisional_ids: Vec<EventId> = issue
-        .provisional_claims
-        .iter()
-        .filter(|claim| *claim.owner == *c.who)
-        .map(|claim| claim.id)
-        .collect();
-    if !provisional_ids.is_empty() {
-        for id in provisional_ids {
-            issue.work.advance_provisional_same_branch(id, c.place);
-        }
-        return;
-    }
-    if issue.claim.is_none() {
-        issue
-            .work
-            .advance_released_same_branch(c.who, c.place, |event| c.k.saw_at(c.at, event));
-    }
+    update_holder_tip(c, issue, TipUpdate::AdvanceSameBranch(c.place));
 }
 
 fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
@@ -386,7 +368,7 @@ fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<
         text: text.to_owned(),
         where_: c.place.cloned(),
     });
-    record_holder_comment_tip(c, issue);
+    update_holder_tip(c, issue, c.record_tip());
     true
 }
 
