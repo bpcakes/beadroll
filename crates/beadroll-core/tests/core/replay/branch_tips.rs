@@ -3,7 +3,9 @@ use beadroll_core::state::{ClaimLocation, State, Tip, WorkTip};
 use beadroll_test_support::events::{id, journal, state, uid};
 use beadroll_test_support::{Json, json};
 
-use super::builders::tips::{at, base_events, claim_online as claim, created_at, event, placed};
+use super::builders::tips::{
+    at, base_events, claim_online as claim, created_at, event, offline, placed,
+};
 
 fn tracker(created: Option<Json>, later: &[(&str, &str, Json, Option<Json>)]) -> State {
     let mut events = created_at(created);
@@ -179,11 +181,10 @@ fn an_issue_touched_only_where_it_was_created_has_no_later_tip() {
 
 #[test]
 fn a_released_offline_claim_still_shows_its_holder_on_the_branch() {
-    let offline = json!({"mode": "offline", "generation": 1});
     let st = tracker(
         Some(at("main", "c0")),
         &[
-            ("a", "claim", offline, Some(at("feat", "c0"))),
+            ("a", "claim", offline(), Some(at("feat", "c0"))),
             ("a", "release", json!({}), Some(at("feat", "c1"))),
         ],
     );
@@ -194,6 +195,26 @@ fn a_released_offline_claim_still_shows_its_holder_on_the_branch() {
         commit: "c1",
     };
     assert_eq!(judged(&st), (true, Some(last)));
+}
+
+#[test]
+fn new_provisional_work_leaves_the_previous_release_and_peer_tips_alone() {
+    for (op, data) in [("comment", comment()), ("set", retitle())] {
+        let st = tracker(
+            None,
+            &[
+                ("a", "claim", offline(), Some(at("feat", "old"))),
+                ("a", "release", json!({}), None),
+                ("a", "claim", offline(), Some(at("feat", "new"))),
+                ("b", "claim", offline(), Some(at("feat", "peer"))),
+                ("a", op, data, Some(at("feat", "next"))),
+            ],
+        );
+        let issue = st.issue(uid(1)).unwrap();
+        assert_eq!(issue.released_work_tip().unwrap().commit, "old");
+        assert_eq!(issue.provisional_work_tip(uid(4)).unwrap().commit, "next");
+        assert_eq!(issue.provisional_work_tip(uid(5)).unwrap().commit, "peer");
+    }
 }
 
 #[test]
