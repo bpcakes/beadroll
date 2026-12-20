@@ -1,10 +1,9 @@
 use beadroll_core::board::{ActionableTag, BoardProjection, BoardThread};
 use beadroll_core::id::EventId;
-use beadroll_git::IoError;
 use sha2::{Digest as _, Sha256};
 
-use super::{BoardBinding, BoardIdentity, BoardStore, boards_root};
-use crate::{Error, FileKey, layout};
+use super::{BoardBinding, BoardIdentity, BoardStore};
+use crate::{Error, FileKey};
 
 pub struct BoardRequestScope(Sha256);
 pub struct BoardRequestTokens(Sha256);
@@ -17,22 +16,11 @@ impl BoardRequestScope {
         binding: &BoardBinding,
         identity: &BoardIdentity,
     ) -> Result<Self, Error> {
-        // Rejoining a retained store can reuse both its generation and its binding epoch.
-        // Any atomic registry replacement therefore expires earlier local reviews.
+        // Bind to the registry that selected this board, even if a rejoin
+        // has already expired the review while the snapshot was loading.
         let settings = &store.workspace().settings;
-        let root = boards_root(settings)?;
-        let dir_fd = super::dir_io::open_existing_dir_nofollow(&root)?;
-        let path = root.join(layout::BOARD_REGISTRY);
-        let (_, meta) =
-            crate::fs::open_regular_at(dir_fd, layout::BOARD_REGISTRY, "board registry")
-                .map_err(|err| IoError::at(&err, &path))?;
         let key = selected_key
-            .filter(|key| Some(*key) == FileKey::of_meta(&meta))
-            .ok_or_else(|| {
-                Error::Config(
-                    "board registry changed during review, select the board again".to_owned(),
-                )
-            })?;
+            .ok_or_else(|| Error::Config("missing board registry selection".to_owned()))?;
 
         let mut hash = Sha256::new();
         hash.update(b"bead board request v1");

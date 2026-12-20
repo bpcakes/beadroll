@@ -331,6 +331,15 @@ fn rejoining_during_board_selection_invalidates_inflight_tokens_but_plain_ids_ne
     let remote = sandbox.root().join("board.git");
     let limit = Duration::from_secs(10);
     for fields in ["requests", "id"] {
+        let current = || {
+            cli.pinned(
+                &machine,
+                ["board", "pending", "--as", "bob", "--local", "--all-boards"],
+            )
+            .expect_json()["items"][0]["requests"][0]["token"]
+                .clone()
+        };
+        let initial = current();
         let gate = Gate::new(&sandbox, fields);
         let command = cli
             .pinned(
@@ -355,15 +364,15 @@ fn rejoining_during_board_selection_invalidates_inflight_tokens_but_plain_ids_ne
         cli.expect_json(["board", "join", path_text(&remote), "--alias", "team"]);
         gate.open();
         let run = child.communicate(limit);
+        run.assert_ok();
+        let data = parse_json(&run.stdout).unwrap();
         if fields == "requests" {
-            run.assert_exit(1).assert_error_code("CONFIG");
-            assert!(run.stderr.contains("registry changed"));
+            let issued = &data["items"][0]["requests"][0]["token"];
+            assert!(issued.as_str().is_some());
+            assert_eq!(*issued, initial);
+            assert_ne!(*issued, current());
         } else {
-            run.assert_ok();
-            assert_eq!(
-                parse_json(&run.stdout).unwrap()["items"][0]["id"].as_str(),
-                Some(tid.as_str())
-            );
+            assert_eq!(data["items"][0]["id"].as_str(), Some(tid.as_str()));
         }
     }
 }
