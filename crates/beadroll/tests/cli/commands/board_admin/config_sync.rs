@@ -6,6 +6,7 @@ use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
 
 use super::super::board_fixture::{BoardCli, pinned_board};
 use super::{append_local_thread_at, board_settings, make_bare_remote};
+use crate::fixtures::{assert_fallback_ran, refuse_kept_reader};
 
 #[test]
 fn board_config_guards_uncertain_push_noop_ssh_invalid_board_and_broken_ambient_store() {
@@ -321,4 +322,36 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
         git(["rev-parse", "refs/beads/board"], Some(&remote)),
         prod_tip_before
     );
+}
+
+#[test]
+fn board_join_reads_the_manifest_and_event_tree_when_git_refuses_the_batch_reader() {
+    let sandbox = crate::sandbox();
+    let [writer, peer] = sandbox.machines(["writer", "peer"]);
+    let remote = path_text(sandbox.origin());
+    let init = writer
+        .cmd(["board", "init", "--remote", remote, "--alias", "team"])
+        .expect_json();
+    let post = writer
+        .cmd(["board", "post", "ops", "ready", "--as", "alice"])
+        .expect_json();
+    assert_eq!(post["publication"].as_str(), Some("confirmed"));
+
+    let log = sandbox.root().join("board-reads");
+    let path = refuse_kept_reader(&sandbox, "board", &log);
+    let joined = peer
+        .cmd(["board", "join", remote, "--alias", "team"])
+        .env("PATH", path)
+        .expect_json();
+    assert_eq!(
+        joined["workspace"].as_str().unwrap(),
+        init["workspace"].as_str().unwrap()
+    );
+    let reads = assert_fallback_ran(&log, "board join");
+    let events = git(
+        ["rev-parse", "refs/beads/board:events"],
+        Some(sandbox.origin()),
+    );
+    let expected = format!("cat-file tree {}", events.trim());
+    assert!(reads.lines().any(|line| line == expected), "{reads}");
 }
