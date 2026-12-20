@@ -4,10 +4,59 @@ use std::sync::Arc;
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
 
-use super::tests::{install_board, test_settings};
+use super::tests::{install_board, install_team_board, test_settings};
 use super::*;
 use crate::error::Error;
 use crate::layout;
+
+fn retained_board(settings: &Arc<Settings>, meta: &BoardMeta) -> (BoardBinding, Box<BoardStore>) {
+    let installed = install_board(
+        settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha256,
+        meta,
+        "company",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    leave_alias(settings, "company", Deadline::Never, None).unwrap();
+    installed
+}
+
+fn reattach_request<'a>(
+    dir_name: &'a str,
+    expected_binding: &'a BoardBinding,
+    rebind: Option<ReattachRebind<'a>>,
+) -> ReattachRequest<'a> {
+    ReattachRequest {
+        dir_name,
+        expected_binding,
+        rebind,
+        alias: AliasChoice::Explicit("company"),
+        alias_handle: None,
+        set_default: SetDefault::MakeDefault,
+        deadline: Deadline::Never,
+        cancel: None,
+    }
+}
+
+fn new_endpoint(force_uncertain: ForceMode) -> ReattachRebind<'static> {
+    ReattachRebind {
+        remote: "/srv/new.git",
+        endpoint: "/srv/new.git",
+        ssh_command: None,
+        published_state: None,
+        force_uncertain,
+    }
+}
+
+fn assert_original_binding(store: &BoardStore, binding: &BoardBinding) {
+    assert_eq!(binding.binding_epoch, 1);
+    assert_eq!(
+        BoardBinding::read(store.dir()).unwrap().as_ref(),
+        Some(binding)
+    );
+}
 
 fn write_dummy_uncertain(store: &BoardStore, binding: &BoardBinding, oid: Oid) {
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
@@ -61,19 +110,13 @@ fn staging_sweeps_generated_abandoned_dirs_and_preserves_live_and_user_dirs() {
 fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_stale_checks() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
+    let (binding, store) = retained_board(
         &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha256,
         &BoardMeta {
             last_sync: Some("2026-12-16T20:00:00Z".to_owned()),
             published_state: None,
         },
-        "company",
-        SetDefault::MakeDefaultIfFirst,
     );
-    leave_alias(&settings, "company", Deadline::Never, None).unwrap();
     assert!(
         BoardRegistry::read_and_cleanup(&settings)
             .unwrap()
@@ -102,29 +145,11 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
     let run_reattach = |expected: &BoardBinding, rebind: Option<ReattachRebind<'_>>| {
         reattach_retained_store(
             Arc::clone(&settings),
-            ReattachRequest {
-                dir_name: &binding.dir_name(),
-                expected_binding: expected,
-                rebind,
-                alias: AliasChoice::Explicit("company"),
-                alias_handle: None,
-                set_default: SetDefault::MakeDefault,
-                deadline: Deadline::Never,
-                cancel: None,
-            },
+            reattach_request(&binding.dir_name(), expected, rebind),
         )
     };
     assert!(matches!(
-        run_reattach(
-            &binding,
-            Some(ReattachRebind {
-                remote: "/srv/new.git",
-                endpoint: "/srv/new.git",
-                ssh_command: None,
-                published_state: None,
-                force_uncertain: ForceMode::Safe,
-            }),
-        ),
+        run_reattach(&binding, Some(new_endpoint(ForceMode::Safe))),
         Err(Error::Config(_))
     ));
     let mut stale_expected = binding.clone();
@@ -138,11 +163,8 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
     } = run_reattach(
         &binding,
         Some(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
             ssh_command: Some("ssh -i /keys/new"),
-            published_state: None,
-            force_uncertain: ForceMode::Force,
+            ..new_endpoint(ForceMode::Force)
         }),
     )
     .unwrap()
@@ -163,74 +185,78 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
 }
 
 #[test]
+fn reattach_checks_alias_and_active_board_conflicts_before_waiting_on_the_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let (binding, store) = install_team_board(&settings);
+    let registry = boards_root(&settings).unwrap().join(layout::BOARD_REGISTRY);
+    let before = std::fs::read(&registry).unwrap();
+    let _transport = store.lock_transport(Deadline::Never, None).unwrap();
+    for (alias, handle, expected) in [
+        (
+            "bad alias",
+            Some("all"),
+            r#"invalid board alias "bad alias""#,
+        ),
+        (
+            "team",
+            Some("all"),
+            r#"board alias handle: invalid board handle "all""#,
+        ),
+        ("team", None, r#"board alias "team" is already registered"#),
+        (
+            "other",
+            None,
+            r#"board is already joined under alias "team""#,
+        ),
+    ] {
+        let err = reattach_retained_store(
+            Arc::clone(&settings),
+            ReattachRequest {
+                alias: AliasChoice::Explicit(alias),
+                alias_handle: handle.map(str::to_owned),
+                ..reattach_request(store.dir_name(), &binding, None)
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::Config(message) if message == expected),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&registry).unwrap(), before);
+    }
+}
+
+#[test]
 fn reattach_validates_before_mutating_and_updates_published_state_without_endpoint_change() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha256,
-        &BoardMeta::default(),
-        "company",
-        SetDefault::MakeDefaultIfFirst,
-    );
-    leave_alias(&settings, "company", Deadline::Never, None).unwrap();
+    let (binding, store) = retained_board(&settings, &BoardMeta::default());
 
     let bad_pin = PublishedState::empty_for(&binding);
     let run = |rebind: ReattachRebind<'_>| {
         reattach_retained_store(
             Arc::clone(&settings),
-            ReattachRequest {
-                dir_name: &binding.dir_name(),
-                expected_binding: &binding,
-                rebind: Some(rebind),
-                alias: AliasChoice::Explicit("company"),
-                alias_handle: None,
-                set_default: SetDefault::MakeDefault,
-                deadline: Deadline::Never,
-                cancel: None,
-            },
+            reattach_request(&binding.dir_name(), &binding, Some(rebind)),
         )
     };
     assert!(matches!(
         run(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
-            ssh_command: None,
             published_state: Some(bad_pin),
-            force_uncertain: ForceMode::Force,
+            ..new_endpoint(ForceMode::Force)
         }),
         Err(Error::Config(_))
     ));
-    assert_eq!(
-        BoardBinding::read(store.dir())
-            .unwrap()
-            .unwrap()
-            .binding_epoch,
-        1
-    );
+    assert_original_binding(&store, &binding);
 
     let meta_path = store.dir().join(layout::META);
     let prev_meta = std::fs::read(&meta_path).unwrap();
     std::fs::write(&meta_path, b"{corrupt").unwrap();
     assert!(matches!(
-        run(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
-            ssh_command: None,
-            published_state: None,
-            force_uncertain: ForceMode::Force,
-        }),
+        run(new_endpoint(ForceMode::Force)),
         Err(Error::Config(_))
     ));
-    assert_eq!(
-        BoardBinding::read(store.dir())
-            .unwrap()
-            .unwrap()
-            .binding_epoch,
-        1
-    );
+    assert_original_binding(&store, &binding);
     std::fs::write(&meta_path, prev_meta).unwrap();
 }
 
@@ -238,29 +264,11 @@ fn reattach_validates_before_mutating_and_updates_published_state_without_endpoi
 fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoint() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha256,
-        &BoardMeta::default(),
-        "company",
-        SetDefault::MakeDefaultIfFirst,
-    );
-    leave_alias(&settings, "company", Deadline::Never, None).unwrap();
+    let (binding, store) = retained_board(&settings, &BoardMeta::default());
     let run = |rebind: Option<ReattachRebind<'_>>| {
         reattach_retained_store(
             Arc::clone(&settings),
-            ReattachRequest {
-                dir_name: &binding.dir_name(),
-                expected_binding: &binding,
-                rebind,
-                alias: AliasChoice::Explicit("company"),
-                alias_handle: None,
-                set_default: SetDefault::MakeDefault,
-                deadline: Deadline::Never,
-                cancel: None,
-            },
+            reattach_request(&binding.dir_name(), &binding, rebind),
         )
     };
 
@@ -268,26 +276,13 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
     let bad_marker = store.dir().join(layout::BOARD_UNCERTAIN_PUSH);
     std::fs::create_dir_all(&bad_marker).unwrap();
     let before_meta = BoardMeta::read(store.dir()).unwrap();
-    let bad_err = run(Some(ReattachRebind {
-        remote: "/srv/new.git",
-        endpoint: "/srv/new.git",
-        ssh_command: None,
-        published_state: None,
-        force_uncertain: ForceMode::Force,
-    }))
-    .unwrap_err();
+    let bad_err = run(Some(new_endpoint(ForceMode::Force))).unwrap_err();
     assert!(
         bad_err.to_string().contains("not a regular file"),
         "{bad_err}"
     );
     assert_eq!(BoardMeta::read(store.dir()).unwrap(), before_meta);
-    assert_eq!(
-        BoardBinding::read(store.dir())
-            .unwrap()
-            .unwrap()
-            .binding_epoch,
-        1
-    );
+    assert_original_binding(&store, &binding);
     std::fs::remove_dir(&bad_marker).unwrap();
 
     // Stale-epoch uncertain-push.json fails Safe reattach with BOTH rebind: Some(same) and rebind: None.

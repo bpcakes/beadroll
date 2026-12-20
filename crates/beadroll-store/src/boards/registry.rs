@@ -6,6 +6,7 @@ use beadroll_core::board::is_valid_board_alias;
 use beadroll_core::json::{self, Fields, Format, Object, Value};
 use beadroll_git::{Cancel, Deadline, IoError};
 
+use super::binding::BoardBinding;
 use super::io::{
     MAX_REGISTRY_BYTES, PreparedBoardFile, is_hex16, read_regular_json, require_u64,
     validate_handle_text,
@@ -24,6 +25,25 @@ const MAX_ALIAS_BYTES: usize = 32;
 pub enum AliasChoice<'a> {
     Explicit(&'a str),
     AutoFromRemote(&'a str),
+}
+
+fn validate_alias(alias: &str) -> Result<(), Error> {
+    if !is_valid_board_alias(alias) {
+        return Err(Error::Config(format!("invalid board alias {alias:?}")));
+    }
+    Ok(())
+}
+
+impl AliasChoice<'_> {
+    pub(super) fn validate_for_join(self, handle: Option<&str>) -> Result<(), Error> {
+        if let Self::Explicit(alias) = self {
+            validate_alias(alias)?;
+        }
+        if let Some(handle) = handle {
+            validate_handle_text(handle, "board alias handle")?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,9 +204,7 @@ impl BoardRegistry {
     pub fn resolve_alias(&self, choice: AliasChoice<'_>) -> Result<String, Error> {
         match choice {
             AliasChoice::Explicit(alias) => {
-                if !is_valid_board_alias(alias) {
-                    return Err(Error::Config(format!("invalid board alias {alias:?}")));
-                }
+                validate_alias(alias)?;
                 if self.boards.contains_key(alias) {
                     return Err(Error::Config(format!(
                         "board alias {alias:?} is already registered"
@@ -211,9 +229,7 @@ impl BoardRegistry {
             validate_handle_text(handle, "board registry")?;
         }
         for (alias, entry) in &self.boards {
-            if !is_valid_board_alias(alias) {
-                return Err(Error::Config(format!("invalid board alias {alias:?}")));
-            }
+            validate_alias(alias)?;
             let Some((_, dir_gen)) = parse_store_dir_name(&entry.dir) else {
                 return Err(Error::Config(format!(
                     "invalid board store directory {:?}",
@@ -345,6 +361,24 @@ impl BoardRegistry {
         )
     }
 
+    pub(super) fn register(
+        &mut self,
+        alias: &str,
+        binding: &BoardBinding,
+        handle: Option<String>,
+        mode: SetDefault,
+    ) {
+        self.boards.insert(
+            alias.to_owned(),
+            RegistryEntry {
+                dir: binding.dir_name(),
+                generation: binding.generation.clone(),
+                handle,
+            },
+        );
+        self.apply_default(alias, mode);
+    }
+
     pub fn apply_default(&mut self, alias: &str, mode: SetDefault) {
         match mode {
             SetDefault::Keep => {}
@@ -403,6 +437,37 @@ impl BoardRegistryLock {
 
     pub fn load(&self) -> Result<BoardRegistry, Error> {
         BoardRegistry::read(&self.boards_dir)
+    }
+
+    pub(super) fn load_for_join(
+        &self,
+        choice: AliasChoice<'_>,
+        binding: &BoardBinding,
+    ) -> Result<(BoardRegistry, String), Error> {
+        let registry = self.load()?;
+        let alias = registry.resolve_alias(choice)?;
+        for (active, entry) in &registry.boards {
+            let Some((store_id, _)) = parse_store_dir_name(&entry.dir) else {
+                continue;
+            };
+            if store_id != binding.store_id {
+                continue;
+            }
+            let store_dir = self.boards_dir.join(&entry.dir);
+            reject_symlink_dir(&store_dir)?;
+            let Some(existing) = BoardBinding::read(&store_dir)? else {
+                return Err(Error::Config(format!(
+                    "active board alias {active:?} references store {:?} with missing binding.json; repair or run `bead board leave {active} --forget --force` first",
+                    entry.dir
+                )));
+            };
+            if existing.workspace == binding.workspace && existing.ref_name == binding.ref_name {
+                return Err(Error::Config(format!(
+                    "board is already joined under alias {active:?}"
+                )));
+            }
+        }
+        Ok((registry, alias))
     }
 
     pub(super) fn prepare_save(
