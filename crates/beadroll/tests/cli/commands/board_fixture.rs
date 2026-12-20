@@ -15,17 +15,27 @@ use rustix::process::{Pid, Signal};
 
 pub(super) struct BoardCli<'a> {
     sandbox: &'a Sandbox,
-    work: &'a Path,
-    home: &'a Path,
+    pub(super) work: PathBuf,
+    pub(super) home: PathBuf,
 }
 
 impl<'a> BoardCli<'a> {
-    pub(super) fn new(sandbox: &'a Sandbox, work: &'a Path, home: &'a Path) -> Self {
+    pub(super) fn new(
+        sandbox: &'a Sandbox,
+        work: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             sandbox,
-            work,
-            home,
+            work: work.into(),
+            home: home.into(),
         }
+    }
+
+    pub(super) fn in_root(sandbox: &'a Sandbox, root: &Path) -> Self {
+        let cli = Self::new(sandbox, root.join("work"), root.join("home"));
+        std::fs::create_dir_all(&cli.work).unwrap();
+        cli
     }
 
     pub(super) fn cmd(
@@ -34,8 +44,78 @@ impl<'a> BoardCli<'a> {
     ) -> SandboxInvocation<'a> {
         self.sandbox
             .cmd(args)
-            .cwd(self.work)
-            .env("BEAD_HOME", self.home)
+            .cwd(&self.work)
+            .env("BEAD_HOME", &self.home)
+    }
+
+    // Retain the sandbox's human board identity for tests tied to this build.
+    pub(super) fn pinned<'m>(
+        &self,
+        machine: &'m Machine,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Invocation<'m> {
+        self.machine_cmd(machine, args)
+            .env("HOME", machine.home())
+            .env_remove("BEAD_AGENT")
+            .env_remove("BEAD_THREAD")
+    }
+
+    pub(super) fn machine_cmd<'m>(
+        &self,
+        machine: &'m Machine,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Invocation<'m> {
+        machine
+            .cmd(args)
+            .cwd(&self.work)
+            .env("BEAD_HOME", &self.home)
+    }
+
+    pub(super) fn store_path(&self, dir: &str) -> PathBuf {
+        self.home.join(".boards").join(dir)
+    }
+
+    pub(super) fn board_dir_name(&self, alias: &str) -> String {
+        let list = self.expect_json(["board", "list"]);
+        list["boards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["alias"].as_str() == Some(alias))
+            .unwrap()["dir"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    pub(super) fn init_named_board(
+        &self,
+        root: &Path,
+        name: &str,
+        alias: &str,
+        prefix: &str,
+    ) -> PathBuf {
+        let remote = make_bare_remote(root, &format!("{name}.git"));
+        let remote_str = path_text(&remote);
+        self.expect_json([
+            "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", prefix,
+        ]);
+        remote
+    }
+
+    pub(super) fn human_cmd(
+        &self,
+        path: &OsStr,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> SandboxInvocation<'a> {
+        self.cmd(args)
+            .env("PATH", path)
+            .env_remove("BEAD_AGENT")
+            .env_remove("BEAD_THREAD")
+            .env_remove("BEAD_ACTOR")
+            .env_remove("CLAUDECODE")
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("ANTIGRAVITY_AGENT")
     }
 
     #[track_caller]
@@ -102,22 +182,6 @@ pub(super) fn interrupt_board_during_git(
     child.communicate(timeout)
 }
 
-// Retain the sandbox's human board identity for tests tied to this build.
-pub(super) fn pinned_board<'m>(
-    machine: &'m Machine,
-    work: &Path,
-    home: &Path,
-    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-) -> Invocation<'m> {
-    machine
-        .cmd(args)
-        .cwd(work)
-        .env("HOME", machine.home())
-        .env("BEAD_HOME", home)
-        .env_remove("BEAD_AGENT")
-        .env_remove("BEAD_THREAD")
-}
-
 pub(super) fn detached_settings(home: &Path, cwd: &Path) -> Arc<Settings> {
     let mut vars = std::collections::BTreeMap::new();
     vars.insert("BEAD_HOME".into(), home.as_os_str().to_os_string());
@@ -171,43 +235,5 @@ pub(super) fn make_bare_remote_with_format(
             git(["init", "--bare"], Some(&remote));
         }
     }
-    remote
-}
-
-pub(super) fn board_dir(sandbox: &Sandbox, work: &Path, home: &Path, alias: &str) -> String {
-    let list = sandbox
-        .cmd(["board", "list"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
-    list["boards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["alias"].as_str() == Some(alias))
-        .unwrap()["dir"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
-pub(super) fn init_named_board(
-    sandbox: &Sandbox,
-    root: &Path,
-    work: &Path,
-    home: &Path,
-    name: &str,
-    alias: &str,
-    prefix: &str,
-) -> PathBuf {
-    let remote = make_bare_remote(root, &format!("{name}.git"));
-    let remote_str = path_text(&remote);
-    sandbox
-        .cmd([
-            "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", prefix,
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
     remote
 }

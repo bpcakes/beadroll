@@ -7,42 +7,15 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
 use beadroll_store::{BoardRegistry, layout};
-use beadroll_test_support::{Json, Sandbox, git, path_text};
+use beadroll_test_support::{git, path_text};
 
 use super::board_fixture::{BoardCli, detached_settings, make_bare_remote};
 
-pub(super) fn init_board(
-    sandbox: &Sandbox,
-    work: &Path,
-    home: &Path,
-    remote: &Path,
-    alias: &str,
-) -> Json {
+fn init_board(cli: &BoardCli<'_>, remote: &Path, alias: &str) {
     let remote_str = path_text(remote);
-    sandbox
-        .cmd([
-            "board", "init", "--remote", remote_str, "--alias", alias, "--handle", "georg",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()
-}
-
-pub(super) fn join_board(
-    sandbox: &Sandbox,
-    work: &Path,
-    home: &Path,
-    remote: &Path,
-    alias: &str,
-) -> Json {
-    let remote_str = path_text(remote);
-    sandbox
-        .cmd([
-            "board", "join", remote_str, "--alias", alias, "--handle", "georg",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json()
+    cli.expect_json([
+        "board", "init", "--remote", remote_str, "--alias", alias, "--handle", "georg",
+    ]);
 }
 
 pub(super) fn store_dir_for(home: &Path, alias: &str) -> PathBuf {
@@ -161,7 +134,7 @@ fn board_hook_hides_retracted_root_threads_and_their_replies() {
     let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/alpha.git");
     let remote = make_bare_remote(&root, "retracted.git");
-    init_board(&sandbox, &work, &home, &remote, "company");
+    init_board(&cli, &remote, "company");
 
     let retracted = cli.expect_json([
         "board",
@@ -209,7 +182,7 @@ fn board_hook_enforces_512_byte_single_line_and_zero_body_invariants() {
     let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/alpha.git");
     let remote = make_bare_remote(&root, "notice.git");
-    init_board(&sandbox, &work, &home, &remote, "company");
+    init_board(&cli, &remote, "company");
 
     let long_channel = format!("alpha/{}", "c".repeat(110));
     let long_handle = format!("author-{}", "h".repeat(57));

@@ -11,7 +11,6 @@ use rustix::fs::{FlockOperation, flock};
 use rustix::io::ioctl_fionread;
 use rustix::process::{Pid, Signal, kill_process};
 
-use super::super::board_fixture::pinned_board;
 use super::{
     BoardEnv, fake_git_exec_dir, inbox_wait, init_board, local_cursor_wait, pid_alive,
     read_one_line_unbuffered, spawn_raw_stream, wait_pid_log_nonempty,
@@ -206,8 +205,7 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-git-reap");
     let env = init_board(&sandbox, &root, "alpha", "alp");
-    let dir = env.board_dir("alpha");
-    let meta_path = env.home.join(".boards").join(&dir).join("meta.json");
+    let meta_path = env.board_dir("alpha").join("meta.json");
 
     for (idx, sig) in [Signal::INT, Signal::TERM].into_iter().enumerate() {
         let log = root.join(format!("helper-pids-{idx}"));
@@ -272,7 +270,8 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
     let lock_path = root.join(".locked-cursor.json.lock");
 
     // On case-insensitive filesystems (e.g. macOS APFS), case-varied BEAD_HOME must be rejected.
-    let home_upper = Path::new(&env.home.to_string_lossy().to_uppercase()).join("case-cursor.json");
+    let home_upper =
+        Path::new(&env.cli.home.to_string_lossy().to_uppercase()).join("case-cursor.json");
     if std::fs::metadata(home_upper.parent().unwrap()).is_ok() {
         let rejected = env
             .cmd(local_cursor_wait("alpha", "georg", &home_upper, "1s"))
@@ -287,25 +286,25 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
     // Flush line 1 in stream mode, pause right before persist, hold sibling lock, then SIGINT.
     env.post_msg("alpha", "eng", "lock-test @georg", "alice");
     let gate = Gate::new(&sandbox, "lock");
-    let cmd = pinned_board(
-        &machine,
-        &env.work,
-        &env.home,
-        inbox_wait(
-            "alpha",
-            "georg",
-            [
-                "--local",
-                "--stream",
-                "--cursor-file",
-                path_text(&cursor_path),
-                "--timeout",
-                "30s",
-            ],
-        ),
-    )
-    .failpoints(&gate.at("wait.cursor.before-persist"))
-    .command();
+    let cmd = env
+        .cli
+        .pinned(
+            &machine,
+            inbox_wait(
+                "alpha",
+                "georg",
+                [
+                    "--local",
+                    "--stream",
+                    "--cursor-file",
+                    path_text(&cursor_path),
+                    "--timeout",
+                    "30s",
+                ],
+            ),
+        )
+        .failpoints(&gate.at("wait.cursor.before-persist"))
+        .command();
     let (mut child, mut stdout, _stderr) = spawn_raw_stream(cmd);
     let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(first["body"].as_str(), Some("lock-test @georg"));

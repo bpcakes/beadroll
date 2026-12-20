@@ -100,13 +100,12 @@ fn concurrent_escalations<'s>(
     let opened = post_question(&env);
     let thread_uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
     let dir = env.board_dir("alpha");
-    let local = board_replica(&env.home, &dir);
+    let local = board_replica(&dir);
     let local_number = u32::from_str_radix(local.as_str(), 16).unwrap();
     let add = |offset: u32, by: &str, kind: &str, parent| {
         let replica = ReplicaId::from_u32(local_number ^ offset);
         let id = fixed_event_id(thread_uid.millis() + u64::from(offset), 1);
         append_raw_events(
-            &env.home,
             &dir,
             replica,
             &[BoardEvent {

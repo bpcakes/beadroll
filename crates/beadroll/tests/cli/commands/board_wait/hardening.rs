@@ -22,8 +22,7 @@ fn board_wait_all_boards_isolates_stalled_and_unreachable_boards() {
 
     // Clear `meta.json` on both boards so `wait` pulls both immediately.
     for alias in ["stalled-alpha", "healthy-beta"] {
-        let dir = alpha.board_dir(alias);
-        let meta = alpha.home.join(".boards").join(&dir).join("meta.json");
+        let meta = alpha.board_dir(alias).join("meta.json");
         if meta.exists() {
             std::fs::remove_file(&meta).unwrap();
         }
@@ -144,12 +143,11 @@ fn board_wait_refreshes_the_new_remote_immediately_after_rebind() {
         Some(&root),
     );
     let author_home = root.join("author");
-    let author = join_board(&sandbox, &mirror, env.work.clone(), author_home, "beta");
+    let author = join_board(&sandbox, &mirror, env.cli.work.clone(), author_home, "beta");
     let new = author.post_msg("beta", "eng", "new", "bob");
     assert_eq!(new["publication"].as_str(), Some("confirmed"));
 
-    let dir = env.board_dir("alpha");
-    let attempt = env.home.join(".boards").join(dir).join("hook-pull-attempt");
+    let attempt = env.board_dir("alpha").join("hook-pull-attempt");
     std::fs::write(&attempt, "1").unwrap();
     let run = |args: &[&str]| env.cmd(args);
     run(&["board", "rebind", "alpha", path_text(&mirror)]).expect_json();
@@ -206,8 +204,7 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
     );
 
     // Rewrite `meta.json` with a future `last_sync` (clock jumped backward): MUST NOT throttle!
-    let dir = env.board_dir("alpha");
-    let meta_path = env.home.join(".boards").join(&dir).join("meta.json");
+    let meta_path = env.board_dir("alpha").join("meta.json");
     let before_text = std::fs::read_to_string(&meta_path).unwrap();
     let meta: Json = parse_json(&before_text).unwrap();
     let old_ts = meta["last_sync"].as_str().unwrap();

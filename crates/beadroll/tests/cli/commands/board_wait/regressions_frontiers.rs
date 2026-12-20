@@ -155,7 +155,6 @@ fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later
     let rep_b = ReplicaId::parse("bbbbbbbb").unwrap();
     let r_a = fixed_event_id(1_700_000_015_000, 1);
     append_raw_events(
-        &env.home,
         &dir,
         rep_a,
         &[retract_event(
@@ -176,7 +175,6 @@ fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later
     let r_b = fixed_event_id(1_700_000_005_000, 1);
     let u_b = fixed_event_id(1_700_000_020_000, 1);
     append_raw_events(
-        &env.home,
         &dir,
         rep_b,
         &[
@@ -197,7 +195,6 @@ fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later
         // becomes {10, 15} (winner 15, retracted again) while 15 stays live and 20 is superseded!
         let r_b2 = fixed_event_id(1_700_000_010_000, 1);
         append_raw_events(
-            &env.home,
             &dir,
             rep_b,
             &[retract_event(
@@ -287,7 +284,6 @@ fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without
     let r_b = fixed_event_id(1_700_000_005_000, 1);
     let u_b = fixed_event_id(1_700_000_020_000, 1);
     append_raw_events(
-        &env.home,
         &dir,
         rep_a,
         &[
@@ -296,7 +292,6 @@ fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without
         ],
     );
     append_raw_events(
-        &env.home,
         &dir,
         rep_b,
         &[
@@ -313,7 +308,6 @@ fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without
     // and georg's ask reactivates. Wait must emit `await` ONCE and NOT repeat on next poll!
     let r_b2 = fixed_event_id(1_700_000_010_000, 1);
     append_raw_events(
-        &env.home,
         &dir,
         rep_b,
         &[retract_event(

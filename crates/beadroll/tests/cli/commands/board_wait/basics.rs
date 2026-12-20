@@ -1,6 +1,5 @@
 use beadroll_test_support::{Gate, Json, code, parse_json, path_text};
 
-use super::super::board_fixture::pinned_board;
 use super::{BoardEnv, inbox_wait, init_board, join_board};
 
 fn sync_board(env: &BoardEnv<'_>, alias: &str) {
@@ -137,7 +136,7 @@ fn board_wait_read_and_writes_report_the_same_ambiguous_id_candidates() {
     };
     let a = open(first, vec![]);
     let b = open(second, vec![a.id]);
-    append_raw_events(&env.home, &dir, replica, &[a, b]);
+    append_raw_events(&dir, replica, &[a, b]);
     let raw = "alp-hmh8btw";
     let check = |kind: &str, args: &[&str]| {
         let run = env.cmd(args).run_json();
@@ -215,10 +214,8 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
     assert_eq!(code(&timed_out), "TIMEOUT");
 
     let gate = Gate::new(&sandbox, "seed");
-    let cmd = pinned_board(
+    let cmd = env.cli.pinned(
         &machine,
-        &env.work,
-        &env.home,
         [
             "board",
             "wait",
@@ -351,8 +348,7 @@ fn board_wait_local_skips_network_and_pull_only_never_pushes_offline_posts() {
     let remote_post = env_a.post_msg("alpha", "eng", "remote ping @bob", "alice");
     let remote_tid = remote_post["id"].as_str().unwrap();
 
-    let b_dir = env_b.board_dir("alpha");
-    let meta_path = env_b.home.join(".boards").join(&b_dir).join("meta.json");
+    let meta_path = env_b.board_dir("alpha").join("meta.json");
     if meta_path.exists() {
         std::fs::remove_file(&meta_path).unwrap();
     }

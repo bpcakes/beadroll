@@ -10,11 +10,11 @@ use beadroll_test_support::{
 use super::super::board_fixture::BoardCli;
 use super::{append_local_thread_at, board_settings, make_bare_remote, make_ps_stub};
 
-fn setup_doctor_fixture(
-    sandbox: &Sandbox,
+fn setup_doctor_fixture<'s>(
+    sandbox: &'s Sandbox,
     root: &Path,
     endpoint: &str,
-) -> (PathBuf, PathBuf, PathBuf, OsString) {
+) -> (BoardCli<'s>, PathBuf, OsString) {
     let checkout = root.join("checkout");
     let home = root.join("home");
     std::fs::create_dir_all(&checkout).unwrap();
@@ -49,34 +49,24 @@ fn setup_doctor_fixture(
     let path_env = prepend_path(&stub_bin);
 
     let remote_text = path_text(&remote);
-    let init = sandbox
-        .cmd(["board", "init", "--remote", remote_text, "--alias", "ops"])
-        .cwd(&checkout)
-        .env("BEAD_HOME", &home)
-        .expect_json();
-    let dir_name = init["dir"].as_str().unwrap().to_owned();
+    let cli = BoardCli::new(sandbox, checkout, home);
+    let init = cli.expect_json(["board", "init", "--remote", remote_text, "--alias", "ops"]);
+    let store = cli.store_path(init["dir"].as_str().unwrap());
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
     append_local_thread_at(
-        &home,
-        &checkout,
+        &cli,
         "ops",
         "general",
         "from the future",
         now_ms + 2 * 60 * 60 * 1_000,
     );
-    std::fs::write(
-        home.join(".boards")
-            .join(&dir_name)
-            .join("000001.jsonl.fork-123"),
-        b"",
-    )
-    .unwrap();
+    std::fs::write(store.join("000001.jsonl.fork-123"), b"").unwrap();
 
-    let binding_path = home.join(".boards").join(&dir_name).join("binding.json");
+    let binding_path = store.join("binding.json");
     let binding_text = std::fs::read_to_string(&binding_path).unwrap();
     let old_ep = format!("\"endpoint\": \"{remote_text}\"");
     assert!(binding_text.contains(&old_ep), "{binding_text}");
@@ -85,17 +75,16 @@ fn setup_doctor_fixture(
         binding_text.replace(&old_ep, &format!(r#""endpoint": "{endpoint}""#)),
     )
     .unwrap();
-    let _ = BoardRegistry::read_and_cleanup(&board_settings(&home, &checkout)).unwrap();
-    (checkout, home, ssh_log, path_env)
+    let _ = BoardRegistry::read_and_cleanup(&board_settings(&cli.home, &cli.work)).unwrap();
+    (cli, ssh_log, path_env)
 }
 
 #[test]
 fn board_doctor_checks_future_stamps_artifacts_ssh_g_and_scrubs_checkout_credentials() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-doctor");
-    let (checkout, home, ssh_log, path_env) =
+    let (cli, ssh_log, path_env) =
         setup_doctor_fixture(&sandbox, &root, "git@board.example.test:org/board.git");
-    let cli = BoardCli::new(&sandbox, &checkout, &home);
 
     let run = cli
         .cmd(["board", "doctor", "--board", "ops", "--json"])
@@ -167,8 +156,7 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-doctor-edge");
     let checkout = root.join("work-repo");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &checkout, &home);
+    let cli = BoardCli::new(&sandbox, &checkout, root.join("home"));
     std::fs::create_dir_all(&checkout).unwrap();
     git(["init", "-b", "main"], Some(&checkout));
 
@@ -189,10 +177,10 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
     let remote = make_bare_remote(&root, "ipv6-board.git", ObjectFormat::Sha1);
     let remote_text = path_text(&remote);
     let init = cli.expect_json(["board", "init", "--remote", remote_text, "--alias", "v6"]);
-    let dir_name = init["dir"].as_str().unwrap().to_owned();
+    let dir_name = init["dir"].as_str().unwrap();
 
     // Rewrite binding endpoint to bracketed IPv6 SCP.
-    let binding_path = home.join(".boards").join(&dir_name).join("binding.json");
+    let binding_path = cli.store_path(dir_name).join("binding.json");
     let binding_text = std::fs::read_to_string(&binding_path).unwrap();
     let old_ep = format!("\"endpoint\": \"{remote_text}\"");
     std::fs::write(
@@ -241,15 +229,13 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
 fn doctor_skips_ssh_when_a_binding_has_an_invalid_port() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-doctor-invalid-port");
-    let (checkout, home, ssh_log, path) = setup_doctor_fixture(
+    let (cli, ssh_log, path) = setup_doctor_fixture(
         &sandbox,
         &root,
         "ssh://git@board.example.test:invalid/org/board.git",
     );
-    let doc = sandbox
+    let doc = cli
         .cmd(["board", "doctor", "--board", "ops"])
-        .cwd(&checkout)
-        .env("BEAD_HOME", &home)
         .env("PATH", &path)
         .expect_json();
     let ssh = json_find(&doc["checks"], "name", "ssh");

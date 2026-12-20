@@ -14,7 +14,7 @@ fn burst<'s>(sandbox: &'s Sandbox) -> (BoardEnv<'s>, PathBuf) {
 fn streamed_receipts_reuse_one_cold_replay_while_the_segments_are_unchanged() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
     let (env, cursor) = burst(&sandbox);
-    let store = env.home.join(".boards").join(env.board_dir("alpha"));
+    let store = env.board_dir("alpha");
     let cache = store.join(layout::BOARD_PROJECTION);
     if cache.exists() {
         std::fs::remove_file(&cache).unwrap();
@@ -54,10 +54,10 @@ fn a_same_length_cursor_edit_in_place_revalidates_its_caller_between_receipts() 
 fn check_changed_caller(replace: impl FnOnce(&Path, &str)) {
     let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
     let (env, cursor) = burst(&sandbox);
-    let command = machine
-        .cmd(inbox_args(&cursor, "8s").chain(["--stream", "--json"]))
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home);
+    let command = env.cli.machine_cmd(
+        &machine,
+        inbox_args(&cursor, "8s").chain(["--stream", "--json"]),
+    );
     let gate = beadroll_test_support::Gate::new(&sandbox, "replace-cursor");
     let (run, replacement) = gate.run_at("wait.cursor.before-persist@nth(2)", command, || {
         let saved = std::fs::read_to_string(&cursor).unwrap();
@@ -81,56 +81,58 @@ fn interleaved_stream_receipts_refresh_changed_sources_once_for_each_board() {
     env.init_peer(&root, "beta", "bet");
     let order = ["alpha", "beta", "alpha", "beta"];
     for (minutes, alias) in (1..=4).rev().zip(order) {
-        machine
-            .cmd([
-                "board",
-                "post",
-                "eng",
-                alias,
-                "--board",
-                alias,
-                "--as",
-                "alice",
-                "--offline",
-            ])
-            .cwd(&env.work)
-            .env("BEAD_HOME", &env.home)
+        env.cli
+            .machine_cmd(
+                &machine,
+                [
+                    "board",
+                    "post",
+                    "eng",
+                    alias,
+                    "--board",
+                    alias,
+                    "--as",
+                    "alice",
+                    "--offline",
+                ],
+            )
             .failpoints(&format!("clock@always=offset(-{minutes}m)"))
             .expect_json();
     }
     let segments = ["alpha", "beta"].map(|alias| {
-        let dir = env.board_dir(alias);
-        let store = env.home.join(".boards").join(&dir);
+        let store = env.board_dir(alias);
         let cache = store.join(layout::BOARD_PROJECTION);
         if cache.exists() {
             std::fs::remove_file(cache).unwrap();
         }
         store
             .join("events")
-            .join(board_replica(&env.home, &dir).as_str())
+            .join(board_replica(&store).as_str())
             .join("000001.jsonl")
     });
     let gate = beadroll_test_support::Gate::new(&sandbox, "refresh-segments");
-    let command = machine
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--all-boards",
-            "--stream",
-            "--json",
-            "--local",
-            "--interval",
-            "5s",
-            "--timeout",
-            "2s",
-            "--as",
-            "georg",
-            "--cursor-file",
-            path_text(&root.join("watch.json")),
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
+    let command = env
+        .cli
+        .machine_cmd(
+            &machine,
+            [
+                "board",
+                "wait",
+                "--inbox",
+                "--all-boards",
+                "--stream",
+                "--json",
+                "--local",
+                "--interval",
+                "5s",
+                "--timeout",
+                "2s",
+                "--as",
+                "georg",
+                "--cursor-file",
+                path_text(&root.join("watch.json")),
+            ],
+        )
         .failpoints(&format!(
             "{};journal.before-read@nth(5)=exit(89)",
             gate.at("wait.cursor.before-persist")

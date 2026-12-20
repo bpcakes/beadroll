@@ -12,24 +12,20 @@ use beadroll_test_support::{Invocation, Json, Machine, Sandbox, code, parse_json
 use super::regressions_monotonic::{alice_actor, append_raw_events};
 use super::{BoardEnv, inbox_wait, init_board, interrupt_after_first_line, local_cursor_wait};
 
-fn board_replica(home: &Path, dir: &str) -> ReplicaId {
-    let binding: Json = parse_json(
-        &std::fs::read_to_string(home.join(".boards").join(dir).join("binding.json")).unwrap(),
-    )
-    .unwrap();
+fn board_replica(dir: &Path) -> ReplicaId {
+    let binding: Json =
+        parse_json(&std::fs::read_to_string(dir.join("binding.json")).unwrap()).unwrap();
     ReplicaId::parse(binding["replica"].as_str().unwrap()).unwrap()
 }
 
 pub(super) fn append_compound_ask_and_blocker(
-    home: &Path,
-    dir: &str,
+    dir: &Path,
     thread_uid: EventId,
     dep: EventId,
 ) -> EventId {
-    let replica = board_replica(home, dir);
+    let replica = board_replica(dir);
     let id = uuid7(&Clock::system());
     append_raw_events(
-        home,
         dir,
         replica,
         &[BoardEvent {
@@ -93,7 +89,7 @@ fn hidden_compound_ask<'s>(sandbox: &'s Sandbox, root: &Path) -> (BoardEnv<'s>, 
     let tid = opened["id"].as_str().unwrap();
     let uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
     let dir = env.board_dir("alpha");
-    append_compound_ask_and_blocker(&env.home, &dir, uid, uid);
+    append_compound_ask_and_blocker(&dir, uid, uid);
     let reply = env.run_cmd(&[
         "board",
         "reply",
@@ -118,10 +114,10 @@ fn inbox_stream<'a>(
     cursor_path: &Path,
     timeout: &str,
 ) -> Invocation<'a> {
-    machine
-        .cmd(inbox_args(cursor_path, timeout).chain(["--stream"]))
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
+    env.cli.machine_cmd(
+        machine,
+        inbox_args(cursor_path, timeout).chain(["--stream"]),
+    )
 }
 
 pub(super) fn interrupt_after_escalation(
@@ -156,11 +152,10 @@ fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
 }
 
 fn replace_escalation(env: &BoardEnv<'_>) {
-    let dir = env.board_dir("alpha");
-    let store = env.home.join(".boards").join(&dir);
+    let store = env.board_dir("alpha");
     let segment = store
         .join("events")
-        .join(board_replica(&env.home, &dir).as_str())
+        .join(board_replica(&store).as_str())
         .join("000001.jsonl");
     let journal = std::fs::read_to_string(&segment).unwrap();
     let replaced = journal.replace(r#""blocker""#, r#""question""#);
@@ -247,7 +242,7 @@ fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_befo
     env.run_cmd(&["board", "inbox", "--board", "alpha", "--as", "georg"]);
 
     let dir = env.board_dir("alpha");
-    append_compound_ask_and_blocker(&env.home, &dir, thread_uid, last_uid);
+    append_compound_ask_and_blocker(&dir, thread_uid, last_uid);
 
     interrupt_after_escalation(&crate::this_build(&sandbox, "watcher"), &env, &cursor_path);
 
@@ -357,11 +352,7 @@ fn board_wait_startup_recovery_with_max_u64_interval_never_panics() {
     // Corrupt beta's shared cursor so skip_seed_board records backoff with max u64 interval.
     let beta_dir = env.board_dir("beta");
     let caller = BoardCaller::by_handle("georg").unwrap();
-    let cursors = env
-        .home
-        .join(".boards")
-        .join(&beta_dir)
-        .join(layout::BOARD_CURSORS);
+    let cursors = beta_dir.join(layout::BOARD_CURSORS);
     std::fs::create_dir_all(&cursors).unwrap();
     std::fs::write(cursors.join(cursor_file_name(&caller)), b"{corrupt").unwrap();
 

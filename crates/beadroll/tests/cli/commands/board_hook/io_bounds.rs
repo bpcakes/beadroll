@@ -2,7 +2,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -37,51 +36,38 @@ fn fill_nonblocking_fd(fd: impl AsFd) {
     }
 }
 
-pub(super) fn setup_hook_board(
-    sandbox: &Sandbox,
-    name: &str,
-) -> (std::path::PathBuf, std::path::PathBuf, String) {
+pub(super) fn setup_hook_board<'s>(sandbox: &'s Sandbox, name: &str) -> (BoardCli<'s>, String) {
     let root = sandbox.root().join(name);
     let work = root.join("repo");
     let home = root.join("home");
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "io.git");
-    init_board(sandbox, &work, &home, &remote, "team");
-    let posted = sandbox
-        .cmd([
-            "board",
-            "post",
-            "repo/alerts",
-            "Unread item for hook IO test",
-            "--kind",
-            "approval",
-            "--ask",
-            "claude-repo",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let cli = BoardCli::new(sandbox, work, home);
+    init_board(&cli, &remote, "team");
+    let posted = cli.expect_json([
+        "board",
+        "post",
+        "repo/alerts",
+        "Unread item for hook IO test",
+        "--kind",
+        "approval",
+        "--ask",
+        "claude-repo",
+        "--as",
+        "alice",
+    ]);
     let tid = posted["id"].as_str().unwrap().to_owned();
-    (work, home, tid)
+    (cli, tid)
 }
 
 pub(super) fn run_hook_with_stdio(
-    sandbox: &Sandbox,
-    work: &Path,
-    home: &Path,
+    cli: &BoardCli<'_>,
     args: &[&str],
     stdin: Stdio,
     stdout: Stdio,
     limit: Duration,
 ) -> (i32, Vec<u8>, Vec<u8>, Duration) {
-    let mut cmd = sandbox
-        .cmd(args.iter().copied())
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .env("BEAD_PROJECT", "repo")
-        .command();
+    let mut cmd = cli.cmd(args).env("BEAD_PROJECT", "repo").command();
     cmd.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
     let started = Instant::now();
     let mut child = ReapOnDrop::new(cmd.spawn().expect("spawn bead board hook"));
@@ -102,15 +88,13 @@ pub(super) fn run_hook_with_stdio(
 #[test]
 fn board_hook_handles_regular_file_dev_null_and_pty_stdin_without_mutating_flags() {
     let sandbox = crate::sandbox();
-    let (work, home, tid) = setup_hook_board(&sandbox, "hook-tty-null");
+    let (cli, tid) = setup_hook_board(&sandbox, "hook-tty-null");
 
     // Regular file stdout exercises the direct FileType::RegularFile write path.
-    let out_file_path = work.join("hook-notice.txt");
+    let out_file_path = cli.work.join("hook-notice.txt");
     let out_file = File::create(&out_file_path).unwrap();
     let (code, _, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "1s"],
         Stdio::null(),
         Stdio::from(out_file),
@@ -126,9 +110,7 @@ fn board_hook_handles_regular_file_dev_null_and_pty_stdin_without_mutating_flags
     let null_out = OpenOptions::new().write(true).open("/dev/null").unwrap();
     let null_out_check = dup(&null_out).unwrap();
     let (code, _, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "1s"],
         Stdio::from(null_in),
         Stdio::from(null_out),
@@ -148,9 +130,7 @@ fn board_hook_handles_regular_file_dev_null_and_pty_stdin_without_mutating_flags
         .unwrap();
     let pty_in_check = dup(&pty_in_slave).unwrap();
     let (code, out, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "1s"],
         Stdio::from(pty_in_slave),
         Stdio::piped(),
@@ -167,7 +147,7 @@ fn board_hook_handles_regular_file_dev_null_and_pty_stdin_without_mutating_flags
 #[ignore = "requires a controlling terminal (/dev/tty)"]
 fn board_hook_handles_controlling_dev_tty_without_mutating_flags() {
     let sandbox = crate::sandbox();
-    let (work, home, tid) = setup_hook_board(&sandbox, "hook-dev-tty");
+    let (cli, tid) = setup_hook_board(&sandbox, "hook-dev-tty");
     let dev_tty = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOCTTY)
@@ -175,9 +155,7 @@ fn board_hook_handles_controlling_dev_tty_without_mutating_flags() {
         .expect("controlling /dev/tty must be available when running ignored tty test");
     let tty_check = dup(&dev_tty).unwrap();
     let (code, out, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "1s"],
         Stdio::from(dev_tty),
         Stdio::piped(),
@@ -193,7 +171,7 @@ fn board_hook_handles_controlling_dev_tty_without_mutating_flags() {
 #[test]
 fn board_hook_bounds_undrained_pty_and_full_stdout_pipe_without_mutating_flags() {
     let sandbox = crate::sandbox();
-    let (work, home, _) = setup_hook_board(&sandbox, "hook-stdout-bounds");
+    let (cli, _) = setup_hook_board(&sandbox, "hook-stdout-bounds");
 
     let (_pty_out_master, pty_out_path) = make_pty_pair();
     let slave_filler = OpenOptions::new()
@@ -213,9 +191,7 @@ fn board_hook_bounds_undrained_pty_and_full_stdout_pipe_without_mutating_flags()
     let slave_check = dup(&slave_blocking).unwrap();
     assert!(!has_nonblock(&slave_check));
     let (code, _, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "300ms"],
         Stdio::null(),
         Stdio::from(slave_blocking),
@@ -240,9 +216,7 @@ fn board_hook_bounds_undrained_pty_and_full_stdout_pipe_without_mutating_flags()
     let pipe_w_check = dup(&pipe_w).unwrap();
     assert!(!has_nonblock(&pipe_w_check));
     let (code, _, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "300ms"],
         Stdio::null(),
         Stdio::from(pipe_w),
@@ -263,14 +237,12 @@ fn board_hook_bounds_undrained_pty_and_full_stdout_pipe_without_mutating_flags()
 #[test]
 fn board_hook_bounds_open_partial_and_oversized_stdin_pipes() {
     let sandbox = crate::sandbox();
-    let (work, home, tid) = setup_hook_board(&sandbox, "hook-stdin-bounds");
+    let (cli, tid) = setup_hook_board(&sandbox, "hook-stdin-bounds");
 
     let (open_r, _open_w) = rustix::pipe::pipe().unwrap();
     let open_r_check = dup(&open_r).unwrap();
     let (code, out, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "2s"],
         Stdio::from(open_r),
         Stdio::piped(),
@@ -293,9 +265,7 @@ fn board_hook_bounds_open_partial_and_oversized_stdin_pipes() {
         .unwrap();
     part_writer.flush().unwrap();
     let (code, out, err, elapsed) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "2s"],
         Stdio::from(part_r),
         Stdio::piped(),
@@ -312,10 +282,8 @@ fn board_hook_bounds_open_partial_and_oversized_stdin_pipes() {
     assert!(!has_nonblock(&part_r_check));
 
     let big_payload = format!("{{\"pad\":\"{}\"}}", "z".repeat(96 * 1024));
-    let oversized = sandbox
+    let oversized = cli
         .cmd(["board", "hook", "claude", "--timeout", "2s"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_PROJECT", "repo")
         .stdin(big_payload.into_bytes())
         .run();
@@ -327,9 +295,8 @@ fn board_hook_bounds_open_partial_and_oversized_stdin_pipes() {
 #[test]
 fn board_hook_parses_open_pipe_session_id_json_without_writing_cursors() {
     let sandbox = crate::sandbox();
-    let (work, home, _) = setup_hook_board(&sandbox, "hook-session-id");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    let store_dir = store_dir_for(&home, "team");
+    let (cli, _) = setup_hook_board(&sandbox, "hook-session-id");
+    let store_dir = store_dir_for(&cli.home, "team");
 
     let own_post = cli
         .cmd([
@@ -361,9 +328,7 @@ fn board_hook_parses_open_pipe_session_id_json_without_writing_cursors() {
         .unwrap();
     sess1_writer.flush().unwrap();
     let (code, out, err, _) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "2s"],
         Stdio::from(sess1_r),
         Stdio::piped(),
@@ -391,9 +356,7 @@ fn board_hook_parses_open_pipe_session_id_json_without_writing_cursors() {
         .unwrap();
     sess3_writer.flush().unwrap();
     let (code, out, err, _) = run_hook_with_stdio(
-        &sandbox,
-        &work,
-        &home,
+        &cli,
         &["board", "hook", "claude", "--timeout", "2s"],
         Stdio::from(sess3_r),
         Stdio::piped(),

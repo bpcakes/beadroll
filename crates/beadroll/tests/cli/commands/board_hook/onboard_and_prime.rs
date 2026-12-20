@@ -138,28 +138,25 @@ fn bead_prime_keeps_format1_unchanged_without_boards_and_adds_lock_free_zero_tex
     ];
     let remote_a = make_bare_remote(sandbox.root(), &format!("{}.git", sentinels[0]));
     let remote_b = make_bare_remote(sandbox.root(), "second-board.git");
-    init_board(&sandbox, work, home, &remote_a, "alpha");
-    init_board(&sandbox, work, home, &remote_b, "beta");
+    let cli = BoardCli::new(&sandbox, work, home);
+    init_board(&cli, &remote_a, "alpha");
+    init_board(&cli, &remote_b, "beta");
 
     let target_handle = "claude-prime-boards";
-    sandbox
-        .cmd([
-            "board",
-            "post",
-            sentinels[2],
-            sentinels[1],
-            "--board",
-            "alpha",
-            "--kind",
-            "approval",
-            "--ask",
-            target_handle,
-            "--as",
-            sentinels[3],
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
+    cli.expect_json([
+        "board",
+        "post",
+        sentinels[2],
+        sentinels[1],
+        "--board",
+        "alpha",
+        "--kind",
+        "approval",
+        "--ask",
+        target_handle,
+        "--as",
+        sentinels[3],
+    ]);
 
     // Hold registry.lock, transport.lock, and ws.lock simultaneously to prove lock-free reads.
     let boards_dir = home.join(layout::BOARDS);

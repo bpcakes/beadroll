@@ -209,12 +209,7 @@ fn board_wait_inbox_never_mutates_shared_board_cursors() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-no-cursor-mutation");
     let env = init_board(&sandbox, &root, "alpha", "alp");
-    let dir = env.board_dir("alpha");
-    let cursors_dir = env
-        .home
-        .join(".boards")
-        .join(&dir)
-        .join(layout::BOARD_CURSORS);
+    let cursors_dir = env.board_dir("alpha").join(layout::BOARD_CURSORS);
     let caller = BoardCaller::by_handle("georg").unwrap();
     let shared_cursor = cursors_dir.join(cursor_file_name(&caller));
 

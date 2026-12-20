@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use beadroll_store::layout;
-use beadroll_test_support::{Machine, Sandbox, parse_json};
+use beadroll_test_support::{Machine, parse_json};
 use rustix::process::Signal;
 
-use super::super::board_fixture::{BoardCli, interrupt_board_during_git, pinned_board};
+use super::super::board_fixture::{BoardCli, interrupt_board_during_git};
 use super::init_board_env;
 
 fn assert_publication_warning(
@@ -40,8 +40,7 @@ fn assert_publication_warning(
 fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-durable-exit0");
-    let (work, home, _remote) = init_board_env(&sandbox, &root, "pub-board", "ops");
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = init_board_env(&sandbox, &root, "pub-board", "ops");
 
     // 1. Confirmed online write: exit 0, publication="confirmed", empty stderr.
     let confirmed = cli.run([
@@ -76,49 +75,46 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     assert_publication_warning(&offline, "unconfirmed", "bead board sync --board ops");
 
     // 3. Online write falling back on unreachable pre-write pull: exit 0, publication="unconfirmed".
-    let unreachable = pinned_board(
-        &machine,
-        &work,
-        &home,
-        [
-            "board",
-            "post",
-            "general",
-            "pull failed",
-            "--as",
-            "alice",
-            "--json",
-        ],
-    )
-    .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
-    .run();
+    let unreachable = cli
+        .pinned(
+            &machine,
+            [
+                "board",
+                "post",
+                "general",
+                "pull failed",
+                "--as",
+                "alice",
+                "--json",
+            ],
+        )
+        .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+        .run();
     assert_publication_warning(&unreachable, "unconfirmed", "bead board sync --board ops");
 
     // 4. Online write with lost push reply (`push.reply=fail-reply`): exit 0, publication="unknown",
     //    uncertain-push.json retained, valid JSON stderr warning.
-    let unknown = pinned_board(
-        &machine,
-        &work,
-        &home,
-        [
-            "board",
-            "post",
-            "general",
-            "lost reply",
-            "--as",
-            "alice",
-            "--json",
-        ],
-    )
-    .failpoints("push.reply=fail-reply")
-    .run();
+    let unknown = cli
+        .pinned(
+            &machine,
+            [
+                "board",
+                "post",
+                "general",
+                "lost reply",
+                "--as",
+                "alice",
+                "--json",
+            ],
+        )
+        .failpoints("push.reply=fail-reply")
+        .run();
     assert_publication_warning(&unknown, "unknown", "bead board sync --board ops");
 
     let list = cli.expect_json(["board", "list"]);
     let dir = list["boards"][0]["dir"].as_str().unwrap();
     assert!(
-        home.join(".boards")
-            .join(dir)
+        cli.store_path(dir)
             .join(layout::BOARD_UNCERTAIN_PUSH)
             .exists(),
         "uncertain-push.json must be retained on unknown publication"
@@ -128,34 +124,28 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     let synced = cli.expect_json(["board", "sync", "--board", "ops"]);
     assert_eq!(synced["publication"].as_str(), Some("confirmed"));
 
-    verify_combined_warning_and_offline_noop(&sandbox, &machine, &work, &home);
+    verify_combined_warning_and_offline_noop(&cli, &machine);
 }
 
-fn verify_combined_warning_and_offline_noop(
-    sandbox: &Sandbox,
-    machine: &Machine,
-    work: &std::path::Path,
-    home: &std::path::Path,
-) {
+fn verify_combined_warning_and_offline_noop(cli: &BoardCli<'_>, machine: &Machine) {
     // 5. Combined post-append cache failure + `--offline`: stderr remains ONE valid JSON
     //    document, and `id` falls back cleanly to the unambiguous full UUID.
-    let combined = pinned_board(
-        machine,
-        work,
-        home,
-        [
-            "board",
-            "post",
-            "general",
-            "cache fail offline",
-            "--offline",
-            "--as",
-            "alice",
-            "--json",
-        ],
-    )
-    .failpoints("board.after-append=error(IO)")
-    .run();
+    let combined = cli
+        .pinned(
+            machine,
+            [
+                "board",
+                "post",
+                "general",
+                "cache fail offline",
+                "--offline",
+                "--as",
+                "alice",
+                "--json",
+            ],
+        )
+        .failpoints("board.after-append=error(IO)")
+        .run();
     assert_publication_warning(&combined, "unconfirmed", "bead board sync --board ops");
     let combined_doc = parse_json(&combined.stdout).unwrap();
     let combined_uid = combined_doc["uid"].as_str().unwrap();
@@ -174,19 +164,15 @@ fn verify_combined_warning_and_offline_noop(
     );
 
     // 6. Offline NoOp with prior unpublished writes emits accurate non-saving warning wording.
-    let noop_offline = sandbox
-        .cmd([
-            "board",
-            "reopen",
-            combined_uid,
-            "--offline",
-            "--as",
-            "alice",
-            "--json",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .run();
+    let noop_offline = cli.run([
+        "board",
+        "reopen",
+        combined_uid,
+        "--offline",
+        "--as",
+        "alice",
+        "--json",
+    ]);
     assert_publication_warning(&noop_offline, "unconfirmed", "bead board sync --board ops");
     let noop_warn = parse_json(&noop_offline.stderr).unwrap();
     let noop_msg = noop_warn["warning"]["message"].as_str().unwrap();
@@ -200,8 +186,7 @@ fn verify_combined_warning_and_offline_noop(
 fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-cancel-after-push");
-    let (work, home, _remote) = init_board_env(&sandbox, &root, "cancel-board", "ops");
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = init_board_env(&sandbox, &root, "cancel-board", "ops");
 
     let cmd = cli.cmd([
         "board",

@@ -17,9 +17,9 @@ fn board_wait_cursor_file_rejects_paths_inside_bead_home() {
     let root = sandbox.root().join("board-wait-cursor-home-guard");
     let env = init_board(&sandbox, &root, "alpha", "alp");
 
-    let direct_in_home = env.home.join("cursor.json");
-    let boards_in_home = env.home.join(".boards").join("cursor.json");
-    let f1_subdir = env.home.join("format1-ws");
+    let direct_in_home = env.cli.home.join("cursor.json");
+    let boards_in_home = env.cli.home.join(".boards").join("cursor.json");
+    let f1_subdir = env.cli.home.join("format1-ws");
     std::fs::create_dir_all(&f1_subdir).unwrap();
     let f1_in_home = f1_subdir.join("cursor.json");
     let symlink_escape = root.join("symlink-into-home.json");

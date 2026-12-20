@@ -1,26 +1,23 @@
 mod hardening;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use beadroll_test_support::{Json, Sandbox, path_text};
 
-use super::board_fixture::{BoardCli, init_named_board};
+use super::board_fixture::BoardCli;
 
-pub(super) fn setup_two_boards(sandbox: &Sandbox, root: &Path) -> (PathBuf, PathBuf) {
-    let work = root.join("work");
-    let home = root.join("home");
-    std::fs::create_dir_all(&work).unwrap();
-    init_named_board(sandbox, root, &work, &home, "board-a", "alpha", "alp");
-    init_named_board(sandbox, root, &work, &home, "board-b", "beta", "bet");
-    (work, home)
+fn setup_two_boards<'s>(sandbox: &'s Sandbox, root: &Path) -> BoardCli<'s> {
+    let cli = BoardCli::in_root(sandbox, root);
+    cli.init_named_board(root, "board-a", "alpha", "alp");
+    cli.init_named_board(root, "board-b", "beta", "bet");
+    cli
 }
 
 #[test]
 fn board_pending_and_queue_alias_coalesce_and_rank_across_all_boards() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-pending-multi");
-    let (work, home) = setup_two_boards(&sandbox, &root);
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = setup_two_boards(&sandbox, &root);
 
     // On alpha: question awaiting georg (twice, via thread_open + reply --ask -> coalesced to 1 row).
     let q = cli.expect_json([
@@ -102,13 +99,12 @@ fn board_pending_and_queue_alias_coalesce_and_rank_across_all_boards() {
 fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-delivery");
-    let (work, home) = setup_two_boards(&sandbox, &root);
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = setup_two_boards(&sandbox, &root);
 
     // Post a >32 KiB 4-byte UTF-8 body prefixed by 1 ASCII byte so 32,768 lands mid-codepoint!
     let mut big_body = String::from("a");
     big_body.push_str(&"😀".repeat(9_000)); // 36,001 bytes (> 32 KiB budget, < 64 KiB max)
-    let big_file = work.join("big.txt");
+    let big_file = cli.work.join("big.txt");
     std::fs::write(&big_file, &big_body).unwrap();
     let big_post = cli.expect_json([
         "board", "post", "ops", "--file", "big.txt", "--board", "beta", "--kind", "blocker",
@@ -190,8 +186,7 @@ fn multi_board_reads_probe_once_and_keep_replica_specific_callers() {
 
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-caller-probes");
-    let (work, home) = setup_two_boards(&sandbox, &root);
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = setup_two_boards(&sandbox, &root);
     let mut handles = Vec::new();
     for alias in ["alpha", "beta"] {
         let identity = cli
