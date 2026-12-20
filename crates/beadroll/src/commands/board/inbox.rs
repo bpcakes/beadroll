@@ -322,25 +322,18 @@ fn render_inbox_item(
         .with("author", item.actor.name.as_str())
         .with("at_ms", u64_value(item.at_ms))
         .with("at", event_time(item.at_ms))
-        .with("truncated", item.truncated);
-    if let Some(kind) = kind_opt {
-        row = row.with("kind", kind);
-    }
+        .with("truncated", item.truncated)
+        .with_some("kind", kind_opt);
     if let Some(rt_uid) = reply_to_opt {
         let rt_id = display_message_id(proj, prefix, rt_uid);
         row = row
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    if let Some(added) = added_opt {
-        row = row.with("added_handles", added.to_vec());
-    }
-    if let Some(body) = &item.body_preview {
-        row = row.with("body", body.as_str());
-    }
-
     push_inbox_item_lines(item, &thread_id, &event_short_id, scope, lines);
-    row.into_value()
+    row.with_some("added_handles", added_opt.map(<[_]>::to_vec))
+        .with_some("body", item.body_preview.as_deref())
+        .into_value()
 }
 
 fn push_inbox_item_lines(

@@ -123,10 +123,7 @@ fn annotate_stale_not_found<T>(
             err.message
                 .push_str(" (local cache is stale; remote refresh failed)");
             let warnings: Vec<String> = snap.warnings.iter().map(|w| w.message.clone()).collect();
-            let mut details = Fields::new().with("stale", true);
-            if !warnings.is_empty() {
-                details = details.with("warnings", warnings);
-            }
+            let details = Fields::new().with("stale", true).with_non_empty("warnings", warnings);
             err = err.with_details(details.into_value()).with_hint(
                 "local cache could not be refreshed; run `bead board sync` when the remote is reachable",
             );

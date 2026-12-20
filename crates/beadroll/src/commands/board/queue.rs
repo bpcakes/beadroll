@@ -199,7 +199,7 @@ fn render_pending_reply(
 
 fn row_to_value(row: &PendingRow) -> Value {
     let handoffs: Vec<Value> = row.handoffs.iter().copied().map(Value::from).collect();
-    let mut fields = Fields::new()
+    Fields::new()
         .with("board", row.board.as_str())
         .with("id", row.short_id.as_str())
         .with("uid", row.uid.to_string())
@@ -211,11 +211,9 @@ fn row_to_value(row: &PendingRow) -> Value {
         .with("requesters", row.requesters.clone())
         .with("handoffs", handoffs)
         .with("replies", row.replies as i64)
-        .with("body", row.body.as_deref().map_or(Value::Null, Value::from));
-    if let Some(author) = &row.author {
-        fields = fields.with("author", author.as_str());
-    }
-    fields.into_value()
+        .with("body", row.body.as_deref().map_or(Value::Null, Value::from))
+        .with_some("author", row.author.as_deref())
+        .into_value()
 }
 
 fn push_row_lines(row: &PendingRow, scope: BoardScope, lines: &mut Vec<Line>) {

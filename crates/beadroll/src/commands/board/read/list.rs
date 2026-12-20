@@ -83,16 +83,14 @@ pub(super) fn render_thread_list(
         ));
     }
 
-    let mut result = Fields::new()
+    let result = Fields::new()
         .with("board", alias)
         .with("mode", "list")
         .with("threads", thread_values)
         .with("total", total as i64)
         .with("has_more", has_more)
-        .with("stale", snap.freshness.is_stale());
-    if let Some(ch) = query.channel {
-        result = result.with("channel", ch);
-    }
+        .with("stale", snap.freshness.is_stale())
+        .with_some("channel", query.channel);
     Reply::new(result.into_value(), lines)
 }
 

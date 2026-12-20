@@ -75,6 +75,15 @@ impl BoardCommandOutput {
         }
     }
 
+    fn with_config_warnings(fields: Fields, lines: Vec<Line>, messages: Vec<String>) -> Self {
+        let warnings = messages
+            .iter()
+            .map(|message| Failure::new(Code::Config, message.clone()))
+            .collect();
+        let fields = fields.with_non_empty("warnings", messages);
+        Self::with_warnings(Reply::new(fields.into_value(), lines), warnings)
+    }
+
     pub(crate) fn stream(streamed: Streamed, warnings: Vec<Failure>) -> Self {
         Self {
             outcome: Outcome::Stream(streamed),
@@ -452,11 +461,4 @@ pub(crate) fn binding_fields(
                 .map_or(Value::Null, Value::from),
         )
         .with("default", default_mark == DefaultMark::Default)
-}
-
-pub(crate) fn string_warnings(messages: &[String]) -> Vec<Failure> {
-    messages
-        .iter()
-        .map(|msg| Failure::new(Code::Config, msg.clone()))
-        .collect()
 }

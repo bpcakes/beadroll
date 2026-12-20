@@ -11,7 +11,7 @@ use beadroll_sync::{
 
 use super::{
     BoardCommandOutput, BoardContext, DefaultMark, InitArgs, JoinArgs, LeaveArgs, LeaveMode,
-    LeaveTarget, RebindArgs, binding_fields, safe_remote, string_warnings,
+    LeaveTarget, RebindArgs, binding_fields, safe_remote,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -85,14 +85,10 @@ pub(crate) fn join(ctx: &BoardContext, args: JoinArgs) -> Result<BoardCommandOut
         },
     )?;
     let mark = default_mark_best_effort(&ctx.detached, &outcome.alias, Some(set_default));
-    let warnings = string_warnings(&outcome.warnings);
-    let mut fields = binding_fields(&outcome.alias, &outcome.binding, mark)
+    let fields = binding_fields(&outcome.alias, &outcome.binding, mark)
         .with("tip", outcome.tip.as_str())
         .with("pulled", outcome.pulled)
         .with("reattached", outcome.reattached);
-    if !outcome.warnings.is_empty() {
-        fields = fields.with("warnings", outcome.warnings.clone());
-    }
     let verb = if outcome.reattached {
         "Re-attached"
     } else {
@@ -111,9 +107,10 @@ pub(crate) fn join(ctx: &BoardContext, args: JoinArgs) -> Result<BoardCommandOut
             ),
         Line::toned(Tone::Dim, "  remote: ").with(Tone::Plain, safe_remote(&outcome.binding)),
     ];
-    Ok(BoardCommandOutput::with_warnings(
-        Reply::new(fields.into_value(), lines),
-        warnings,
+    Ok(BoardCommandOutput::with_config_warnings(
+        fields,
+        lines,
+        outcome.warnings,
     ))
 }
 
