@@ -105,4 +105,16 @@ fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
         Json::Bool(true),
         "{err_doc:?}"
     );
+    let human = cli
+        .pinned(&machine, ["board", "read", "msg-zzzzzzz"])
+        .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+        .run();
+    human.assert_exit(1);
+    let hint = err_doc["error"]["hint"].as_str().unwrap();
+    assert!(human.stderr.contains(hint), "{}", human.stderr);
+    assert!(
+        !human.stderr.contains("bead board channels"),
+        "{}",
+        human.stderr
+    );
 }

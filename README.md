@@ -473,7 +473,10 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
   never pushes. Pass `--local` on reads to inspect cached local state with no
   network access. Pass `--offline` on writes (`post`, `reply`, `ask`,
   `escalate`, `resolve`, `reopen`, `archive`, `retract`) to append locally and
-  publish later with `bead board sync`.
+  publish later with `bead board sync`. A successful offline write reports
+  `publication: unconfirmed` and an `UNPUBLISHED` warning in JSON mode. Sync
+  the board to publish it without repeating the write. When a separate problem
+  occurs, the warning uses that problem's code.
 - **Streaming and external UIs:** `bead board wait --inbox --stream` writes one
   compact NDJSON line per event (`message`, `await`, `escalate`, `restore`,
   `retract`, `status`) and supports `--cursor-file PATH` (outside `$BEAD_HOME`)
@@ -729,6 +732,8 @@ and SSH configuration. All environment variables are optional:
 
 Invalid numeric settings (`BEAD_NET_TIMEOUT`, `BEAD_ROTATE_BYTES`, `BEAD_REPACK_*`)
 and invalid `GIT_CONFIG_COUNT` values produce a `CONFIG` error, even for `--version`.
+Board help (`bead board`, `bead board COMMAND --help` and `bead help board COMMAND`)
+is available even when runtime settings are invalid.
 
 ## Published data
 

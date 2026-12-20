@@ -91,6 +91,23 @@ pub(crate) fn page(spec: &CommandSpec, width: Option<usize>, color: Color) -> St
     page_path(&[spec], width, color)
 }
 
+pub(super) fn show_command(
+    path: &[&CommandSpec],
+    output: OutputMode,
+    columns: Option<&std::ffi::OsStr>,
+    colors: Colors,
+) -> Result<Option<super::Printed>, Failure> {
+    use super::output::{Unwritten, emit_raw};
+    if output == OutputMode::Json {
+        return Ok(Some(super::Printed::from(page_path_json(path)?)));
+    }
+    let page = page_path(path, layout::width(columns), colors.stdout);
+    match emit_raw(page.as_bytes()) {
+        Ok(()) | Err(Unwritten::Gone) => Ok(None),
+        Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
+    }
+}
+
 pub(crate) fn page_path_json(path: &[&CommandSpec]) -> Result<String, Failure> {
     let result = Value::from(HelpResult {
         help: page_path(path, None, Color::Plain),

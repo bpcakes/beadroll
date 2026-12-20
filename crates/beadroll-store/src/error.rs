@@ -9,6 +9,10 @@ pub enum Error {
     Timeout,
     #[error("{0}")]
     Config(String),
+    #[error(
+        "headless human board writes require --as HANDLE, --actor HANDLE, BEAD_ACTOR, or BEAD_AGENT"
+    )]
+    HeadlessBoardWrite,
     #[error("{0}")]
     Io(IoError),
     #[error("{0}")]
@@ -53,7 +57,7 @@ impl Error {
         match self {
             Error::Cancelled => Code::GitError,
             Error::Timeout => Code::Timeout,
-            Error::Config(_) => Code::Config,
+            Error::Config(_) | Error::HeadlessBoardWrite => Code::Config,
             Error::Io(_) => Code::Io,
             Error::Identity(_) => Code::Identity,
             Error::NoWorkspace(_) => Code::NoWorkspace,
@@ -100,6 +104,7 @@ mod tests {
             Error::Cancelled
             | Error::Timeout
             | Error::Config(_)
+            | Error::HeadlessBoardWrite
             | Error::Io(_)
             | Error::Identity(_)
             | Error::NoWorkspace(_)

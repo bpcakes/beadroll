@@ -53,6 +53,31 @@ pub(super) fn init_git_checkout(dir: &Path, origin_url: &str) {
 }
 
 #[test]
+fn board_help_remains_available_when_runtime_configuration_is_invalid() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-help");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    for args in [
+        &["board"][..],
+        &["board", "--help"],
+        &["board", "hook", "--help"],
+        &["help", "board", "post"],
+        &["board", "read", "-h", "--json"],
+    ] {
+        let run = cli.cmd(args).env("BEAD_NET_TIMEOUT", "bad").run();
+        run.assert_ok();
+        assert!(run.stdout.contains("Usage: bead board"), "{args:?} {run:?}");
+        assert!(run.stderr.is_empty(), "{args:?} {run:?}");
+    }
+    assert!(!cli.home.exists());
+    cli.cmd(["board", "list", "--json"])
+        .env("BEAD_NET_TIMEOUT", "bad")
+        .run()
+        .assert_exit(1)
+        .assert_error_code("CONFIG");
+}
+
+#[test]
 fn board_hook_help_passes_through_while_invalid_args_and_config_exit_zero_silently() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("hook-cli-contract");

@@ -158,7 +158,7 @@ impl<T> ExecutedBoardWrite<T> {
             .as_ref()
             .map(beadroll_sync::Error::code)
             .or_else(|| outcome.warnings.first().map(|w| w.code))
-            .unwrap_or(Code::Unresolved);
+            .unwrap_or(Code::Unpublished);
         vec![Failure::new(code, messages.join("; "))]
     }
 }

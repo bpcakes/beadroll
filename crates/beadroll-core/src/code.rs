@@ -37,6 +37,7 @@ pub enum Code {
     SyncRepoDamaged,
     ThreadNotFound,
     Timeout,
+    Unpublished,
     Unresolved,
     Usage,
     Validation,
@@ -44,7 +45,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 35] = [
+    pub const ALL: [Code; 36] = [
         Code::AlreadyClaimed,
         Code::AmbiguousId,
         Code::AmbiguousTarget,
@@ -76,6 +77,7 @@ impl Code {
         Code::SyncRepoDamaged,
         Code::ThreadNotFound,
         Code::Timeout,
+        Code::Unpublished,
         Code::Unresolved,
         Code::Usage,
         Code::Validation,
@@ -115,6 +117,7 @@ impl Code {
             Code::SyncRepoDamaged => "SYNC_REPO_DAMAGED",
             Code::ThreadNotFound => "THREAD_NOT_FOUND",
             Code::Timeout => "TIMEOUT",
+            Code::Unpublished => "UNPUBLISHED",
             Code::Unresolved => "UNRESOLVED",
             Code::Usage => "USAGE",
             Code::Validation => "VALIDATION",

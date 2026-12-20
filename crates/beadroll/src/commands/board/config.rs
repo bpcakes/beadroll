@@ -105,9 +105,7 @@ fn config_failure(error: BoardConfigError, alias: &str) -> Failure {
             ),
         ),
     };
-    let mut failure = Failure::from(source).with_hint(hint.clone());
-    failure.after = Some(hint);
-    failure
+    Failure::from(source).with_hint(hint)
 }
 
 fn read_or_update_config(

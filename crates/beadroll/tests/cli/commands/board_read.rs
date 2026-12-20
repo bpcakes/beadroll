@@ -227,6 +227,13 @@ fn assert_channels_and_disambiguation(cli: &BoardCli<'_>, t1_short: &str) {
     cli.run(["board", "read", t1_short, "--local", "--json"])
         .assert_exit(1)
         .assert_error_code("AMBIGUOUS_TARGET");
+    let ambiguous = cli.run(["board", "read", t1_short, "--local"]);
+    ambiguous.assert_exit(1);
+    assert!(
+        ambiguous.stderr.contains(&format!("Thread: {t1_short}")),
+        "{}",
+        ambiguous.stderr
+    );
 
     let by_ch = cli.expect_json(["board", "read", "--channel", t1_short, "--local"]);
     assert_eq!(by_ch["mode"].as_str(), Some("list"));
@@ -267,6 +274,13 @@ fn board_channels_and_read_handle_disambiguation_retraction_and_multiline_saniti
     cli.run(["board", "read", "msg-zzzzzzz", "--local", "--json"])
         .assert_exit(1)
         .assert_error_code("THREAD_NOT_FOUND");
+    let missing = cli.run(["board", "read", "msg-zzzzzzz", "--local"]);
+    missing.assert_exit(1);
+    assert!(
+        missing.stderr.contains("bead board channels"),
+        "{}",
+        missing.stderr
+    );
     cli.run(["board", "read", "#bad", "--local", "--json"])
         .assert_exit(1)
         .assert_error_code("INVALID_CHANNEL");

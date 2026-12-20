@@ -285,6 +285,12 @@ impl From<beadroll_sync::Error> for Failure {
 impl From<beadroll_store::Error> for Failure {
     fn from(error: beadroll_store::Error) -> Failure {
         match &error {
+            beadroll_store::Error::HeadlessBoardWrite => {
+                Failure::new(error.code(), error.to_string()).with_hint(
+                    "Without a terminal, bead ignores configured human handles to avoid posting \
+                     as someone else. Pass --as HANDLE or set BEAD_ACTOR=HANDLE.",
+                )
+            }
             beadroll_store::Error::Cancelled
             | beadroll_store::Error::Git(beadroll_git::Error::Cancelled) => {
                 Failure::new(error.code(), error.to_string())
