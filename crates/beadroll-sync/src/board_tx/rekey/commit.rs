@@ -11,7 +11,6 @@ use super::BoardRekeyCompletion;
 use super::prep::{FetchedForRekey, group_quarantined_files};
 use crate::board_sync::ack::prune_contradicted_published_state;
 use crate::board_sync::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
-use crate::board_sync::probe::utc_now;
 use crate::error::Error;
 use crate::link::{Link, SyncDirection};
 use crate::tx::Deferred;
@@ -225,7 +224,7 @@ fn finish_post_commit_under_ws_lock(
             merge_acc,
         )?;
         let meta = BoardMeta {
-            last_sync: Some(utc_now(&ws_lock.workspace().settings.clock)),
+            last_sync: Some(ws_lock.workspace().settings.clock.real_utc_stamp()),
             published_state: Some(merge.published_state),
         };
         ws_lock.write_meta(&meta)?;

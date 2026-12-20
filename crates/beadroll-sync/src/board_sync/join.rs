@@ -13,7 +13,7 @@ use beadroll_store::{
 
 use super::init::{alias_choice, preflight_board_args};
 use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
-use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo, utc_now};
+use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo};
 use super::pull::pull_board;
 use crate::board_tx::BoardStateValidator;
 use crate::error::Error;
@@ -132,7 +132,7 @@ fn fetch_and_merge_staged(
         &mut merge_acc,
     )?;
     let meta = BoardMeta {
-        last_sync: Some(utc_now(&settings.clock)),
+        last_sync: Some(settings.clock.real_utc_stamp()),
         published_state: Some(merge.published_state),
     };
     Ok(StagedJoinFetch {

@@ -46,6 +46,15 @@ fn a_clock_shifted_past_its_range_saturates() {
 }
 
 #[test]
+fn sync_stamps_leave_the_event_clock_untouched() {
+    let s = settings(&[("BEAD_FAILPOINTS", "clock=at(123)")]).unwrap();
+    let stamp = s.clock.real_utc_stamp();
+    assert!(beadroll_core::time::parse_timestamp_nanos(&stamp).is_some());
+    assert_eq!(s.failpoints.hits("clock"), 0);
+    assert_eq!(s.clock.now_ns(), 123);
+}
+
+#[test]
 fn numeric_settings_default_as_documented() {
     let s = settings(&[]).unwrap();
     assert_eq!(
