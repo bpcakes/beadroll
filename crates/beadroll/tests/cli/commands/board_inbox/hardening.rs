@@ -4,15 +4,14 @@ use beadroll_core::board::BoardCaller;
 use beadroll_store::{cursor_file_name, layout};
 use beadroll_test_support::{Json, parse_json};
 
-use super::super::board_fixture::{BoardCli, board_dir, pinned_board};
+use super::super::board_fixture::board_dir;
 use super::setup_two_boards;
 
 #[test]
 fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_empty() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-limits");
-    let (work, home) = setup_two_boards(&sandbox, &root);
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = setup_two_boards(&sandbox, &root);
 
     for i in 1..=3 {
         cli.expect_json([
@@ -43,9 +42,10 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
     assert_eq!(rest["has_more"], Json::Bool(false));
 
     // Backdate `last_used_ms` on disk; an empty committing inbox must still refresh it.
-    let alpha_dir = board_dir(&sandbox, &work, &home, "alpha");
+    let alpha_dir = board_dir(&sandbox, &cli.work, &cli.home, "alpha");
     let caller = BoardCaller::by_handle("georg").unwrap();
-    let cursor_path = home
+    let cursor_path = cli
+        .home
         .join(".boards")
         .join(&alpha_dir)
         .join(layout::BOARD_CURSORS)
@@ -71,8 +71,7 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
 fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_commit_failure() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-inbox-isolation");
-    let (work, home) = setup_two_boards(&sandbox, &root);
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = setup_two_boards(&sandbox, &root);
 
     cli.expect_json([
         "board",
@@ -97,9 +96,10 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     let beta_tid = beta_post["id"].as_str().unwrap().to_owned();
 
     // 1. Corrupt alpha's cursor file: `--all-boards` warns, reports `skipped`, and delivers beta.
-    let alpha_dir = board_dir(&sandbox, &work, &home, "alpha");
+    let alpha_dir = board_dir(&sandbox, &cli.work, &cli.home, "alpha");
     let caller = BoardCaller::by_handle("georg").unwrap();
-    let alpha_cursor = home
+    let alpha_cursor = cli
+        .home
         .join(".boards")
         .join(&alpha_dir)
         .join(layout::BOARD_CURSORS)
@@ -117,14 +117,13 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     assert_eq!(skipped.len(), 1, "{isolated:?}");
     assert_eq!(skipped[0]["board"].as_str(), Some("alpha"));
 
-    let fallback = pinned_board(
-        &machine,
-        &work,
-        &home,
-        ["board", "inbox", "--all-boards", "--peek", "--as", "georg"],
-    )
-    .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
-    .run_json();
+    let fallback = cli
+        .pinned(
+            &machine,
+            ["board", "inbox", "--all-boards", "--peek", "--as", "georg"],
+        )
+        .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+        .run_json();
     let healthy = fallback.assert_json();
     assert_eq!(healthy["skipped"], isolated["skipped"]);
     assert_eq!(healthy["stale"], Json::Bool(false));
@@ -133,14 +132,13 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     // 2. Remove corrupt alpha cursor, then fail ONLY alpha's cursor commit via path failpoint:
     //    beta's cursor must STILL be committed so beta is 0 unread afterwards!
     std::fs::remove_file(&alpha_cursor).unwrap();
-    let partial = pinned_board(
-        &machine,
-        &work,
-        &home,
-        ["board", "inbox", "--all-boards", "--as", "georg", "--json"],
-    )
-    .failpoints(&format!("atomic-write:{alpha_dir}/cursors=errno(EIO)"))
-    .run();
+    let partial = cli
+        .pinned(
+            &machine,
+            ["board", "inbox", "--all-boards", "--as", "georg", "--json"],
+        )
+        .failpoints(&format!("atomic-write:{alpha_dir}/cursors=errno(EIO)"))
+        .run();
     partial.assert_exit(1);
     let partial_doc = parse_json(&partial.stdout).unwrap();
     assert_eq!(partial_doc["delivered"].as_i64(), Some(2));
@@ -157,8 +155,7 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
 fn board_inbox_skips_commit_on_closed_stdout_and_rejects_conflicting_board_flags() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-epipe");
-    let (work, home) = setup_two_boards(&sandbox, &root);
-    let cli = BoardCli::new(&sandbox, &work, &home);
+    let cli = setup_two_boards(&sandbox, &root);
 
     cli.expect_json([
         "board",
@@ -213,63 +210,57 @@ fn board_inbox_skips_commit_on_closed_stdout_and_rejects_conflicting_board_flags
 fn board_pending_orders_equal_timestamp_ties_by_uid_before_board_alias() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-pending-tie");
-    let (work, home) = setup_two_boards(&sandbox, &root);
+    let cli = setup_two_boards(&sandbox, &root);
 
     // Pin both posts to the exact same millisecond clock stamp.
     let fixed_ns = "clock=at(1765000000000000000)";
-    let a = pinned_board(
-        &machine,
-        &work,
-        &home,
-        [
-            "board",
-            "post",
-            "eng",
-            "Tie on alpha",
-            "--board",
-            "alpha",
-            "--kind",
-            "blocker",
-            "--ask",
-            "georg",
-            "--as",
-            "orch-a",
-        ],
-    )
-    .failpoints(fixed_ns)
-    .expect_json();
-    let b = pinned_board(
-        &machine,
-        &work,
-        &home,
-        [
-            "board",
-            "post",
-            "ops",
-            "Tie on beta",
-            "--board",
-            "beta",
-            "--kind",
-            "blocker",
-            "--ask",
-            "georg",
-            "--as",
-            "orch-b",
-        ],
-    )
-    .failpoints(fixed_ns)
-    .expect_json();
+    let a = cli
+        .pinned(
+            &machine,
+            [
+                "board",
+                "post",
+                "eng",
+                "Tie on alpha",
+                "--board",
+                "alpha",
+                "--kind",
+                "blocker",
+                "--ask",
+                "georg",
+                "--as",
+                "orch-a",
+            ],
+        )
+        .failpoints(fixed_ns)
+        .expect_json();
+    let b = cli
+        .pinned(
+            &machine,
+            [
+                "board",
+                "post",
+                "ops",
+                "Tie on beta",
+                "--board",
+                "beta",
+                "--kind",
+                "blocker",
+                "--ask",
+                "georg",
+                "--as",
+                "orch-b",
+            ],
+        )
+        .failpoints(fixed_ns)
+        .expect_json();
     let mut expected_uids = [
         a["uid"].as_str().unwrap().to_owned(),
         b["uid"].as_str().unwrap().to_owned(),
     ];
     expected_uids.sort();
 
-    let queued = sandbox
-        .cmd(["board", "pending", "--all-boards", "--as", "georg"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let queued = cli.expect_json(["board", "pending", "--all-boards", "--as", "georg"]);
     let actual_uids: Vec<&str> = queued["items"]
         .as_array()
         .unwrap()

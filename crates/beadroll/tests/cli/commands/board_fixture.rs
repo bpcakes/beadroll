@@ -15,17 +15,27 @@ use rustix::process::{Pid, Signal};
 
 pub(super) struct BoardCli<'a> {
     sandbox: &'a Sandbox,
-    work: &'a Path,
-    home: &'a Path,
+    pub(super) work: PathBuf,
+    pub(super) home: PathBuf,
 }
 
 impl<'a> BoardCli<'a> {
-    pub(super) fn new(sandbox: &'a Sandbox, work: &'a Path, home: &'a Path) -> Self {
+    pub(super) fn new(
+        sandbox: &'a Sandbox,
+        work: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             sandbox,
-            work,
-            home,
+            work: work.into(),
+            home: home.into(),
         }
+    }
+
+    pub(super) fn in_root(sandbox: &'a Sandbox, root: &Path) -> Self {
+        let cli = Self::new(sandbox, root.join("work"), root.join("home"));
+        std::fs::create_dir_all(&cli.work).unwrap();
+        cli
     }
 
     pub(super) fn cmd(
@@ -34,8 +44,16 @@ impl<'a> BoardCli<'a> {
     ) -> SandboxInvocation<'a> {
         self.sandbox
             .cmd(args)
-            .cwd(self.work)
-            .env("BEAD_HOME", self.home)
+            .cwd(&self.work)
+            .env("BEAD_HOME", &self.home)
+    }
+
+    pub(super) fn pinned<'m>(
+        &self,
+        machine: &'m Machine,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Invocation<'m> {
+        pinned_board(machine, &self.work, &self.home, args)
     }
 
     #[track_caller]
