@@ -94,6 +94,64 @@ fn registry_changes_between_items_offer_refresh_before_enabling_a_new_confirmati
 }
 
 #[test]
+fn refresh_rereads_the_checkout_project_before_enabling_a_reply() {
+    let sandbox = crate::sandbox();
+    let [machine] = sandbox.machines(["reviewer"]);
+    let cli = BoardCli::new(&sandbox, machine.checkout(), machine.home());
+    let config = machine.checkout().join(".beadroll.json");
+    std::fs::write(&config, br#"{"workspace":"team","project":"before"}"#).unwrap();
+    let remote = cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let ids = [question(&cli), question(&cli)];
+    let tip = remote_ref_oid(&remote);
+
+    let mut command = triage(&cli, &[]);
+    command.env_remove("BEAD_PROJECT");
+    let mut tty = Terminal::start(command, None);
+    let first = tty.until(MENU);
+    assert!(
+        first.contains("Request 1 of 2") && first.contains("as bob"),
+        "{first:?}"
+    );
+    std::fs::write(&config, br#"{"workspace":"team","project":"after"}"#).unwrap();
+    tty.send("skip\n");
+    let stale = tty.until(MENU);
+    assert!(
+        stale.contains("Request 2 of 2") && stale.contains("Refresh before replying"),
+        "{stale:?}"
+    );
+    check_read_only(&mut tty);
+    assert_eq!(remote_ref_oid(&remote), tip);
+    for id in &ids {
+        assert_eq!(count(&cli, id), 1);
+    }
+
+    tty.send("refresh\n");
+    assert!(tty.until(MENU).contains("Request 1 of 2"));
+    tty.send("skip\n");
+    let fresh = tty.until(MENU);
+    let id = ids.iter().find(|id| stale.contains(id.as_str())).unwrap();
+    assert!(
+        fresh.contains(id) && !fresh.contains("Refresh before replying"),
+        "{fresh:?}"
+    );
+    tty.send("1\n");
+    assert!(tty.until(CONFIRM).contains("as bob"));
+    tty.send("yes\n");
+    assert!(
+        tty.until("Review complete.")
+            .contains("publication confirmed")
+    );
+    tty.exit(0);
+
+    let read = cli.expect_json(["board", "read", id, "--local"]);
+    let messages = read["thread"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["project"].as_str(), Some("before"));
+    assert_eq!(messages[1]["author"].as_str(), Some("bob"));
+    assert_eq!(messages[1]["project"].as_str(), Some("after"));
+}
+
+#[test]
 fn normalized_read_identities_must_pass_write_validation_before_confirmation() {
     let sandbox = crate::sandbox();
     let cli = BoardCli::in_root(&sandbox, sandbox.root());

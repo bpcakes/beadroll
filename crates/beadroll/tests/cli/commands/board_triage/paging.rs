@@ -2,15 +2,39 @@ use rustix::termios::{tcgetwinsize, tcsetwinsize};
 
 use super::*;
 
-fn narrow(cli: &BoardCli<'_>, height: u16) -> Terminal {
+fn resized(cli: &BoardCli<'_>, width: u16, height: u16) -> Terminal {
     let (master, slave) = pair();
     let mut size = tcgetwinsize(&slave).unwrap();
-    size.ws_col = 20;
+    size.ws_col = width;
     size.ws_row = height;
     tcsetwinsize(&slave, size).unwrap();
     let mut command = triage(cli, &[]);
-    command.env("COLUMNS", "20");
+    command.env("COLUMNS", width.to_string());
     Terminal::with_pty(command, None, (master, slave))
+}
+
+#[test]
+fn a_prompt_must_leave_at_least_one_visible_row_of_content() {
+    let sandbox = crate::sandbox();
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let tid = question(&cli);
+    let mut tty = resized(&cli, 47, 3);
+    let text = tty.until("needs at least 4 rows");
+    assert!(!text.contains(MENU) && !text.contains(MORE), "{text:?}");
+    tty.exit(2);
+
+    let mut tty = resized(&cli, 47, 4);
+    let page = tty.until(MORE);
+    assert!(page.contains("Request 1 of 1"), "{page:?}");
+    assert!(page.lines().count() <= 4, "{page:?}");
+    tty.send(
+        "q
+",
+    );
+    tty.exit(0);
+    assert_eq!(count(&cli, &tid), 1);
+    assert!(cursor_entries(&store_dir_for(&cli.home, "ops")).is_empty());
 }
 
 #[test]
@@ -19,14 +43,14 @@ fn the_complete_choice_menu_and_the_last_page_fit_a_narrow_terminal() {
     let cli = BoardCli::in_root(&sandbox, sandbox.root());
     cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
     let tid = question(&cli);
-    let mut tty = narrow(&cli, 90);
+    let mut tty = resized(&cli, 20, 90);
     let whole = tty.until(MENU);
     assert!(!whole.contains(MORE), "{whole:?}");
     tty.send("q\n");
     tty.exit(0);
 
     let height = whole.lines().count() - 1;
-    let mut tty = narrow(&cli, height.try_into().unwrap());
+    let mut tty = resized(&cli, 20, height.try_into().unwrap());
     let first = tty.until(MORE);
     assert!(first.lines().count() <= height, "{first:?}");
     assert!(!first.contains("back"), "{first:?}");

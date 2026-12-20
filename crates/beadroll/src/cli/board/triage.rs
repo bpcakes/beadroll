@@ -57,8 +57,9 @@ pub(super) fn run(
         ));
     }
     let mut warnings = BoundedStderr::new(ctx.detached.git.clone(), output_mode, colors.stderr);
-    let session = Session { ctx, colors };
     'reload: loop {
+        let ctx = &ctx.fresh();
+        let session = Session { ctx, colors };
         let (items, notices) = triage::load(ctx, &args)?;
         for notice in &notices {
             warnings.warn(notice);
@@ -84,17 +85,26 @@ pub(super) fn run(
                         return Err(Failure::new(Code::Validation, "review only"));
                     };
                     let output = request.publish(ctx, answer)?;
-                    if let BoardWarnings::Failures(notices) = &output.warnings
-                        && notices.is_empty()
-                        && let Outcome::Structured(reply) = &output.outcome
-                    {
-                        if session.receipt(&reply.lines)? == StreamWrite::Closed
-                            || ctx.detached.git.check_cancel().is_err()
-                        {
-                            return Ok(done("Triage ended."));
-                        }
-                    } else {
+                    let Outcome::Structured(reply) = &output.outcome else {
                         return Ok(output);
+                    };
+                    let warned = match &output.warnings {
+                        BoardWarnings::Failures(notices) => {
+                            for notice in notices {
+                                super::warn(notice, output_mode, colors.stderr);
+                            }
+                            !notices.is_empty()
+                        }
+                        BoardWarnings::Unpublished(message) => {
+                            super::warn_unpublished(message, output_mode, colors.stderr);
+                            true
+                        }
+                    };
+                    if session.receipt(&reply.lines)? == StreamWrite::Closed
+                        || warned
+                        || ctx.detached.git.check_cancel().is_err()
+                    {
+                        return Ok(done("Triage ended."));
                     }
                 }
             }
@@ -252,7 +262,16 @@ impl Session<'_> {
             PageMode::Thread => "Enter for more · b back · s skip · r refresh · q quit",
         };
         let more = Prompt::new(help, "More > ", width);
-        let capacity = height.saturating_sub(more.height.max(end.height)).max(1);
+        let prompt_rows = more.height.max(end.height);
+        if height <= prompt_rows {
+            let required = prompt_rows + 1;
+            return Err(Failure::new(
+                Code::Usage,
+                format!("board triage needs at least {required} rows at this width"),
+            )
+            .with_hint("Enlarge the terminal or use bead board pending and bead board read."));
+        }
+        let capacity = height - prompt_rows;
         let mut rows = wrap(lines, width).peekable();
         loop {
             self.ctx

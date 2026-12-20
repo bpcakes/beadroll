@@ -93,8 +93,7 @@ fn interruption_after_the_local_append_reports_the_reply_once() {
     assert!(cursor_entries(&store_dir_for(&cli.home, "ops")).is_empty());
 }
 
-#[test]
-fn interrupting_delivery_of_a_confirmed_reply_keeps_one_durable_receipt() {
+fn interrupt_receipt(prepare: impl FnOnce(&std::path::Path)) -> (String, bool) {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let cli = BoardCli::in_root(&sandbox, sandbox.root());
     let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
@@ -107,20 +106,54 @@ fn interrupting_delivery_of_a_confirmed_reply_keeps_one_durable_receipt() {
             ["board", "triage", "--as", "bob", "--color=never"],
         )
         .failpoints(&gate.at("triage.before-receipt"))
+        .env("COLUMNS", "80")
         .command();
     let mut tty = Terminal::start(command, None);
     tty.until(MENU);
     tty.send("1\n");
     tty.until(CONFIRM);
+    prepare(&remote);
     tty.send("yes\n");
-    wait_until("confirmed reply", LIMIT, || gate.ready().exists());
-    assert_ne!(before, remote_ref_oid(&remote));
+    wait_until("saved reply receipt", LIMIT, || gate.ready().exists());
+    let pushed = before != remote_ref_oid(&remote);
     kill_process(tty.child.pid(), Signal::INT).unwrap();
     gate.open();
     let text = tty.until("Triage ended.");
     assert_eq!(text.matches("Saved reply ").count(), 1, "{text:?}");
-    assert_eq!(text.matches("publication confirmed").count(), 1, "{text:?}");
     tty.exit(0);
-    assert_eq!(count(&cli, &tid), 2);
+    let read = cli.expect_json(["board", "read", &tid, "--local"]);
+    let messages = read["thread"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    let reply = &messages[1];
+    assert!(
+        ["id", "uid"].iter().any(|key| {
+            let id = reply[*key].as_str().unwrap();
+            text.contains(&format!("Saved reply {id}"))
+        }),
+        "{text:?}"
+    );
     assert!(cursor_entries(&store_dir_for(&cli.home, "ops")).is_empty());
+    (text, pushed)
+}
+
+#[test]
+fn interrupting_delivery_of_a_confirmed_reply_keeps_one_durable_receipt() {
+    let (text, pushed) = interrupt_receipt(|_| {});
+    assert!(pushed);
+    assert_eq!(text.matches("publication confirmed").count(), 1, "{text:?}");
+}
+
+#[test]
+fn interrupting_a_rejected_push_receipt_keeps_the_saved_id_and_one_sync_warning() {
+    let (text, pushed) = interrupt_receipt(|remote| {
+        executable(remote.join("hooks/pre-receive"), "#!/bin/sh\nexit 1\n");
+    });
+    assert!(!pushed);
+    for expected in [
+        "publication unconfirmed",
+        "Warning:",
+        "bead board sync --board ops",
+    ] {
+        assert_eq!(text.matches(expected).count(), 1, "{text:?}");
+    }
 }
