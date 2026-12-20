@@ -1,6 +1,7 @@
 use super::fixtures::{
     ans_delta, ask_ev, checkpoint_ev, ev_id, msg_ev, plain_fyi, rep, retract_ev, status_ev,
 };
+use super::oracle::strict_past;
 use super::tests_scale::merge_in_chunks;
 use super::{
     ActorMeta, AwaitAnswerKind, BoardEvent, BoardJournal, BoardOp, BoardProjection, ClearAwaiting,
@@ -167,50 +168,36 @@ fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
     }
 
     let proj = journal.replay();
-    let mb_node = proj.ancestry().get(merge_b).unwrap();
-    let layered_count = sib_ids
-        .iter()
-        .filter(|&&id| {
-            let ev = proj.ancestry().get(id).unwrap();
-            ev.clock_set == mb_node.clock_set
-                && ev.clock_start == mb_node.clock_start
-                && ev.patch_len > 0
-        })
-        .count();
-    let flattened_count = sib_ids
-        .iter()
-        .filter(|&&id| {
-            let ev = proj.ancestry().get(id).unwrap();
-            (ev.clock_set != mb_node.clock_set || ev.clock_start != mb_node.clock_start)
-                && ev.patch_len == 0
-        })
-        .count();
-    assert!(layered_count > 0 && flattened_count > 0);
+    let ancestry = proj.ancestry();
+    let past = strict_past(ancestry);
+    let mb_node = ancestry.get(merge_b).unwrap();
+    let mut layered = Vec::new();
+    let mut flattened = 0;
+    for id in sib_ids {
+        let ev = ancestry.get(id).unwrap();
+        let shares_base =
+            ev.clock_set == mb_node.clock_set && ev.clock_start == mb_node.clock_start;
+        if shares_base && ev.patch_len > 0 {
+            layered.push(id);
+        } else if !shares_base && ev.patch_len == 0 {
+            flattened += 1;
+        }
+        for other in ancestry.placed_ids() {
+            assert_eq!(ancestry.reaches(id, other), past[&id].contains(&other));
+        }
+    }
+    assert!(layered.len() >= 2 && flattened > 0);
     assert_eq!(BoardProjection::decode(&proj.encode()).unwrap(), proj);
 
-    // Trimming a later layered sibling's patch hits rejection inside verify_cached_join_clock.
-    let second_layered = sib_ids
-        .iter()
-        .copied()
-        .filter(|id| {
-            let ev = proj.ancestry().get(*id).unwrap();
-            ev.clock_set == mb_node.clock_set
-                && ev.clock_start == mb_node.clock_start
-                && ev.patch_len > 0
-        })
-        .nth(1)
-        .unwrap();
-    let mut bad_sib = proj;
-    bad_sib
-        .ancestry
-        .events
-        .get_mut(&second_layered)
-        .unwrap()
-        .patch_len -= 1;
-    assert_eq!(
-        BoardProjection::decode(&bad_sib.encode()).unwrap_err().0,
-        "board clock patch mismatch"
-    );
+    // The first sibling builds the join and the second reuses it.
+    for id in &layered[..2] {
+        let mut bad_sib = proj.clone();
+        bad_sib.ancestry.events.get_mut(id).unwrap().patch_len -= 1;
+        assert_eq!(
+            BoardProjection::decode(&bad_sib.encode()).unwrap_err().0,
+            "board clock patch mismatch"
+        );
+    }
 }
 
 fn add_multi_requester_auto_clears(journal: &mut BoardJournal, t: EventId, bases: &[EventId]) {
