@@ -17,10 +17,9 @@ fn replace_during_delivery(
     cursor: &Path,
     on_replaced: impl FnOnce(),
 ) -> Json {
-    let cmd = machine
-        .cmd(inbox_args(cursor, "10s").chain(["--json"]))
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home);
+    let cmd = env
+        .cli
+        .machine_cmd(machine, inbox_args(cursor, "10s").chain(["--json"]));
     let gate = Gate::from_path(cursor.with_extension("replace"));
     let (run, ()) = gate.run_at("wait.cursor.before-persist", cmd, || {
         replace_escalation(env);
@@ -40,12 +39,11 @@ fn replacing_a_first_escalation_preserves_visibility_of_an_independent_delivered
         new_thread_after_inbox(&sandbox, &sandbox.root().join("concurrent-reply"));
     let root = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
     let dir = env.board_dir("alpha");
-    let ask = append_compound_ask_and_blocker(&env.home, &dir, root, root);
-    let local = board_replica(&env.home, &dir);
+    let ask = append_compound_ask_and_blocker(&dir, root, root);
+    let local = board_replica(&dir);
     let replica = ReplicaId::from_u32(u32::from_str_radix(local.as_str(), 16).unwrap() ^ 1);
     let reply = fixed_event_id(ask.millis() + 1, 1);
     append_raw_events(
-        &env.home,
         &dir,
         replica,
         &[BoardEvent {

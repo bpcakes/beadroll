@@ -56,6 +56,49 @@ impl<'a> BoardCli<'a> {
         pinned_board(machine, &self.work, &self.home, args)
     }
 
+    pub(super) fn machine_cmd<'m>(
+        &self,
+        machine: &'m Machine,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Invocation<'m> {
+        machine
+            .cmd(args)
+            .cwd(&self.work)
+            .env("BEAD_HOME", &self.home)
+    }
+
+    pub(super) fn store_path(&self, dir: &str) -> PathBuf {
+        self.home.join(".boards").join(dir)
+    }
+
+    pub(super) fn board_dir_name(&self, alias: &str) -> String {
+        let list = self.expect_json(["board", "list"]);
+        list["boards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["alias"].as_str() == Some(alias))
+            .unwrap()["dir"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    pub(super) fn init_named_board(
+        &self,
+        root: &Path,
+        name: &str,
+        alias: &str,
+        prefix: &str,
+    ) -> PathBuf {
+        let remote = make_bare_remote(root, &format!("{name}.git"));
+        let remote_str = path_text(&remote);
+        self.expect_json([
+            "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", prefix,
+        ]);
+        remote
+    }
+
     pub(super) fn human_cmd(
         &self,
         path: &OsStr,
@@ -204,43 +247,5 @@ pub(super) fn make_bare_remote_with_format(
             git(["init", "--bare"], Some(&remote));
         }
     }
-    remote
-}
-
-pub(super) fn board_dir(sandbox: &Sandbox, work: &Path, home: &Path, alias: &str) -> String {
-    let list = sandbox
-        .cmd(["board", "list"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
-    list["boards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["alias"].as_str() == Some(alias))
-        .unwrap()["dir"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
-pub(super) fn init_named_board(
-    sandbox: &Sandbox,
-    root: &Path,
-    work: &Path,
-    home: &Path,
-    name: &str,
-    alias: &str,
-    prefix: &str,
-) -> PathBuf {
-    let remote = make_bare_remote(root, &format!("{name}.git"));
-    let remote_str = path_text(&remote);
-    sandbox
-        .cmd([
-            "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", prefix,
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
     remote
 }

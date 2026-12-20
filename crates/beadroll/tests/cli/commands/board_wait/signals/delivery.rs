@@ -173,10 +173,9 @@ fn paused_delivery(
     let env = init_board(sandbox, &sandbox.root().join("delivery"), "alpha", "alp");
     env.post_msg("alpha", "eng", "still unread", "alice");
     let gate = Gate::new(sandbox, "persist");
-    let mut cmd = crate::this_build(sandbox, "delivery")
-        .cmd(board_args(command))
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
+    let mut cmd = env
+        .cli
+        .machine_cmd(&crate::this_build(sandbox, "delivery"), board_args(command))
         .failpoints(&gate.at(point))
         .command();
     cmd.arg("--json").args(extra_args);
@@ -287,8 +286,7 @@ fn inbox_cancellation_after_flush_interrupts_workspace_lock_wait() {
         "alp",
     );
     env.post_msg("alpha", "eng", "still unread", "alice");
-    let dir = env.board_dir("alpha");
-    let lock = File::open(env.home.join(".boards").join(dir).join("lock")).unwrap();
+    let lock = File::open(env.board_dir("alpha").join("lock")).unwrap();
     flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
     let mut cmd = board_command(&env, "inbox");
     cmd.arg("--json");

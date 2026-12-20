@@ -4,16 +4,12 @@ use std::path::Path;
 
 use beadroll_test_support::{Json, Sandbox, path_text};
 
-use super::board_fixture::{BoardCli, init_named_board};
+use super::board_fixture::BoardCli;
 
 fn setup_two_boards<'s>(sandbox: &'s Sandbox, root: &Path) -> BoardCli<'s> {
     let cli = BoardCli::in_root(sandbox, root);
-    init_named_board(
-        sandbox, root, &cli.work, &cli.home, "board-a", "alpha", "alp",
-    );
-    init_named_board(
-        sandbox, root, &cli.work, &cli.home, "board-b", "beta", "bet",
-    );
+    cli.init_named_board(root, "board-a", "alpha", "alp");
+    cli.init_named_board(root, "board-b", "beta", "bet");
     cli
 }
 

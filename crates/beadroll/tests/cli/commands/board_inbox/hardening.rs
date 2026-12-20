@@ -4,7 +4,6 @@ use beadroll_core::board::BoardCaller;
 use beadroll_store::{cursor_file_name, layout};
 use beadroll_test_support::{Json, parse_json};
 
-use super::super::board_fixture::board_dir;
 use super::setup_two_boards;
 
 #[test]
@@ -42,12 +41,10 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
     assert_eq!(rest["has_more"], Json::Bool(false));
 
     // Backdate `last_used_ms` on disk; an empty committing inbox must still refresh it.
-    let alpha_dir = board_dir(&sandbox, &cli.work, &cli.home, "alpha");
+    let alpha_dir = cli.board_dir_name("alpha");
     let caller = BoardCaller::by_handle("georg").unwrap();
     let cursor_path = cli
-        .home
-        .join(".boards")
-        .join(&alpha_dir)
+        .store_path(&alpha_dir)
         .join(layout::BOARD_CURSORS)
         .join(cursor_file_name(&caller));
     let before_text = std::fs::read_to_string(&cursor_path).unwrap();
@@ -96,12 +93,10 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     let beta_tid = beta_post["id"].as_str().unwrap().to_owned();
 
     // 1. Corrupt alpha's cursor file: `--all-boards` warns, reports `skipped`, and delivers beta.
-    let alpha_dir = board_dir(&sandbox, &cli.work, &cli.home, "alpha");
+    let alpha_dir = cli.board_dir_name("alpha");
     let caller = BoardCaller::by_handle("georg").unwrap();
     let alpha_cursor = cli
-        .home
-        .join(".boards")
-        .join(&alpha_dir)
+        .store_path(&alpha_dir)
         .join(layout::BOARD_CURSORS)
         .join(cursor_file_name(&caller));
     std::fs::create_dir_all(alpha_cursor.parent().unwrap()).unwrap();

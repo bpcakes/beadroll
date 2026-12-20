@@ -79,7 +79,7 @@ fn board_wait_inbox_compound_await_and_escalate_survives_mid_op_epipe() {
     env.run_cmd(&["board", "inbox", "--board", "alpha", "--as", "georg"]);
 
     let dir = env.board_dir("alpha");
-    append_compound_ask_and_blocker(&env.home, &dir, thread_uid, thread_uid);
+    append_compound_ask_and_blocker(&dir, thread_uid, thread_uid);
 
     interrupt_after_escalation(&machine, &env, &cursor_path);
     let resumed = wait_inbox_cursor(&env, &cursor_path, "5s").assert_json();

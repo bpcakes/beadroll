@@ -7,12 +7,10 @@ use beadroll_test_support::{
 };
 use rustix::process::Signal;
 
-use super::super::board_fixture::pinned_board;
 use super::{BoardEnv, StreamChild, fake_git_exec_dir, inbox_wait, init_board, join_board};
 
 fn clear_meta(env: &BoardEnv<'_>, alias: &str) {
-    let dir = env.board_dir(alias);
-    let meta = env.home.join(".boards").join(&dir).join("meta.json");
+    let meta = env.board_dir(alias).join("meta.json");
     if meta.exists() {
         std::fs::remove_file(&meta).unwrap();
     }
@@ -133,11 +131,7 @@ fn board_wait_all_boards_skips_corrupt_shared_cursor_and_recovers_when_repaired(
     // Corrupt georg's shared inbox cursor inside beta so beta fails at startup.
     let beta_dir = alpha.board_dir("beta");
     let caller = BoardCaller::by_handle("georg").unwrap();
-    let cursors = alpha
-        .home
-        .join(".boards")
-        .join(&beta_dir)
-        .join(layout::BOARD_CURSORS);
+    let cursors = beta_dir.join(layout::BOARD_CURSORS);
     std::fs::create_dir_all(&cursors).unwrap();
     let corrupt_cursor = cursors.join(cursor_file_name(&caller));
     std::fs::write(&corrupt_cursor, b"{not valid json").unwrap();
@@ -186,18 +180,18 @@ fn board_wait_single_batch_emits_warnings_on_stderr_even_when_timing_out() {
     let root = sandbox.root().join("board-wait-timeout-warnings");
     let env = init_board(&sandbox, &root, "alpha", "alp");
     clear_meta(&env, "alpha");
-    let run = pinned_board(
-        &machine,
-        &env.work,
-        &env.home,
-        inbox_wait(
-            "alpha",
-            "georg",
-            ["--interval", "100ms", "--timeout", "1500ms"],
-        ),
-    )
-    .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE)")
-    .run_json();
+    let run = env
+        .cli
+        .pinned(
+            &machine,
+            inbox_wait(
+                "alpha",
+                "georg",
+                ["--interval", "100ms", "--timeout", "1500ms"],
+            ),
+        )
+        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE)")
+        .run_json();
     assert_eq!(run.returncode(), 1, "{run:?}");
     let stderr_docs: Vec<Json> = run
         .stderr
@@ -242,14 +236,13 @@ fn board_wait_concurrent_watchers_share_one_fetch_under_transport_lock() {
         ),
     );
     let command = || {
-        pinned_board(
-            &machine,
-            &env.work,
-            &env.home,
-            inbox_wait("alpha", "georg", ["--interval", "10m", "--timeout", "10s"])
-                .chain(["--json"]),
-        )
-        .env("GIT_EXEC_PATH", &fake_exec)
+        env.cli
+            .pinned(
+                &machine,
+                inbox_wait("alpha", "georg", ["--interval", "10m", "--timeout", "10s"])
+                    .chain(["--json"]),
+            )
+            .env("GIT_EXEC_PATH", &fake_exec)
     };
     let mut first = command().spawn(ProcessGroup::Inherited);
     first.wait_for(&fetch_log, Duration::from_secs(5));

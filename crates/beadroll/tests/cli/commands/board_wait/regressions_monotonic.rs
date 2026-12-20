@@ -9,16 +9,11 @@ use beadroll_store::layout;
 use beadroll_test_support::{Gate, Json, code, parse_json, path_text};
 use rustix::process::Signal;
 
-use super::super::board_fixture::pinned_board;
 use super::regressions_recovery::wait_inbox_cursor;
 use super::{BoardEnv, StreamChild, inbox_wait, init_board};
 
-pub(super) fn append_raw_events(home: &Path, dir: &str, replica: ReplicaId, events: &[BoardEvent]) {
-    let seg_dir = home
-        .join(".boards")
-        .join(dir)
-        .join("events")
-        .join(replica.as_str());
+pub(super) fn append_raw_events(dir: &Path, replica: ReplicaId, events: &[BoardEvent]) {
+    let seg_dir = dir.join("events").join(replica.as_str());
     std::fs::create_dir_all(&seg_dir).unwrap();
     let seg_path = seg_dir.join("000001.jsonl");
     let mut file = OpenOptions::new()
@@ -29,10 +24,7 @@ pub(super) fn append_raw_events(home: &Path, dir: &str, replica: ReplicaId, even
     for ev in events {
         file.write_all(&encode_board_event(ev).unwrap()).unwrap();
     }
-    let cache = home
-        .join(".boards")
-        .join(dir)
-        .join(layout::BOARD_PROJECTION);
+    let cache = dir.join(layout::BOARD_PROJECTION);
     if cache.exists() {
         let _ = std::fs::remove_file(cache);
     }
@@ -120,7 +112,6 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
     let rep_b = ReplicaId::parse("bbbbbbbb").unwrap();
     let w_old = fixed_event_id(1_700_000_015_000, 1);
     append_raw_events(
-        &env.home,
         &dir,
         rep_a,
         &[status_event(
@@ -140,7 +131,6 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
     let s_id = fixed_event_id(1_700_000_005_000, 1);
     let w_new = fixed_event_id(1_700_000_010_000, 1);
     append_raw_events(
-        &env.home,
         &dir,
         rep_a,
         &[status_event(
@@ -152,7 +142,6 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
         )],
     );
     append_raw_events(
-        &env.home,
         &dir,
         rep_b,
         &[status_event(
@@ -188,10 +177,8 @@ pub(super) fn wait_before_persist(
     step: impl FnOnce(),
 ) -> Json {
     let gate = Gate::from_path(cursor_path.with_extension("gate"));
-    let cmd = pinned_board(
+    let cmd = env.cli.pinned(
         machine,
-        &env.work,
-        &env.home,
         [
             "board",
             "wait",

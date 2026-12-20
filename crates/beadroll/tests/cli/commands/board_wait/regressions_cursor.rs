@@ -4,7 +4,6 @@ use std::time::Duration;
 use beadroll_test_support::{Gate, code, path_text};
 use rustix::process::Signal;
 
-use super::super::board_fixture::pinned_board;
 use super::{StreamChild, inbox_wait, init_board, interrupt_after_first_line, local_cursor_wait};
 
 fn channel_args<'a>(cursor_path: &'a Path, extra: &[&'a str]) -> Vec<&'a str> {
@@ -51,7 +50,7 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
         &cursor_path,
         &["--stream", "--interval", "50ms", "--timeout", "10s"],
     );
-    let cmd = pinned_board(&machine, &env.work, &env.home, args);
+    let cmd = env.cli.pinned(&machine, args);
     let first = interrupt_after_first_line(cmd, &cursor_path);
     let first_body = first["body"].as_str().unwrap();
     assert!(
@@ -84,10 +83,8 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
 
     // Writer A observes H1, delivers it to stdout, and pauses right before persisting its advance.
     let gate = Gate::new(&sandbox, "persist");
-    let cmd = pinned_board(
+    let cmd = env.cli.pinned(
         &machine,
-        &env.work,
-        &env.home,
         local_cursor_wait("alpha", "georg", &cursor_path, "10s").chain(["--json"]),
     );
     let (out_a, ()) = gate.run_at("wait.cursor.before-persist", cmd, || {

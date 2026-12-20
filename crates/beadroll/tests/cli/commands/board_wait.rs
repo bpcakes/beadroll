@@ -25,12 +25,10 @@ use beadroll_test_support::{
 };
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
-use super::board_fixture::{ReapOnDrop, board_dir, init_named_board};
+use super::board_fixture::{BoardCli, ReapOnDrop};
 
 pub(super) struct BoardEnv<'s> {
-    sandbox: &'s Sandbox,
-    pub(super) work: PathBuf,
-    pub(super) home: PathBuf,
+    cli: BoardCli<'s>,
     pub(super) remote: PathBuf,
 }
 
@@ -40,16 +38,9 @@ pub(super) fn init_board<'s>(
     alias: &str,
     prefix: &str,
 ) -> BoardEnv<'s> {
-    let work = root.join("work");
-    let home = root.join("home");
-    std::fs::create_dir_all(&work).unwrap();
-    let remote = init_named_board(sandbox, root, &work, &home, alias, alias, prefix);
-    BoardEnv {
-        sandbox,
-        work,
-        home,
-        remote,
-    }
+    let cli = BoardCli::in_root(sandbox, root);
+    let remote = cli.init_named_board(root, alias, alias, prefix);
+    BoardEnv { cli, remote }
 }
 
 fn join_board<'s>(
@@ -61,9 +52,7 @@ fn join_board<'s>(
 ) -> BoardEnv<'s> {
     std::fs::create_dir_all(&work).unwrap();
     let env = BoardEnv {
-        sandbox,
-        work,
-        home,
+        cli: BoardCli::new(sandbox, work, home),
         remote: remote.to_path_buf(),
     };
     env.run_cmd(&["board", "join", path_text(remote), "--alias", alias]);
@@ -72,33 +61,22 @@ fn join_board<'s>(
 
 impl BoardEnv<'_> {
     fn init_peer(&self, root: &Path, alias: &str, prefix: &str) -> PathBuf {
-        init_named_board(
-            self.sandbox,
-            root,
-            &self.work,
-            &self.home,
-            alias,
-            alias,
-            prefix,
-        )
+        self.cli.init_named_board(root, alias, alias, prefix)
     }
 
     pub(super) fn cmd(
         &self,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> SandboxInvocation<'_> {
-        self.sandbox
-            .cmd(args)
-            .cwd(&self.work)
-            .env("BEAD_HOME", &self.home)
+        self.cli.cmd(args)
     }
 
     pub(super) fn run_cmd(&self, args: &[&str]) -> Json {
-        self.cmd(args).expect_json()
+        self.cli.expect_json(args)
     }
 
-    pub(super) fn board_dir(&self, alias: &str) -> String {
-        board_dir(self.sandbox, &self.work, &self.home, alias)
+    pub(super) fn board_dir(&self, alias: &str) -> PathBuf {
+        self.cli.store_path(&self.cli.board_dir_name(alias))
     }
 
     pub(super) fn post_msg(&self, alias: &str, channel: &str, body: &str, handle: &str) -> Json {
