@@ -305,6 +305,12 @@ impl ClockScratch {
     }
 }
 
+pub(crate) fn strip_chain(clock: &mut Vec<(BoardChainId, u32)>, chain: BoardChainId) {
+    if let Ok(index) = clock.binary_search_by_key(&chain, |(c, _)| *c) {
+        clock.remove(index);
+    }
+}
+
 pub(crate) fn normalize_overlay(base: BaseView<'_>, patch: &mut Vec<(BoardChainId, u32)>) {
     patch.retain(|&(c, p)| base.reached(c).is_none_or(|bp| p > bp));
 }

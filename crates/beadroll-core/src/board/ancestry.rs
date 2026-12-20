@@ -12,7 +12,7 @@ use crate::id::{EventId, ReplicaId};
 use crate::order::position;
 pub(crate) use clock::{
     BaseView, ClockScratch, ClockView, MAX_PATCH_LEN, PATCH_MIN_BASE_LEN, StrictPastClock,
-    merge_iter, normalize_overlay, raise_clock, reached_in_clock, reached_layered,
+    merge_iter, normalize_overlay, raise_clock, reached_in_clock, reached_layered, strip_chain,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

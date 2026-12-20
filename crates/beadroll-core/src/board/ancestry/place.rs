@@ -1,7 +1,7 @@
 use super::super::digest::{StandInFlag, compute_ancestry_digest};
 use super::clock::{
     CachedJoin, ChainBook, ClockScratch, MAX_PATCH_LEN, PATCH_MIN_BASE_LEN, hash_clock_slice,
-    merge_iter, normalize_overlay, reached_in_clock, reached_layered,
+    merge_iter, normalize_overlay, reached_in_clock, reached_layered, strip_chain,
 };
 use super::{BoardAncestry, BoardChainId, BoardSetId, LayeredHints, PlacedEvent, PlacedKind};
 use crate::id::{EventId, ReplicaId};
@@ -75,21 +75,9 @@ impl BoardAncestry {
             .iter()
             .filter_map(|id| self.events.get(id).map(|dep| dep.chain))
             .collect();
-        let (chain, pos) = self.assign_chain(
-            Some((b_set, b_start)),
-            &scratch.patch,
-            &dep_chains,
-            replica,
-            &mut scratch.chains,
-        );
-        if let Ok(idx) = scratch.patch.binary_search_by_key(&chain, |(c, _)| *c) {
-            scratch.patch.remove(idx);
-        }
-        let hints: &[(usize, u16)] = match &cached.stored_patch {
-            Some(pair) => std::slice::from_ref(pair),
-            None => &[],
-        };
-        let (patch_start, patch_len) = self.store_patch(&scratch.patch, hints);
+        let (chain, pos) = self.assign_chain(Some(cached.base_ref), &dep_chains, replica, scratch);
+        let (patch_start, patch_len) =
+            self.store_patch(&scratch.patch, cached.stored_patch.as_slice());
         (chain, pos, b_set, b_start, patch_start, patch_len)
     }
 
@@ -116,30 +104,19 @@ impl BoardAncestry {
         )?;
 
         normalize_overlay(base, &mut scratch.patch);
-        let max_before_strip = MAX_PATCH_LEN + 1;
-        if scratch.patch.len() > max_before_strip
-            || scratch.patch.len().saturating_sub(1).saturating_mul(8) > b_len
-        {
+        let fits_patch = |len: usize| len <= MAX_PATCH_LEN && len.saturating_mul(8) <= b_len;
+        if !fits_patch(scratch.patch.len().saturating_sub(1)) {
             return None;
         }
         let unstripped: Option<Box<[(BoardChainId, u32)]>> =
             (deps.len() >= 2).then(|| scratch.patch.as_slice().into());
-        let (chain, pos) = self.assign_chain(
-            Some((b_set, b_start)),
-            &scratch.patch,
-            &hints.dep_chains,
-            replica,
-            &mut scratch.chains,
-        );
-        if let Ok(idx) = scratch.patch.binary_search_by_key(&chain, |(c, _)| *c) {
-            scratch.patch.remove(idx);
-        }
-        if scratch.patch.len() <= MAX_PATCH_LEN && scratch.patch.len().saturating_mul(8) <= b_len {
+        let (chain, pos) =
+            self.assign_chain(Some((b_set, b_start)), &hints.dep_chains, replica, scratch);
+        if fits_patch(scratch.patch.len()) {
             let (patch_start, patch_len) =
                 self.store_patch(&scratch.patch, &hints.same_base_patches);
             if let Some(raw_patch) = unstripped
-                && raw_patch.len() <= MAX_PATCH_LEN
-                && raw_patch.len().saturating_mul(8) <= b_len
+                && fits_patch(raw_patch.len())
             {
                 let stored_patch =
                     (raw_patch.len() == scratch.patch.len()).then_some((patch_start, patch_len));
@@ -230,22 +207,8 @@ impl BoardAncestry {
                 }
             }
         }
-        let (chain, pos) = self.assign_chain(
-            None,
-            &scratch.clock,
-            &dep_chains,
-            replica,
-            &mut scratch.chains,
-        );
-        // Strip own_chain only for small clocks so linear 1-chain runs allocate 0 positions.
-        // Wide bases keep own_chain (strictly < pos, masked by ClockView) so concurrent
-        // siblings and ladders with identical dep joins share the exact same base slice.
         let keep_for_sharing = scratch.clock.len() >= PATCH_MIN_BASE_LEN;
-        if !keep_for_sharing
-            && let Ok(idx) = scratch.clock.binary_search_by_key(&chain, |(c, _)| *c)
-        {
-            scratch.clock.remove(idx);
-        }
+        let (chain, pos) = self.assign_chain(None, &dep_chains, replica, scratch);
         let (clock_set, clock_start) =
             self.store_full_clock(&scratch.clock, &dep_full_clocks, &mut scratch.chains);
         if keep_for_sharing && deps.len() >= 2 {
@@ -347,12 +310,17 @@ impl BoardAncestry {
     fn assign_chain(
         &mut self,
         base_ref: Option<(BoardSetId, usize)>,
-        overlay: &[(BoardChainId, u32)],
         dep_chains: &[BoardChainId],
         replica: Option<ReplicaId>,
-        book: &mut ChainBook,
+        scratch: &mut ClockScratch,
     ) -> (BoardChainId, u32) {
         let base = base_ref.map(|(s, st)| self.base_view(s, st));
+        let book = &mut scratch.chains;
+        let overlay = if base.is_some() {
+            &mut scratch.patch
+        } else {
+            &mut scratch.clock
+        };
         let extends = |c: BoardChainId| -> bool {
             let len = self.chain_lengths.get(c.index()).copied().unwrap_or(0);
             if len == 0 {
@@ -365,6 +333,12 @@ impl BoardAncestry {
             reached == Some(len - 1)
         };
 
+        let candidates = || {
+            dep_chains
+                .iter()
+                .copied()
+                .chain(overlay.iter().map(|&(c, _)| c))
+        };
         let reusable = match replica {
             Some(rep) => book
                 .last_chain
@@ -372,50 +346,41 @@ impl BoardAncestry {
                 .copied()
                 .filter(|&c| extends(c))
                 .or_else(|| {
-                    dep_chains
-                        .iter()
-                        .copied()
-                        .chain(overlay.iter().map(|&(c, _)| c))
-                        .find(|&c| {
-                            book.chain_owners.get(c.index()) == Some(&Some(rep)) && extends(c)
-                        })
+                    candidates().find(|&c| {
+                        book.chain_owners.get(c.index()) == Some(&Some(rep)) && extends(c)
+                    })
                 })
                 .or_else(|| {
-                    dep_chains
-                        .iter()
-                        .copied()
-                        .chain(overlay.iter().map(|&(c, _)| c))
-                        .find(|&c| {
-                            book.chain_owners
-                                .get(c.index())
-                                .is_some_and(Option::is_some)
-                                && extends(c)
-                        })
+                    candidates().find(|&c| {
+                        book.chain_owners
+                            .get(c.index())
+                            .is_some_and(Option::is_some)
+                            && extends(c)
+                    })
                 }),
-            None => dep_chains
-                .iter()
-                .copied()
-                .chain(overlay.iter().map(|&(c, _)| c))
+            None => candidates()
                 .find(|&c| book.chain_owners.get(c.index()) == Some(&None) && extends(c)),
         };
 
-        if let Some(chain) = reusable
+        let (chain, pos) = if let Some(chain) = reusable
             && let Some(length) = self.chain_lengths.get_mut(chain.index())
         {
             let pos = *length;
             *length = length.saturating_add(1);
-            if let Some(rep) = replica {
-                book.last_chain.insert(rep, chain);
-            }
-            return (chain, pos);
-        }
-
-        let chain = BoardChainId::from_index(self.chain_lengths.len());
-        self.chain_lengths.push(1);
-        book.chain_owners.push(replica);
+            (chain, pos)
+        } else {
+            let chain = BoardChainId::from_index(self.chain_lengths.len());
+            self.chain_lengths.push(1);
+            book.chain_owners.push(replica);
+            (chain, 0)
+        };
         if let Some(rep) = replica {
             book.last_chain.insert(rep, chain);
         }
-        (chain, 0)
+        // Wide full clocks keep the masked own chain so siblings can share the same base.
+        if base_ref.is_some() || overlay.len() < PATCH_MIN_BASE_LEN {
+            strip_chain(overlay, chain);
+        }
+        (chain, pos)
     }
 }

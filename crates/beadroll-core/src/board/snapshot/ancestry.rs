@@ -3,7 +3,7 @@ use indexmap::{IndexMap, IndexSet};
 use super::super::ancestry::{
     BaseView, BoardAncestry, BoardChainId, BoardSetId, ClockScratch, ClockView, MAX_PATCH_LEN,
     PATCH_MIN_BASE_LEN, PlacedEvent, PlacedKind, normalize_overlay, raise_clock, reached_in_clock,
-    reached_layered,
+    reached_layered, strip_chain,
 };
 use super::super::grammar::BOARD_MAX_DEPS;
 use super::{read_digest128, read_replica, strictly_ascending, write_digest128, write_replica};
@@ -336,9 +336,7 @@ fn verify_event_clock(
     if reached_in_clock(&scratch.clock, spec.chain) != expected_prev {
         return Err(Unreadable("board chain causality"));
     }
-    if let Ok(idx) = scratch.clock.binary_search_by_key(&spec.chain, |(c, _)| *c) {
-        scratch.clock.remove(idx);
-    }
+    strip_chain(&mut scratch.clock, spec.chain);
     let decoded_view = ClockView {
         base,
         patch_chains,
@@ -384,9 +382,7 @@ fn check_normalized_patch(
     if reached_layered(base, expected, spec.chain) != spec.pos.checked_sub(1) {
         return Err(Unreadable("board chain causality"));
     }
-    if let Ok(idx) = expected.binary_search_by_key(&spec.chain, |(c, _)| *c) {
-        expected.remove(idx);
-    }
+    strip_chain(expected, spec.chain);
     let patch_matches = patch.chains.len() == expected.len()
         && patch
             .chains
