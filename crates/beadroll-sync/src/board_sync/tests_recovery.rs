@@ -35,22 +35,8 @@ impl BoardValidator for FailExchangeValidator {
 #[test]
 fn stale_seed_preserves_uncertain_push_and_seeded_noop_detects_deleted_ref() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings_a = detached_settings(&root.join("home-a"), &checkout, None);
-    let settings_b = detached_settings(&root.join("home-b"), &checkout, None);
-
-    let init_a = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init_a, join_b, setup_a) = dir.init_board_pair();
+    let remote = setup_a.remote;
     let seed0 = pull_board(&init_a.store, &mut NoopBoardValidator, Deadline::Never)
         .unwrap()
         .seeded_tip();
@@ -103,22 +89,10 @@ fn stale_seed_preserves_uncertain_push_and_seeded_noop_detects_deleted_ref() {
 fn rejected_retry_succeeds_across_two_stores_and_preserves_prior_inflight() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home_a = root.join("home-a");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&root.join("home-b"), &checkout, None);
-
-    let init_a = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init_a, join_b, setup_a) = dir.init_board_pair();
+    let remote = setup_a.remote;
+    let home_a = setup_a.home;
+    let checkout = setup_a.checkout;
 
     append_line(&init_a.store, r#"{"v":2,"id":"a-race"}"#);
     let gate = Gate::from_path(root.join("race-gate"));
@@ -270,22 +244,8 @@ fn plant_foreign_fork_commit(
 #[test]
 fn foreign_fork_archives_higher_rotated_segments_and_prevents_republish() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings_a = detached_settings(&root.join("home-a"), &checkout, None);
-    let settings_b = detached_settings(&root.join("home-b"), &checkout, None);
-
-    let init_a = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init_a, join_b, setup_a) = dir.init_board_pair();
+    let remote = setup_a.remote;
 
     let b_rep = join_b.binding.replica;
     let b_dir = join_b.store.dir().join("events").join(b_rep.as_str());

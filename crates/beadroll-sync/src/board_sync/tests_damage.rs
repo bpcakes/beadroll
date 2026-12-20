@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::code::Code;
-use beadroll_git::{Cancel, Deadline, IoError, ObjectFormat};
+use beadroll_git::{Cancel, Deadline, IoError};
 use beadroll_store::{
     BoardMeta, BoardStore, ForceMode, ForgetTarget, Settings, UncertainPush, forget_board,
 };
@@ -16,10 +16,7 @@ use beadroll_test_support::{
 };
 
 use super::init::attach_created_board_hint;
-use super::tests_support::{
-    TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout,
-};
+use super::tests_support::{TestDir, append_line, detached_settings};
 use super::*;
 use crate::error::Error;
 
@@ -229,23 +226,7 @@ fn keep_fetched_damage_decoy_commit_and_corrupt_oversized_manifest_rebuild_while
 fn post_push_cancel_and_unchanged_repack_preserve_contract() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home_a = root.join("home-a");
-    let home_b = root.join("home-b");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&home_b, &checkout, None);
-
-    let init = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, _, setup_a) = dir.init_board_pair();
 
     // 1. Cancellation arriving at push.after-ok must finish uncancelled local acknowledgement
     // and return BoardExchangeFailure with BoardPublication::Confirmed and interrupted() == true.
@@ -254,8 +235,8 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
     let gate = Gate::from_path(root.join("push-after-ok"));
     let fp = gate.at("push.after-ok");
     let settings_cancel = settings_with_overrides(
-        &home_a,
-        &checkout,
+        &setup_a.home,
+        &setup_a.checkout,
         Some(&fp),
         None,
         None,
@@ -293,7 +274,14 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
     );
 
     // 2. Unchanged exchange after remote tip advance triggers maintain_board repack.
-    let settings_b_repack = settings_with_overrides(&home_b, &checkout, None, Some(1), None, None);
+    let settings_b_repack = settings_with_overrides(
+        &dir.peer_home(),
+        &setup_a.checkout,
+        None,
+        Some(1),
+        None,
+        None,
+    );
     let store_b_repack = BoardStore::open_alias(settings_b_repack, "company").unwrap();
     let ex_unchanged = exchange_board(
         &store_b_repack,
@@ -310,23 +298,9 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
 fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home_a = root.join("home-a");
-    let home_b = root.join("home-b");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&home_b, &checkout, None);
-
-    let init = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, join_b, setup_a) = dir.init_board_pair();
+    let home_b = dir.peer_home();
+    let checkout = setup_a.checkout;
 
     // 1. Interrupted maintain_board during pull_board propagates interruption.
     append_line(&init.store, r#"{"v":2,"id":"trigger-pull-repack"}"#);

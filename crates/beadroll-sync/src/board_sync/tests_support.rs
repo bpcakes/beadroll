@@ -17,7 +17,9 @@ use beadroll_store::{
 };
 use beadroll_test_support::git_command;
 
-use super::{BoardInitOutcome, BoardInitRequest, BoardJoinRequest, init_board};
+use super::{
+    BoardInitOutcome, BoardInitRequest, BoardJoinOutcome, BoardJoinRequest, init_board, join_board,
+};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -28,6 +30,20 @@ pub(super) struct BoardSetup {
     pub(super) checkout: PathBuf,
     pub(super) home: PathBuf,
     pub(super) settings: Arc<Settings>,
+}
+
+impl BoardSetup {
+    fn init(&self) -> BoardInitOutcome {
+        init_board(
+            Arc::clone(&self.settings),
+            default_init_req(&self.remote, &self.checkout),
+        )
+        .unwrap()
+    }
+
+    fn join(&self, settings: Arc<Settings>) -> BoardJoinOutcome {
+        join_board(settings, default_join_req(&self.remote, &self.checkout)).unwrap()
+    }
 }
 
 impl TestDir {
@@ -47,19 +63,34 @@ impl TestDir {
         &self.0
     }
 
-    pub(super) fn init_board(&self) -> (BoardInitOutcome, BoardSetup) {
+    fn board_setup(&self, home_name: &str) -> BoardSetup {
         let checkout = init_sha1_checkout(self.path());
         let remote = init_remote(self.path(), "origin", ObjectFormat::Sha1);
-        let home = self.path().join("home");
+        let home = self.path().join(home_name);
         let settings = detached_settings(&home, &checkout, None);
-        let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
-        let setup = BoardSetup {
+        BoardSetup {
             remote,
             checkout,
             home,
             settings,
-        };
-        (init, setup)
+        }
+    }
+
+    pub(super) fn init_board(&self) -> (BoardInitOutcome, BoardSetup) {
+        let setup = self.board_setup("home");
+        (setup.init(), setup)
+    }
+
+    pub(super) fn peer_home(&self) -> PathBuf {
+        self.path().join("home-b")
+    }
+
+    pub(super) fn init_board_pair(&self) -> (BoardInitOutcome, BoardJoinOutcome, BoardSetup) {
+        let setup = self.board_setup("home-a");
+        let peer = detached_settings(&self.peer_home(), &setup.checkout, None);
+        let init = setup.init();
+        let joined = setup.join(peer);
+        (init, joined, setup)
     }
 }
 

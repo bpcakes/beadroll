@@ -440,23 +440,7 @@ fn assert_retained_rejoin_on_mirror_bumps_epoch(
 fn pull_board_with_lock_wait_merges_when_fetch_exceeds_per_lock_budget() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home_a = root.join("home-a");
-    let home_b = root.join("home-b");
-    let settings_a = detached_settings(&home_a, &checkout, None);
-    let settings_b = detached_settings(&home_b, &checkout, None);
-
-    let init_a = init_board(
-        Arc::clone(&settings_a),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let join_b = join_board(
-        Arc::clone(&settings_b),
-        default_join_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init_a, join_b, setup_a) = dir.init_board_pair();
     let _ = append_line(&init_a.store, r#"{"v":2,"id":"slow-fetch-event"}"#);
     exchange_board(
         &init_a.store,
@@ -470,7 +454,7 @@ fn pull_board_with_lock_wait_merges_when_fetch_exceeds_per_lock_budget() {
     // pre-fetch deadline would have expired before post-fetch `ws.lock`.
     let gate = Gate::from_path(root.join("slow-fetch-gate"));
     let fp = gate.at("fetch.fetched");
-    let settings_b_slow = detached_settings(&home_b, &checkout, Some(&fp));
+    let settings_b_slow = detached_settings(&dir.peer_home(), &setup_a.checkout, Some(&fp));
     let store_b = BoardStore::open_alias(settings_b_slow, "company").unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let done_bg = Arc::clone(&done);
