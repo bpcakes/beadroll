@@ -103,3 +103,113 @@ fn writes_prune_resolved_and_rekeyed_requests_without_forgetting_valid_reminders
     assert_ne!(reminted["uid"], before["uid"]);
     only(&snooze(&cli, reminted["id"].as_str().unwrap()));
 }
+
+#[test]
+fn retracting_an_answer_or_a_clearing_reply_wakes_the_original_request() {
+    let sandbox = crate::sandbox();
+    let (cli, id) = pending_board(&sandbox);
+    for (author, flags) in [("bob", &[][..]), ("alice", &["--clear-awaiting"][..])] {
+        snooze(&cli, &id);
+        check_counts(&cli, 0, 1);
+        let reply = cli.expect_json(
+            ["board", "reply", &id, "Done", "--as", author, "--offline"]
+                .into_iter()
+                .chain(flags.iter().copied()),
+        );
+        check_counts(&cli, 0, 0);
+        let message = reply["id"].as_str().unwrap();
+        cli.expect_json(["board", "retract", message, "--as", author, "--offline"]);
+        check_counts(&cli, 1, 0);
+    }
+}
+
+#[test]
+fn restoring_the_ask_behind_an_automatic_return_wakes_it_but_an_obsolete_ask_does_not() {
+    let sandbox = crate::sandbox();
+    let (cli, id) = pending_board(&sandbox);
+    let ask = || {
+        cli.expect_json([
+            "board",
+            "reply",
+            &id,
+            "Check?",
+            "--as",
+            "bob",
+            "--ask",
+            "alice",
+            "--offline",
+        ])
+    };
+    let clear = ["board", "ask", &id, "--clear", "--as", "bob", "--offline"];
+    cli.expect_json(clear);
+    let cleared = ask();
+    cli.expect_json(clear);
+    let answer = ["board", "reply", &id, "Done", "--as", "alice", "--offline"];
+    let answered = ask();
+    cli.expect_json(answer);
+    let thanks = ["board", "reply", &id, "Thanks", "--as", "bob", "--offline"];
+    cli.expect_json(thanks);
+    check_counts(&cli, 0, 0);
+    let current = ask();
+    cli.expect_json(answer);
+    let pending = cli.expect_json(PENDING);
+    assert_eq!(
+        pending["items"][0]["requests"][0]["handoff"].as_str(),
+        Some("auto")
+    );
+    snooze(&cli, &id);
+    check_counts(&cli, 0, 1);
+    for (reply, after_retract, restored) in [
+        (cleared, (0, 1), (0, 1)),
+        (answered, (0, 1), (0, 1)),
+        (current, (0, 0), (1, 0)),
+    ] {
+        let message = reply["id"].as_str().unwrap();
+        let retract = ["board", "retract", message, "--as", "bob", "--offline"];
+        cli.expect_json(retract);
+        check_counts(&cli, after_retract.0, after_retract.1);
+        cli.expect_json(retract.into_iter().chain(["--undo"]));
+        check_counts(&cli, restored.0, restored.1);
+    }
+    snooze(&cli, &id);
+    let reply = cli.expect_json(thanks);
+    check_counts(&cli, 0, 0);
+    let message = reply["id"].as_str().unwrap();
+    cli.expect_json(["board", "retract", message, "--as", "bob", "--offline"]);
+    check_counts(&cli, 1, 0);
+}
+
+#[test]
+fn retracting_a_concurrent_clear_that_never_saw_the_request_leaves_it_snoozed() {
+    let sandbox = crate::sandbox();
+    let (cli, id) = pending_board(&sandbox);
+    cli.expect_json(["board", "ask", &id, "--clear", "--as", "alice"]);
+    let peer = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
+    let remote = sandbox.root().join("board.git");
+    peer.expect_json(["board", "join", path_text(&remote), "--alias", "team"]);
+    cli.expect_json([
+        "board",
+        "reply",
+        &id,
+        "Ready?",
+        "--as",
+        "alice",
+        "--ask",
+        "bob",
+        "--offline",
+    ]);
+    snooze(&cli, &id);
+    let cleared = peer.expect_json([
+        "board",
+        "reply",
+        &id,
+        "Clear",
+        "--as",
+        "alice",
+        "--clear-awaiting",
+    ]);
+    let message = cleared["id"].as_str().unwrap();
+    peer.expect_json(["board", "retract", message, "--as", "alice"]);
+    cli.expect_json(["board", "sync"]);
+    check_counts(&cli, 0, 1);
+}

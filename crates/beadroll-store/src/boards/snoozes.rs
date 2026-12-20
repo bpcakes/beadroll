@@ -1,6 +1,8 @@
+mod request;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::{ActionableTag, BoardCaller, BoardProjection, PendingItem};
+use beadroll_core::board::{BoardCaller, BoardProjection, PendingItem};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::text::is_lower_hex;
@@ -11,9 +13,9 @@ use super::io::{
     encode_u64, open_existing_dir_nofollow, read_regular_json_at, require_str, require_u64,
     write_existing_atomic,
 };
-use super::requests::{include_event, include_tag};
 use super::{BoardStore, BoardWsLock};
 use crate::{Error, layout};
+use request::RequestHistory;
 
 const MAX_SNOOZES: usize = 4096;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -36,46 +38,6 @@ fn owner(caller: &BoardCaller) -> String {
     format!("{:x}", Sha256::digest(caller.key()))
 }
 
-// A normal comment leaves a reminder in place. Changing a handoff, restoring a
-// retracted request, reopening or escalating the thread must surface it again.
-fn request_digest(
-    projection: &BoardProjection,
-    uid: EventId,
-    handle: &str,
-    tags: &[ActionableTag],
-) -> Option<String> {
-    let thread = projection.thread(uid)?;
-    if tags.is_empty() || projection.root_retracted(uid) {
-        return None;
-    }
-    let mut hash = Sha256::new();
-    hash.update((handle.len() as u64).to_be_bytes());
-    hash.update(handle);
-    include_event(&mut hash, projection, b't', uid);
-    for (&id, _) in &thread.status_heads {
-        include_event(&mut hash, projection, b's', id);
-    }
-    for (&id, _) in &thread.kind_heads {
-        include_event(&mut hash, projection, b'k', id);
-    }
-    for id in std::iter::once(uid).chain(
-        tags.iter()
-            .filter_map(|tag| tag.origin_msg)
-            .filter(|&id| id != uid),
-    ) {
-        if let Some(message) = projection.message(id) {
-            for (&head, _) in &message.retract_heads {
-                include_event(&mut hash, projection, b'r', head);
-            }
-        }
-    }
-    for tag in tags {
-        include_event(&mut hash, projection, b'a', tag.event_id);
-        include_tag(&mut hash, tag);
-    }
-    Some(format!("{:x}", hash.finalize()))
-}
-
 // The file has no plaintext identities. Match current requests once per thread,
 // retaining all sessions with the same actionable handoff.
 fn prune(entries: &mut Records, projection: &BoardProjection, now_ms: u64) {
@@ -88,11 +50,11 @@ fn prune(entries: &mut Records, projection: &BoardProjection, now_ms: u64) {
             .insert(reminder.request.clone());
     }
     for (&uid, requests) in &mut obsolete {
-        let Some(thread) = projection.thread(uid) else {
+        let Some(history) = RequestHistory::new(projection, uid) else {
             continue;
         };
-        for handle in thread.awaiting.actionable_handles() {
-            if let Some(request) = BoardSnoozes::request_fingerprint(projection, uid, &handle) {
+        for handle in history.handles() {
+            if let Some(request) = history.for_handle(&handle) {
                 requests.remove(&request);
             }
             if requests.is_empty() {
@@ -113,8 +75,7 @@ impl BoardSnoozes {
         uid: EventId,
         handle: &str,
     ) -> Option<String> {
-        let tags = projection.actionable_for(uid, handle).tags;
-        request_digest(projection, uid, handle, &tags)
+        RequestHistory::new(projection, uid)?.for_handle(handle)
     }
 
     /// Read-only, including on expiry. Prime uses this without taking any locks.
@@ -135,12 +96,8 @@ impl BoardSnoozes {
 
     pub fn until(&self, projection: &BoardProjection, item: &PendingItem) -> Option<u64> {
         let reminder = self.reminders.get(&item.thread_uid)?;
-        let digest = request_digest(
-            projection,
-            item.thread_uid,
-            &self.handle,
-            &item.actionable.tags,
-        )?;
+        let digest = RequestHistory::new(projection, item.thread_uid)?
+            .fingerprint(&self.handle, &item.actionable.tags)?;
         (reminder.request == digest).then_some(reminder.until_ms)
     }
 }
