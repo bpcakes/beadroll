@@ -181,6 +181,20 @@ fn read_projection_preserves_ambiguous_target_recovery() {
 }
 
 #[test]
+fn json_viewer_projection_has_no_effect_on_human_reads() {
+    let sandbox = crate::sandbox();
+    let (cli, tid) = query_board(&sandbox);
+    for target in ["general", &tid] {
+        for actor in ["bob", "!!"] {
+            let args = ["board", "read", target, "--local", "--actor", actor];
+            let baseline = cli.run(args);
+            let projected = cli.run(args.into_iter().chain(["--fields", "awaiting_you"]));
+            assert_eq!(projected.assert_ok().stdout, baseline.assert_ok().stdout);
+        }
+    }
+}
+
+#[test]
 fn read_marks_requests_awaiting_the_selected_handle_until_answered() {
     let sandbox = crate::sandbox();
     let (cli, tid) = query_board(&sandbox);

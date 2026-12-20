@@ -43,13 +43,15 @@ pub(crate) fn read(
     ctx: &BoardContext,
     args: ReadArgs,
     raw_fields: &[OsString],
+    output: crate::commands::OutputMode,
 ) -> Result<BoardCommandOutput, Failure> {
     let columns = fields::read_fields(&args.target, raw_fields)?;
     let selected = select_board(ctx, args.board.as_deref())?;
     let show_viewer = args.as_handle.is_some()
-        || columns
-            .as_ref()
-            .is_some_and(|names| names.iter().any(|name| name == "awaiting_you"));
+        || (output == crate::commands::OutputMode::Json
+            && columns
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|name| name == "awaiting_you")));
     let (snap, viewer) = if show_viewer {
         let (snap, identity) = read_for_caller(
             ctx,
@@ -66,12 +68,22 @@ pub(crate) fn read(
         )
     };
     let prefix = snap.binding.prefix.as_str();
+    let explain = |error| {
+        let error = lookup_failure(error, &selected.alias, args.pull, snap.freshness, None);
+        if error.code == Code::ThreadNotFound && snap.freshness.is_stale() {
+            let warnings: Vec<_> = snap.warnings.iter().map(|w| w.message.as_str()).collect();
+            let details = Fields::new()
+                .with("stale", true)
+                .with_non_empty("warnings", warnings);
+            return error.with_details(details.into_value());
+        }
+        error
+    };
 
     let target = match args.target {
-        ReadTarget::Thread(raw) => Some(TargetMatch::Thread(annotate_stale_not_found(
-            resolve_thread_id_or_fail(&snap.projection, prefix, &raw),
-            &snap,
-        )?)),
+        ReadTarget::Thread(raw) => Some(TargetMatch::Thread(
+            resolve_thread_id_or_fail(&snap.projection, prefix, &raw).map_err(explain)?,
+        )),
         ReadTarget::Channel(ch) => {
             if !is_valid_board_channel(&ch) {
                 return Err(Failure::new(
@@ -82,10 +94,7 @@ pub(crate) fn read(
             Some(TargetMatch::Channel(ch))
         }
         ReadTarget::Auto(raw) => {
-            let target = annotate_stale_not_found(
-                resolve_auto_target(&snap.projection, prefix, &raw),
-                &snap,
-            )?;
+            let target = resolve_auto_target(&snap.projection, prefix, &raw).map_err(explain)?;
             if let Some(names) = &columns {
                 fields::check_resolved_fields(&target, names)?;
             }
@@ -119,25 +128,37 @@ pub(crate) fn read(
     Ok(BoardCommandOutput::with_warnings(reply, snap.warnings))
 }
 
-fn annotate_stale_not_found<T>(
-    result: Result<T, Failure>,
-    snap: &ReadSnapshot,
-) -> Result<T, Failure> {
-    if !snap.freshness.is_stale() {
-        return result;
+pub(super) fn lookup_failure(
+    mut error: Failure,
+    alias: &str,
+    pull: PullMode,
+    freshness: super::Freshness,
+    thread_id: Option<&str>,
+) -> Failure {
+    if !matches!(error.code, Code::ThreadNotFound | Code::MessageNotFound) {
+        return error;
     }
-    result.map_err(|mut err| {
-        if err.code == Code::ThreadNotFound {
-            err.message
-                .push_str(" (local cache is stale; remote refresh failed)");
-            let warnings: Vec<String> = snap.warnings.iter().map(|w| w.message.clone()).collect();
-            let details = Fields::new().with("stale", true).with_non_empty("warnings", warnings);
-            err = err.with_details(details.into_value()).with_hint(
-                "local cache could not be refreshed; run `bead board sync` when the remote is reachable",
-            );
-        }
-        err
-    })
+    if freshness.is_stale() {
+        error
+            .message
+            .push_str(" (local cache is stale; remote refresh failed)");
+        return error.with_hint(format!(
+            "Run `bead board sync --board {alias}` when the remote is reachable."
+        ));
+    }
+    let local = if pull == PullMode::Local {
+        " --local"
+    } else {
+        ""
+    };
+    match thread_id {
+        Some(thread) => error.with_hint(format!(
+            "Verify the message ID with `bead board read --board {alias}{local} --thread {thread}`."
+        )),
+        None => error.with_hint(format!(
+            "List channels with `bead board channels --board {alias}{local}` or threads with `bead board read --board {alias}{local}`."
+        )),
+    }
 }
 
 pub(super) fn resolve_auto_target(

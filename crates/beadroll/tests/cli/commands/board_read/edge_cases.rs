@@ -59,6 +59,87 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
 }
 
 #[test]
+fn read_and_wait_hints_keep_the_selected_board_and_local_mode() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("hint-scope");
+    let root = sandbox.root().join("hint-scope");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "team", "team", "msg");
+    cli.init_named_board(&root, "ops", "ops", "msg");
+    // A recent sync would let wait skip the failing fetch.
+    let ops = cli.store_path(&cli.board_dir_name("ops"));
+    std::fs::remove_file(ops.join(beadroll_store::layout::META)).unwrap();
+    for sub in ["read", "wait"] {
+        for target in [&["msg-zzzzzzz"][..], &["--thread", "msg-zzzzzzz"]] {
+            let args = ["board", sub, "--board", "ops", "--as", "bob"];
+            let command = || args.into_iter().chain(target.iter().copied());
+            let local = cli.cmd(command().chain(["--local"])).run_json();
+            local.assert_exit(1).assert_error_code("THREAD_NOT_FOUND");
+            let doc = beadroll_test_support::parse_json(&local.stderr).unwrap();
+            let hint = doc["error"]["hint"].as_str().unwrap();
+            for name in ["channels", "read"] {
+                assert!(
+                    hint.contains(&format!("bead board {name} --board ops --local")),
+                    "{hint}"
+                );
+            }
+            let stale = cli
+                .pinned(&machine, command().chain(["--json"]))
+                .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+                .run();
+            stale.assert_exit(1);
+            let doc =
+                beadroll_test_support::parse_json(stale.stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(doc["error"]["code"].as_str(), Some("THREAD_NOT_FOUND"));
+            assert!(
+                doc["error"]["hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains("bead board sync --board ops"),
+                "{doc:?}"
+            );
+        }
+    }
+
+    let post = cli.expect_json([
+        "board",
+        "post",
+        "ops",
+        "msg",
+        "--board",
+        "ops",
+        "--offline",
+        "--as",
+        "alice",
+    ]);
+    let thread = post["id"].as_str().unwrap();
+    let missing = cli
+        .cmd([
+            "board",
+            "wait",
+            "--local",
+            "--board",
+            "ops",
+            "--thread",
+            thread,
+            "--after",
+            "m-zzzzzzzz",
+            "--as",
+            "bob",
+        ])
+        .run_json();
+    missing
+        .assert_exit(1)
+        .assert_error_code("MESSAGE_NOT_FOUND");
+    let doc = beadroll_test_support::parse_json(&missing.stderr).unwrap();
+    assert!(
+        doc["error"]["hint"].as_str().unwrap().contains(&format!(
+            "bead board read --board ops --local --thread {thread}"
+        )),
+        "{doc:?}"
+    );
+}
+
+#[test]
 fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-read-edges");

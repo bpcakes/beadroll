@@ -206,7 +206,7 @@ pub(crate) fn run(
         BoardCommand::Inbox => call.execute(|ctx| board::inbox(ctx, args::inbox(ns)?)),
         BoardCommand::Channels => call.execute(|ctx| board::channels(ctx, args::channels(ns)?)),
         BoardCommand::Read => {
-            call.execute(|ctx| board::read(ctx, args::read(ns)?, ns.texts("fields")))
+            call.execute(|ctx| board::read(ctx, args::read(ns)?, ns.texts("fields"), output_mode))
         }
         BoardCommand::Wait => call.execute(|ctx| {
             let mut warn_emitter =

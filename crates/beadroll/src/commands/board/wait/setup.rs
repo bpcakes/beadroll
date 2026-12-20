@@ -17,10 +17,10 @@ use super::poll::{
 };
 use crate::commands::Failure;
 use crate::commands::board::read::{
-    resolve_auto_target, resolve_message_id_or_fail, resolve_thread_id_or_fail,
+    lookup_failure, resolve_auto_target, resolve_message_id_or_fail, resolve_thread_id_or_fail,
 };
 use crate::commands::board::{
-    BoardContext, BoardScope, BoardSelect, Freshness, SkippedBoard, WaitArgs, WaitTarget,
+    BoardContext, BoardScope, BoardSelect, Freshness, PullMode, SkippedBoard, WaitArgs, WaitTarget,
     derive_identity_with_deadline, display_thread_id, select_board,
 };
 
@@ -304,11 +304,10 @@ pub(super) fn resolve_wait_filter(
             let Some(board) = prepared.first() else {
                 return Err(Failure::new(Code::NotJoined, "no board selected"));
             };
-            let uid = annotate_stale(
-                resolve_thread_id_or_fail(&board.projection, &board.binding.prefix, raw),
-                board.freshness,
-                Code::ThreadNotFound,
-            )?;
+            let uid = resolve_thread_id_or_fail(&board.projection, &board.binding.prefix, raw)
+                .map_err(|error| {
+                    lookup_failure(error, &board.target.alias, args.pull, board.freshness, None)
+                })?;
             WaitFilter::Thread {
                 store_id: board.binding.store_id.clone(),
                 generation: board.binding.generation.clone(),
@@ -319,10 +318,10 @@ pub(super) fn resolve_wait_filter(
             let Some(board) = prepared.first() else {
                 return Err(Failure::new(Code::NotJoined, "no board selected"));
             };
-            match annotate_stale(
-                resolve_auto_target(&board.projection, &board.binding.prefix, raw),
-                board.freshness,
-                Code::ThreadNotFound,
+            match resolve_auto_target(&board.projection, &board.binding.prefix, raw).map_err(
+                |error| {
+                    lookup_failure(error, &board.target.alias, args.pull, board.freshness, None)
+                },
             )? {
                 TargetMatch::Thread(uid) => WaitFilter::Thread {
                     store_id: board.binding.store_id.clone(),
@@ -347,7 +346,7 @@ pub(super) fn resolve_wait_filter(
             let Some(board) = prepared.first_mut() else {
                 return Err(Failure::new(Code::NotJoined, "no board selected"));
             };
-            let anchor_uid = resolve_after_message(board, *thread_uid, after_raw)?;
+            let anchor_uid = resolve_after_message(board, *thread_uid, after_raw, args.pull)?;
             let store =
                 open_board_with_limits(detached, &board.target.entry, overall_deadline, None)?;
             let (binding, full_proj, anchor_proj) =
@@ -382,13 +381,19 @@ fn resolve_after_message(
     board: &PreparedBoard,
     thread_uid: EventId,
     raw: &str,
+    pull: PullMode,
 ) -> Result<EventId, Failure> {
     let prefix = board.binding.prefix.as_str();
-    let uid = annotate_stale(
-        resolve_message_id_or_fail(&board.projection, prefix, raw),
-        board.freshness,
-        Code::MessageNotFound,
-    )?;
+    let uid = resolve_message_id_or_fail(&board.projection, prefix, raw).map_err(|error| {
+        let thread = display_thread_id(&board.projection, prefix, thread_uid);
+        lookup_failure(
+            error,
+            &board.target.alias,
+            pull,
+            board.freshness,
+            Some(&thread),
+        )
+    })?;
     let belongs = board
         .projection
         .message(uid)
@@ -401,24 +406,4 @@ fn resolve_after_message(
         ));
     }
     Ok(uid)
-}
-
-fn annotate_stale<T>(
-    result: Result<T, Failure>,
-    freshness: Freshness,
-    target_code: Code,
-) -> Result<T, Failure> {
-    if !freshness.is_stale() {
-        return result;
-    }
-    result.map_err(|mut err| {
-        if err.code == target_code {
-            err.message
-                .push_str(" (local cache is stale; remote refresh failed)");
-            err = err.with_hint(
-                "local cache could not be refreshed; run `bead board sync` when the remote is reachable",
-            );
-        }
-        err
-    })
 }
