@@ -224,9 +224,8 @@ pub(crate) fn run(
         BoardCommand::Read => {
             call.execute(|ctx| board::read(ctx, args::read(ns)?, ns.texts("fields"), output_mode))
         }
-        BoardCommand::Search => call.execute(|ctx| {
-            let columns = parse_fields(ns.texts("fields"), board::fields::SEARCH.fields)?;
-            board::search(ctx, args::search(ns, ctx)?, output_mode, columns.as_deref())
+        BoardCommand::Search => call.execute_projected(|ctx, columns| {
+            board::search(ctx, args::search(ns, ctx)?, output_mode, columns)
         }),
         BoardCommand::Wait => call.execute(|ctx| {
             let mut warn_emitter =

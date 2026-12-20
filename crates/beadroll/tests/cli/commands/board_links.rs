@@ -152,6 +152,7 @@ fn check_issue_search(
     let found = search(current);
     assert_eq!(found["reference"]["workspace"], link["workspace"]);
     assert_eq!(found["reference"]["uid"], link["uid"]);
+    assert!(found["reference"].get("key_when_posted").is_none());
     assert_eq!(found["matches"][0]["thread_id"], Json::from(tid));
     assert_eq!(search(intermediate)["total"], Json::from(0i64));
     cli.cmd(["board", "search", "--issue", original, "--local"])
@@ -395,17 +396,21 @@ fn issue_lookups_stay_local_in_a_partial_clone_and_reject_pipes() {
     std::fs::remove_file(&config).unwrap();
     std::fs::remove_file(loose_object(&m.checkout().join(".git"), &oid)).unwrap();
     let trace = sandbox.root().join("trace");
-    let result = cli
-        .cmd(read)
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
-        .env("GIT_CONFIG_VALUE_0", "true")
-        .env("GIT_NO_LAZY_FETCH", "0")
-        .env("GIT_TRACE", &trace)
-        .expect_json();
+    let lookup = |args: &[&str]| {
+        cli.cmd(args)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
+            .env("GIT_CONFIG_VALUE_0", "true")
+            .env("GIT_NO_LAZY_FETCH", "0")
+            .env("GIT_TRACE", &trace)
+    };
+    let result = lookup(&read).expect_json();
     let link = &result["thread"]["messages"][0]["links"][0];
     assert_eq!(link["resolution"].as_str(), Some("unavailable"));
+    let search = lookup(&["board", "search", "--local", "--issue", "ops-1"]).run_json();
+    search.assert_exit(1).assert_error_code("CONFIG");
     let trace = std::fs::read_to_string(trace).unwrap();
+    assert!(!trace.is_empty());
     for remote in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
         assert!(!trace.contains(remote), "{trace}");
     }

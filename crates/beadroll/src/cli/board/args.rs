@@ -2,8 +2,8 @@ use std::ffi::OsStr;
 use std::time::Duration;
 
 use beadroll_core::board::{
-    DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit, is_valid_board_alias,
-    is_valid_board_channel,
+    BoardLink, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit,
+    is_valid_board_alias, is_valid_board_channel,
 };
 use beadroll_core::code::Code;
 use beadroll_git::ObjectFormat;
@@ -340,9 +340,13 @@ pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, F
         if key.trim().is_empty() {
             return Err(Failure::new(Code::Validation, "--issue must not be blank"));
         }
-        let issue = select_issues(ctx, &[key])?
+        let mut issue = select_issues(ctx, &[key])?
             .pop()
             .ok_or_else(|| Failure::new(Code::IssueNotFound, "no matching issue"))?;
+        // A current lookup key need not be the key when any match was posted.
+        if let BoardLink::Issue { key, .. } = &mut issue.link {
+            *key = None;
+        }
         Some(issue.link)
     } else if text.is_none() {
         return Err(Failure::new(
