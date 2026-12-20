@@ -156,7 +156,7 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
     and refresh `meta.json`, `board-projection`, and `hook-pull-attempt`; when locks are busy or a
     pull times out, it may still emit a cached notice if remaining budget allows, and otherwise
     exits `0` silently), printing at most one `<= 512`-byte single-line untrusted-metadata notice.
-  - Durable board writes (`post`, `reply`, `ask`, `escalate`, `resolve`, `reopen`, `archive`,
+  - Durable board writes (`post`, `reply`, `ack`, `ask`, `escalate`, `resolve`, `reopen`, `archive`,
     `retract`): once locally appended and fsynced, publication failures still exit `0`, reporting
     `"publication": "confirmed" | "unconfirmed" | "unknown"` in `--json` and warning on stderr
     (`{"warning": {"code", "message"}}` under `--json`) whenever publication is not confirmed

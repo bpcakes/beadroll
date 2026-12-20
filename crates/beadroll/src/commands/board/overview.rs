@@ -58,6 +58,7 @@ const COMMANDS: &[Row<'static>] = &[
         "bead board reply ID TEXT",
         "answer requests or use --keep-awaiting",
     ),
+    row("", "bead board ack ID", "acknowledge one routine request"),
     row(
         "",
         "bead board ask ID HANDLE...",
