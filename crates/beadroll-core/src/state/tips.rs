@@ -65,26 +65,20 @@ impl<'a> ClaimLocation<'a> {
 
 impl<'a> Tip<'a> {
     pub fn of(place: &'a Value) -> Option<Tip<'a>> {
-        let text = |key: &str| {
-            let member = place.get(key).and_then(Value::as_str);
-            member.filter(|text| !text.is_empty())
-        };
+        let tip = WorkTip::of(place)?;
         Some(Tip {
-            branch: text("branch")?,
-            commit: text("commit")?,
+            branch: tip.branch?,
+            commit: tip.commit,
         })
     }
 }
 
 impl<'a> WorkTip<'a> {
     pub fn of(place: &'a Value) -> Option<WorkTip<'a>> {
-        let text = |key: &str| {
-            let member = place.get(key).and_then(Value::as_str);
-            member.filter(|text| !text.is_empty())
-        };
+        let location = ClaimLocation::of_place(place);
         Some(WorkTip {
-            branch: text("branch"),
-            commit: text("commit")?,
+            branch: location.branch(),
+            commit: location.commit()?,
         })
     }
 }
