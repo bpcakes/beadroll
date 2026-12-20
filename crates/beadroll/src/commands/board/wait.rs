@@ -17,7 +17,7 @@ use beadroll_git::{Deadline, redact_urls_in_text};
 
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, SkippedBoard, StreamMode, WaitArgs,
-    WaitTimeout, now_ms,
+    WaitTimeout,
 };
 use crate::commands::{Delivered, Failure, StreamSink, StreamWrite, Streamed};
 use cursor_file::{
@@ -65,7 +65,7 @@ pub(crate) fn wait(
 
     let mut init = initial_prepare_boards(ctx, selected.targets, &args, &poll_ctx, emit_warning)?;
     let resolved = resolve_wait_filter(&ctx.detached, &mut init.prepared, &args, overall_deadline)?;
-    let now = now_ms(&ctx.detached.clock);
+    let now = ctx.detached.clock.real_ms();
     let cursor_file = bind_cursor_file(
         ctx,
         cursor_handle,
@@ -345,7 +345,7 @@ fn run_single_batch(
         first_cycle = false;
 
         let collected = collect_session_events(session)?;
-        let now = now_ms(&session.context.detached.clock);
+        let now = session.context.detached.clock.real_ms();
         if !collected.events.is_empty() {
             let cancel = session.context.detached.git.cancellation().map(Arc::as_ref);
             check_wait_limits(session.overall_deadline, cancel)?;
@@ -414,14 +414,14 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
             match sink.write_line(&line)? {
                 StreamWrite::Closed => return Ok(()),
                 StreamWrite::Written => {
-                    let now = now_ms(&session.context.detached.clock);
+                    let now = session.context.detached.clock.real_ms();
                     commit_flushed_event(session, event, &mut collected.silent, &mut cache, now)?;
                 }
             }
         }
         drop(cache);
 
-        let now = now_ms(&session.context.detached.clock);
+        let now = session.context.detached.clock.real_ms();
         apply_silent_updates(session, collected.silent, now)?;
         wait_next_tick(session)?;
     }

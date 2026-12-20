@@ -23,9 +23,7 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_git::{Deadline, display_remote_text, redact_urls_in_text};
-use beadroll_store::{
-    BoardBinding, BoardRegistry, BoardStore, Clock, load_board_snapshot_readonly,
-};
+use beadroll_store::{BoardBinding, BoardRegistry, BoardStore, load_board_snapshot_readonly};
 use beadroll_sync::{BoardPublication, BoardStateValidator, pull_board_with_lock_wait};
 
 pub(crate) use admin::{init, join, leave, rebind};
@@ -406,10 +404,6 @@ pub(crate) fn pull_for_read(
         freshness,
         warnings,
     })
-}
-
-pub(crate) fn now_ms(clock: &Clock) -> u64 {
-    u64::try_from(clock.real_ns() / 1_000_000).unwrap_or(0)
 }
 
 pub(crate) fn u64_value(value: u64) -> Value {

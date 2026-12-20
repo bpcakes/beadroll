@@ -87,7 +87,7 @@ pub(super) fn summarize_joined_boards(
         return None;
     }
     let detached = Arc::new(settings.detached().ok()?);
-    let now_ms = u64::try_from(detached.clock.real_ns() / 1_000_000).unwrap_or(0);
+    let now_ms = detached.clock.real_ms();
     let project_deadline = Deadline::after(PRIME_PROJECT_TIMEOUT).min(settings.git.deadline());
     let project = current_project(settings, project_deadline);
 

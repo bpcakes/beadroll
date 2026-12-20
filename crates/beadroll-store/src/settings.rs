@@ -58,6 +58,10 @@ impl Clock {
         }
     }
 
+    pub fn real_ms(&self) -> u64 {
+        u64::try_from(self.real_ns() / 1_000_000).unwrap_or(0)
+    }
+
     pub fn real_utc_stamp(&self) -> String {
         let seconds = u64::try_from(self.real_ns() / 1_000_000_000).unwrap_or(0);
         beadroll_core::time::utc_stamp(seconds)

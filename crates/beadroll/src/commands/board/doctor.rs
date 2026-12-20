@@ -6,9 +6,7 @@ use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, inspect_recovery_artifacts, load_board_snapshot_readonly,
 };
 
-use super::{
-    BoardCommandOutput, BoardContext, DoctorArgs, now_ms, safe_remote, select_board, u64_value,
-};
+use super::{BoardCommandOutput, BoardContext, DoctorArgs, safe_remote, select_board, u64_value};
 use crate::commands::{Failure, Line, Reply, Tone};
 
 const FUTURE_STAMP_TOLERANCE_MS: u64 = 5 * 60 * 1_000;
@@ -396,7 +394,7 @@ fn check_future_stamps(
     placed_ids: impl Iterator<Item = beadroll_core::id::EventId>,
     checks: &mut Vec<CheckEntry>,
 ) {
-    let now_ms = now_ms(&ctx.detached.clock);
+    let now_ms = ctx.detached.clock.real_ms();
     let cutoff = now_ms.saturating_add(FUTURE_STAMP_TOLERANCE_MS);
     let mut future_count = 0usize;
     let mut max_skew_ms = 0u64;

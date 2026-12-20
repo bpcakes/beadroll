@@ -27,10 +27,6 @@ pub(super) fn args(
         all: ns.flag("all"),
         advance: ns.flag("advance") || (terminal && !ns.flag("no_advance")),
         layout,
-        now: now_millis(clock),
+        now: clock.real_ms(),
     })
-}
-
-fn now_millis(clock: &Clock) -> u64 {
-    u64::try_from(clock.real_ns() / 1_000_000).unwrap_or(0)
 }
