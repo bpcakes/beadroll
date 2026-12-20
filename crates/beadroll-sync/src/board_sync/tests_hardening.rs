@@ -87,12 +87,8 @@ fn plant_remote_replica_segments(
 #[test]
 fn gitlink_manifest_returns_manifest_missing_without_rebuilding_sync_git() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let tip0 = init.tip.as_str();
     let events_oid = plumbing_in(&remote, &["rev-parse", &format!("{tip0}:events")], None);
     let missing_commit = "aa".repeat(20);
@@ -144,12 +140,8 @@ fn gitlink_manifest_returns_manifest_missing_without_rebuilding_sync_git() {
 #[test]
 fn decoy_non_blob_manifest_rebuilds_and_large_or_duplicate_segments_are_safe() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let manifest_oid = plumbing_in(
         &remote,
         &["rev-parse", &format!("{}:manifest.json", init.tip)],
@@ -243,12 +235,8 @@ fn decoy_non_blob_manifest_rebuilds_and_large_or_duplicate_segments_are_safe() {
 #[test]
 fn rotation_boundary_forks_are_detected_across_segments_for_foreign_and_own_replicas() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let foreign = ReplicaId::parse("cafebabe").unwrap();
     let foreign_dir = init.store.dir().join("events").join(foreign.as_str());
     std::fs::create_dir_all(&foreign_dir).unwrap();

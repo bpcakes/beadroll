@@ -3,14 +3,12 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::sync::Arc;
 
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, Settings, layout};
 use beadroll_test_support::{git_on_path, shell_quoted, skipped_as_root};
 
 use super::merge::{path_absent, read_if_present, regular_file_present};
-use super::tests_support::{
-    TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
-};
+use super::tests_support::{TestDir, append_line, detached_settings};
 use super::*;
 use crate::error::Error;
 
@@ -47,14 +45,7 @@ fn settings_with_git_shim(
 #[test]
 fn pull_checks_every_board_segment_before_repairing_any_tail() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let init = init_board(
-        detached_settings(&root.join("home"), &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
+    let (init, _) = dir.init_board();
     let replica = init
         .store
         .workspace()
@@ -120,12 +111,9 @@ fn local_fs_fetch_errors_skip_retry_and_rebuild_while_ssh_auth_stays_unreachable
     }
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let home = setup.home;
+    let checkout = setup.checkout;
     append_line(&init.store, r#"{"v":2,"id":"base-a"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
@@ -208,12 +196,9 @@ fn ssh_client_warnings_stay_transport_errors_and_readonly_sync_git_skips_rebuild
     }
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let home = setup.home;
+    let checkout = setup.checkout;
     pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
 
     // 1. Read-only sync.git (git config --local Permission denied on sync.git/config) must return

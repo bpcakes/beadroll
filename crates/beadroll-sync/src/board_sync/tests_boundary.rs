@@ -32,12 +32,8 @@ fn make_fifo(path: &Path) {
 fn sha256_remote_replacement_and_ws_lock_contention_during_invalidation_block_safe_forget() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     append_line(&init.store, r#"{"v":2,"id":"sha1-only"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
@@ -64,7 +60,7 @@ fn sha256_remote_replacement_and_ws_lock_contention_during_invalidation_block_sa
     );
     assert!(
         forget_board(
-            &settings,
+            &setup.settings,
             ForgetTarget::Alias("company"),
             ForceMode::Safe,
             Deadline::Never,
@@ -77,10 +73,10 @@ fn sha256_remote_replacement_and_ws_lock_contention_during_invalidation_block_sa
     // persists publication-dirty so safe forget still refuses after ws.lock is released.
     let remote2 = init_remote(root, "origin2", ObjectFormat::Sha1);
     let home2 = root.join("home2");
-    let settings2 = detached_settings(&home2, &checkout, None);
+    let settings2 = detached_settings(&home2, &setup.checkout, None);
     let init2 = init_board(
         Arc::clone(&settings2),
-        default_init_req(&remote2, &checkout),
+        default_init_req(&remote2, &setup.checkout),
     )
     .unwrap();
     append_line(&init2.store, r#"{"v":2,"id":"ws-lock-contested"}"#);
@@ -203,13 +199,10 @@ fn commondir_fifo_incomplete_cache_self_heal_and_packed_refs_url_stays_unreachab
 #[test]
 fn rebind_reattach_config_lock_and_nested_oversized_tag_self_heal() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
+    let settings = setup.settings;
+    let checkout = setup.checkout;
     pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     let sync_git = init.store.sync_git_dir();
 
@@ -295,11 +288,8 @@ fn commit_board_root(remote: &Path, root_oid: &str, parent: &str, msg: &str) -> 
 #[test]
 fn mixed_gap_before_shared_and_zero_padded_events_root_return_remote_damaged() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
 
     // 1. Mixed gap before shared segment (local [1,2,4,5] vs remote [1,3,4]) -> RemoteDamaged.
     let manifest_oid = plumbing_in(
@@ -403,15 +393,9 @@ impl BoardValidator for CancellingErrValidator {
 #[test]
 fn unchanged_exchange_cancelled_during_validation_reports_confirmed_and_io_hint_keeps_strerror() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (_, setup) = dir.init_board();
     let cancel = Arc::new(Cancel::new().unwrap());
-    let mut c_settings = (*settings).clone();
+    let mut c_settings = (*setup.settings).clone();
     c_settings.git = c_settings.git.with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),
@@ -428,7 +412,7 @@ fn unchanged_exchange_cancelled_during_validation_reports_confirmed_and_io_hint_
     assert!(err.error.interrupted(), "{}", err.error);
 
     let cancel2 = Arc::new(Cancel::new().unwrap());
-    let mut c_settings2 = (*settings).clone();
+    let mut c_settings2 = (*setup.settings).clone();
     c_settings2.git = c_settings2.git.with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel2),

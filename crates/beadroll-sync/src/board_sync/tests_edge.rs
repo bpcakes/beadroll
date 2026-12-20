@@ -80,12 +80,8 @@ fn rollback_then_refused_exchange_blocks_safe_forget_and_relayed_hook_text_is_no
 #[test]
 fn null_lease_stays_stale_and_decoy_root_with_valid_non_blob_manifest_rebuilds() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let null_oid = Oid::parse(&"00".repeat(20)).unwrap();
     write_synthetic_uncertain(
         &init.store,
@@ -166,12 +162,8 @@ fn commit_replica_tree(
 #[test]
 fn disjoint_rotated_filenames_and_directory_at_segment_path_are_handled() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let foreign = ReplicaId::parse("feedface").unwrap();
     let fdir = init.store.dir().join("events").join(foreign.as_str());
     std::fs::create_dir_all(&fdir).unwrap();
@@ -359,12 +351,8 @@ fn own_fork_after_rollback_blocks_safe_forget_in_pull_and_exchange() {
 #[test]
 fn noncanonical_events_leaves_and_missing_lower_segment_are_remote_damaged() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let pre_a = init.tip.clone();
     let manifest_oid = plumbing_in(
         &remote,

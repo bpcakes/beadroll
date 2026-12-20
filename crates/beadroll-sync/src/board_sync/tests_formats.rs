@@ -168,12 +168,8 @@ fn plant_additive_remote_commit(
 #[test]
 fn additive_manifest_over_u64_and_unknown_top_level_tree_entries_are_preserved() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let tip0 = remote_tip(&remote, DEFAULT_BOARD_REF).unwrap();
     let (additive_commit, manifest_oid, extra_blob) =
         plant_additive_remote_commit(&remote, &init.binding.workspace, &tip0);
@@ -231,12 +227,8 @@ fn decode_hex(hex: &str) -> Vec<u8> {
 #[test]
 fn missing_or_emptied_manifest_blob_and_root_tree_rebuild_instead_of_manifest_missing() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let tip = init.tip.as_str();
     let manifest_oid = plumbing_in(
         &remote,
@@ -269,12 +261,8 @@ fn missing_or_emptied_manifest_blob_and_root_tree_rebuild_instead_of_manifest_mi
 #[test]
 fn duplicate_manifest_root_entry_is_rejected_as_remote_damaged_before_merge() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let tip0 = init.tip.as_str();
     let events_oid = plumbing_in(&remote, &["rev-parse", &format!("{tip0}:events")], None);
     let good_oid = plumbing_in(

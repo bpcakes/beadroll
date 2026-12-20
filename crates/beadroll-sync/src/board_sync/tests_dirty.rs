@@ -36,13 +36,8 @@ fn assert_safe_forget_contains(settings: &Arc<beadroll_store::Settings>, needle:
 #[test]
 fn oversized_replacement_commit_marks_publication_dirty_and_blocks_safe_forget() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     append_line(&init.store, r#"{"v":2,"id":"before-oversized-rollback"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
     assert!(
@@ -82,19 +77,14 @@ fn oversized_replacement_commit_marks_publication_dirty_and_blocks_safe_forget()
             "publication-dirty must persist across failed pulls of oversized replacement commits"
         );
     }
-    assert_safe_forget_contains(&settings, "publication-dirty");
+    assert_safe_forget_contains(&setup.settings, "publication-dirty");
 }
 
 #[test]
 fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_forget() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
     append_line(&init.store, r#"{"v":2,"id":"after-ok-cancel-seg"}"#);
 
     // Cancel at push.after-ok: meta.json records the accepted segment while refs/beads/remote
@@ -102,7 +92,7 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
     let cancel = Arc::new(Cancel::new().unwrap());
     let gate = Gate::from_path(root.join("push-after-ok-dirty"));
     let fp = gate.at("push.after-ok");
-    let mut settings_mut = (*detached_settings(&home, &checkout, Some(&fp))).clone();
+    let mut settings_mut = (*detached_settings(&setup.home, &setup.checkout, Some(&fp))).clone();
     settings_mut.git = settings_mut.git.with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),
@@ -127,12 +117,12 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
     // Roll the remote back to init.tip (identical to cached refs/beads/remote) while ws.lock
     // is held past the pull's deadline.
     plumbing_in(
-        &remote,
+        &setup.remote,
         &["update-ref", DEFAULT_BOARD_REF, init.tip.as_str()],
         None,
     );
     let ws_lock = init.store.lock_ws(Deadline::Never, None).unwrap();
-    let store_pull = BoardStore::open_alias(Arc::clone(&settings), "company").unwrap();
+    let store_pull = BoardStore::open_alias(Arc::clone(&setup.settings), "company").unwrap();
     let err = pull_board(
         &store_pull,
         &mut NoopBoardValidator,
@@ -148,23 +138,19 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
             .exists(),
         "fresh fetch must mark publication-dirty even when tip equals cached refs/beads/remote"
     );
-    assert_safe_forget_contains(&settings, "publication-dirty");
+    assert_safe_forget_contains(&setup.settings, "publication-dirty");
 }
 
 #[test]
 fn dirty_marker_eio_falls_back_to_meta_invalidation_and_annotates_double_failure() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let checkout = setup.checkout;
     append_line(&init.store, r#"{"v":2,"id":"dirty-eio-fallback"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
     plumbing_in(
-        &remote,
+        &setup.remote,
         &["update-ref", DEFAULT_BOARD_REF, init.tip.as_str()],
         None,
     );
@@ -172,7 +158,7 @@ fn dirty_marker_eio_falls_back_to_meta_invalidation_and_annotates_double_failure
     // 1. publication-dirty write fails with EIO, while meta.json is writable: returns the EIO
     // and invalidates meta.json published_state so safe forget is refused.
     let eio_settings = detached_settings(
-        &home,
+        &setup.home,
         &checkout,
         Some("atomic-write:publication-dirty=errno(EIO)"),
     );
@@ -189,7 +175,7 @@ fn dirty_marker_eio_falls_back_to_meta_invalidation_and_annotates_double_failure
             .is_some_and(|p| p.segments.is_empty()),
         "meta.json published_state must be cleared on publication-dirty EIO fallback"
     );
-    assert_safe_forget_contains(&settings, "unpublished");
+    assert_safe_forget_contains(&setup.settings, "unpublished");
 
     // 2. Isolate double EIO on a fresh store whose meta.json still has populated published_state.
     let remote2 = init_remote(root, "origin2", ObjectFormat::Sha1);
@@ -306,13 +292,8 @@ fn non_directory_refs_parents_and_object_store_redirects_self_heal_via_rebuild()
 #[test]
 fn type_confused_non_blob_manifest_returns_remote_damaged_and_blocks_safe_forget() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     append_line(&init.store, r#"{"v":2,"id":"before-type-confused"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
@@ -368,25 +349,20 @@ fn type_confused_non_blob_manifest_returns_remote_damaged_and_blocks_safe_forget
 
     let err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(err, Error::RemoteDamaged(_)), "{err}");
-    assert_safe_forget_contains(&settings, "unpublished");
+    assert_safe_forget_contains(&setup.settings, "unpublished");
 }
 
 #[test]
 fn exchange_cancel_after_fetch_and_offline_pull_both_keep_publication_dirty() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
     append_line(&init.store, r#"{"v":2,"id":"before-after-fetch-cancel"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
     // 1. Any failed fetch (including RemoteUnreachable) keeps publication-dirty until a healthy
     // sync durably reconciles meta.json and clears it.
-    let remote_packed = remote.join("packed-refs");
+    let remote_packed = setup.remote.join("packed-refs");
     let saved_packed = std::fs::read(&remote_packed).ok();
     std::fs::write(&remote_packed, b"not-a-valid-remote-packed-refs-line\n").unwrap();
     let offline_err =
@@ -398,7 +374,7 @@ fn exchange_cancel_after_fetch_and_offline_pull_both_keep_publication_dirty() {
     let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
     assert!(dirty_path.exists());
     let offline_forget = forget_board(
-        &settings,
+        &setup.settings,
         ForgetTarget::Alias("company"),
         ForceMode::Safe,
         Deadline::Never,
@@ -419,14 +395,14 @@ fn exchange_cancel_after_fetch_and_offline_pull_both_keep_publication_dirty() {
     // 2. Roll back remote, then cancel Exchange at fetch.fetched: assert publication-dirty is
     // ALREADY on disk inside the gate BEFORE cancellation runs.
     plumbing_in(
-        &remote,
+        &setup.remote,
         &["update-ref", DEFAULT_BOARD_REF, init.tip.as_str()],
         None,
     );
     let cancel = Arc::new(Cancel::new().unwrap());
     let gate = Gate::from_path(root.join("fetch-fetched-cancel"));
     let fp = gate.at("fetch.fetched");
-    let mut settings_mut = (*detached_settings(&home, &checkout, Some(&fp))).clone();
+    let mut settings_mut = (*detached_settings(&setup.home, &setup.checkout, Some(&fp))).clone();
     settings_mut.git = settings_mut.git.with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),
@@ -455,5 +431,5 @@ fn exchange_cancel_after_fetch_and_offline_pull_both_keep_publication_dirty() {
     let fail = handle.join().unwrap().unwrap_err();
     assert!(fail.error.interrupted(), "{}", fail.error);
     assert!(dirty_path.exists());
-    assert_safe_forget_contains(&settings, "publication-dirty");
+    assert_safe_forget_contains(&setup.settings, "publication-dirty");
 }

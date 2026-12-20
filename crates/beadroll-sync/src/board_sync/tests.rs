@@ -186,12 +186,8 @@ fn init_join_pull_only_and_exchange_preserve_invariants_and_drop_state_outside_w
 #[test]
 fn deleted_bound_remote_ref_is_refused_in_pull_and_exchange_never_recreated() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let pre_delete = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     let stale_seed = pre_delete.seeded_tip();
     append_line(&init.store, r#"{"v":2,"id":"local-1"}"#);
@@ -360,12 +356,7 @@ fn uncertain_push_three_way_reconciliation_and_rebind_force_work_across_sync_git
 fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_retry() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
     append_line(&init.store, r#"{"v":2,"id":"signalled-fetch-seg"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
@@ -397,7 +388,7 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
     .unwrap();
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let mut shim_settings = (*detached_settings(&home, &checkout, None)).clone();
+    let mut shim_settings = (*detached_settings(&setup.home, &setup.checkout, None)).clone();
     let mut vars = shim_settings.git.vars().clone();
     let mut path_val = OsString::from(bin.as_os_str());
     path_val.push(":");
@@ -423,7 +414,11 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
     );
 
     // Subsequent clean-exit RemoteUnreachable pull sees AlreadyDirty and keeps the marker.
-    std::fs::write(remote.join("packed-refs"), b"corrupt-remote-packed-refs\n").unwrap();
+    std::fs::write(
+        setup.remote.join("packed-refs"),
+        b"corrupt-remote-packed-refs\n",
+    )
+    .unwrap();
     let off_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(off_err, Error::RemoteUnreachable(_)), "{off_err}");
     assert!(
@@ -434,8 +429,8 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
     // If flushing the AlreadyDirty store dir fails with EIO, return EIO, empty published_state,
     // and retain the marker on disk.
     let flush_settings = detached_settings(
-        &home,
-        &checkout,
+        &setup.home,
+        &setup.checkout,
         Some("dir-flush:publication-dirty=errno(EIO)"),
     );
     let flush_store = BoardStore::open_alias(flush_settings, "company").unwrap();
@@ -454,7 +449,7 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
             .is_empty()
     );
     let forget_err = forget_board(
-        &settings,
+        &setup.settings,
         ForgetTarget::Alias("company"),
         ForceMode::Safe,
         Deadline::Never,

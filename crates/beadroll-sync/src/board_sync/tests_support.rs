@@ -17,11 +17,18 @@ use beadroll_store::{
 };
 use beadroll_test_support::git_command;
 
-use super::{BoardInitRequest, BoardJoinRequest};
+use super::{BoardInitOutcome, BoardInitRequest, BoardJoinRequest, init_board};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct TestDir(PathBuf);
+
+pub(super) struct BoardSetup {
+    pub(super) remote: PathBuf,
+    pub(super) checkout: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) settings: Arc<Settings>,
+}
 
 impl TestDir {
     pub(crate) fn new() -> Self {
@@ -38,6 +45,21 @@ impl TestDir {
 
     pub(crate) fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub(super) fn init_board(&self) -> (BoardInitOutcome, BoardSetup) {
+        let checkout = init_sha1_checkout(self.path());
+        let remote = init_remote(self.path(), "origin", ObjectFormat::Sha1);
+        let home = self.path().join("home");
+        let settings = detached_settings(&home, &checkout, None);
+        let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+        let setup = BoardSetup {
+            remote,
+            checkout,
+            home,
+            settings,
+        };
+        (init, setup)
     }
 }
 

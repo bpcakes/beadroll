@@ -154,12 +154,10 @@ fn deleted_or_replaced_remote_ref_invalidates_published_state_and_blocks_safe_fo
 fn rebind_and_reattach_never_restore_obsolete_published_state_across_rollback_races() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
+    let settings = setup.settings;
+    let checkout = setup.checkout;
     let pre_a = init.tip.clone();
     append_line(&init.store, r#"{"v":2,"id":"only-surviving"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
@@ -169,7 +167,7 @@ fn rebind_and_reattach_never_restore_obsolete_published_state_across_rollback_ra
     // installs empty published_state, never restoring A.
     let gate = Gate::from_path(root.join("rebind-empty"));
     let fp = gate.at("fetch.fetched");
-    let settings_rebind = detached_settings(&home, &checkout, Some(&fp));
+    let settings_rebind = detached_settings(&setup.home, &checkout, Some(&fp));
     let remote_str = remote.to_str().unwrap().to_owned();
     let cwd_bg = checkout.clone();
     let done = Arc::new(AtomicBool::new(false));
@@ -228,7 +226,7 @@ fn rebind_and_reattach_never_restore_obsolete_published_state_across_rollback_ra
     // empty published_state so safe forget is refused even if staged fetch saw an older tip.
     leave_alias(&settings, "company", Deadline::Never, None).unwrap();
     let fp_reattach = detached_settings(
-        &home,
+        &setup.home,
         &checkout,
         Some("fetch.result@nth(2)=error(REMOTE_UNREACHABLE)"),
     );
@@ -260,12 +258,8 @@ fn rebind_and_reattach_never_restore_obsolete_published_state_across_rollback_ra
 #[test]
 fn mixed_missing_lower_segment_and_noncanonical_events_mode_return_remote_damaged() {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let settings = detached_settings(&root.join("home"), &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     let manifest_oid = plumbing_in(
         &remote,
         &["rev-parse", &format!("{}:manifest.json", init.tip)],

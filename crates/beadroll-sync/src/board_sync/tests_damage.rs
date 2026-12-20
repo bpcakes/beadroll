@@ -75,21 +75,16 @@ fn write_repack_stop_shim(root: &Path, ready_file: &Path) -> std::path::PathBuf 
 fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_published_state() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
     let pre_a = init.tip.clone();
     append_line(&init.store, r#"{"v":2,"id":"only-surviving-a"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
     let gate = Gate::from_path(root.join("rebind-fetched"));
     let fp = gate.at("fetch.fetched");
-    let settings_rebind = detached_settings(&home, &checkout, Some(&fp));
-    let remote_str = remote.to_str().unwrap().to_owned();
-    let cwd_bg = checkout;
+    let settings_rebind = detached_settings(&setup.home, &setup.checkout, Some(&fp));
+    let remote_str = setup.remote.to_str().unwrap().to_owned();
+    let cwd_bg = setup.checkout;
     let done = Arc::new(AtomicBool::new(false));
     let done_bg = Arc::clone(&done);
 
@@ -111,7 +106,7 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
 
     gate.meet(&|| done.load(Ordering::SeqCst), || {
         plumbing_in(
-            &remote,
+            &setup.remote,
             &["update-ref", DEFAULT_BOARD_REF, pre_a.as_str()],
             None,
         );
@@ -126,7 +121,7 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
     assert!(published.segments.is_empty());
     assert!(
         forget_board(
-            &settings,
+            &setup.settings,
             ForgetTarget::Alias("company"),
             ForceMode::Safe,
             Deadline::Never,
@@ -141,13 +136,8 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
 fn keep_fetched_damage_decoy_commit_and_corrupt_oversized_manifest_rebuild_while_real_oversized_fails()
  {
     let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     let sync_git = init.store.sync_git_dir();
 
@@ -410,12 +400,8 @@ fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
 fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusal() {
     let dir = TestDir::new();
     let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let (init, setup) = dir.init_board();
+    let remote = setup.remote;
     // 1. Obtain SeededTip A at init.tip.
     let pulled = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     let seed_a = pulled.seeded_tip();
@@ -427,8 +413,8 @@ fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusa
     let gate = Gate::from_path(root.join("seeded-after-ok"));
     let fp = gate.at("push.after-ok");
     let cancel_settings = settings_with_overrides(
-        &home,
-        &checkout,
+        &setup.home,
+        &setup.checkout,
         Some(&fp),
         None,
         None,
@@ -476,7 +462,7 @@ fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusa
         ex_err.error
     );
     let forget_err = forget_board(
-        &settings,
+        &setup.settings,
         ForgetTarget::Alias("company"),
         ForceMode::Safe,
         Deadline::Never,
