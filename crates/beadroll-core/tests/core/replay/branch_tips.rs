@@ -205,15 +205,18 @@ fn new_provisional_work_leaves_the_previous_release_and_peer_tips_alone() {
             &[
                 ("a", "claim", offline(), Some(at("feat", "old"))),
                 ("a", "release", json!({}), None),
+                ("a", "comment", comment(), Some(json!({"branch": "feat"}))),
                 ("a", "claim", offline(), Some(at("feat", "new"))),
                 ("b", "claim", offline(), Some(at("feat", "peer"))),
                 ("a", op, data, Some(at("feat", "next"))),
+                ("a", "set", retitle(), Some(at("feat", ""))),
             ],
         );
         let issue = st.issue(uid(1)).unwrap();
+        assert!(st.integrity().is_empty());
         assert_eq!(issue.released_work_tip().unwrap().commit, "old");
-        assert_eq!(issue.provisional_work_tip(uid(4)).unwrap().commit, "next");
-        assert_eq!(issue.provisional_work_tip(uid(5)).unwrap().commit, "peer");
+        assert_eq!(issue.provisional_work_tip(uid(5)).unwrap().commit, "next");
+        assert_eq!(issue.provisional_work_tip(uid(6)).unwrap().commit, "peer");
     }
 }
 

@@ -283,8 +283,8 @@ impl<'a> Ctx<'a> {
         self.names.of(name)
     }
 
-    fn record_tip(&self) -> TipUpdate<'a> {
-        TipUpdate::Record(self.eid, self.place)
+    fn record_tip(&self) -> Option<TipUpdate<'a>> {
+        TipUpdate::record(self.eid, self.place)
     }
 
     fn stale(&self, issue: &mut Issue, op: OpName, claim: Option<Target>) -> bool {
@@ -320,10 +320,10 @@ impl<'a> Ctx<'a> {
     }
 }
 
-fn update_holder_tip(c: &Ctx<'_>, issue: &mut Issue, update: TipUpdate<'_>) {
-    if c.place.is_none() {
+fn update_holder_tip(c: &Ctx<'_>, issue: &mut Issue, update: Option<TipUpdate<'_>>) {
+    let Some(update) = update else {
         return;
-    }
+    };
     if c.claim.is_some_and(Held::owns_work) {
         issue.work.update_confirmed(update);
         return;
@@ -343,7 +343,7 @@ fn update_holder_tip(c: &Ctx<'_>, issue: &mut Issue, update: TipUpdate<'_>) {
 }
 
 fn advance_holder_same_branch(c: &Ctx<'_>, issue: &mut Issue) {
-    update_holder_tip(c, issue, TipUpdate::AdvanceSameBranch(c.place));
+    update_holder_tip(c, issue, TipUpdate::advance_same_branch(c.place));
 }
 
 fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {

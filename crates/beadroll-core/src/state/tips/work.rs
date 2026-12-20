@@ -13,37 +13,43 @@ pub(crate) struct PlacedTip {
 
 impl PlacedTip {
     pub(crate) fn new(event: EventId, place: Option<&Arc<Value>>) -> Option<Self> {
-        let place = place?;
-        WorkTip::of(place)?;
-        Some(Self {
-            event,
-            place: Arc::clone(place),
-        })
+        TipUpdate::record(event, place)?.replacement(None)
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum TipUpdate<'a> {
-    Record(EventId, Option<&'a Arc<Value>>),
-    AdvanceSameBranch(Option<&'a Arc<Value>>),
+    Record(EventId, &'a Arc<Value>),
+    AdvanceSameBranch(&'a str, &'a Arc<Value>),
 }
 
-impl TipUpdate<'_> {
+impl<'a> TipUpdate<'a> {
+    pub(crate) fn record(event: EventId, place: Option<&'a Arc<Value>>) -> Option<Self> {
+        let place = place?;
+        WorkTip::of(place)?;
+        Some(Self::Record(event, place))
+    }
+
+    pub(crate) fn advance_same_branch(place: Option<&'a Arc<Value>>) -> Option<Self> {
+        let place = place?;
+        Some(Self::AdvanceSameBranch(Tip::of(place)?.branch, place))
+    }
+
     fn replacement(self, current: Option<&PlacedTip>) -> Option<PlacedTip> {
-        match self {
-            Self::Record(event, place) => PlacedTip::new(event, place),
-            Self::AdvanceSameBranch(place) => {
+        let (event, place) = match self {
+            Self::Record(event, place) => (event, place),
+            Self::AdvanceSameBranch(branch, place) => {
                 let current = current?;
-                let place = place?;
-                if Tip::of(&current.place)?.branch != Tip::of(place)?.branch {
+                if Tip::of(&current.place)?.branch != branch {
                     return None;
                 }
-                Some(PlacedTip {
-                    event: current.event,
-                    place: Arc::clone(place),
-                })
+                (current.event, place)
             }
-        }
+        };
+        Some(PlacedTip {
+            event,
+            place: Arc::clone(place),
+        })
     }
 
     fn apply(self, target: &mut Option<PlacedTip>) {
