@@ -209,6 +209,25 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
 }
 
 #[test]
+fn update_label_adds_to_the_labels_as_create_label_does() {
+    let (_sandbox, machine) = crate::tracker("a");
+    let key = machine.create_with("labelled", &["--label", "one,two"]);
+    machine.bead(["update", key.as_str(), "--label", "three"]);
+    machine.bead([
+        "update",
+        key.as_str(),
+        "--label",
+        "four",
+        "--add-label",
+        "five",
+    ]);
+    assert_eq!(
+        machine.show(&key)["labels"],
+        beadroll_test_support::json!(["five", "four", "one", "three", "two"])
+    );
+}
+
+#[test]
 fn removing_a_label_the_issue_does_not_have_writes_nothing() {
     let (_sandbox, machine) = crate::tracker("a");
     let key = machine.expect_json(["create", "x", "-l", "kept"])["id"]
