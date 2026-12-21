@@ -121,13 +121,13 @@ const COMMANDS: &[Row<'static>] = &[
     ),
     row(
         "",
-        "close ID -r REASON",
+        "close ID [-r REASON]",
         "finish: ends your claim and publishes at once",
     ),
     row("", "duplicate ID --of CANON   supersede OLD --with NEW", ""),
     row(
         "",
-        "release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON",
+        "release ID   takeover ID -r REASON   reopen ID   delete ID [-r REASON]",
         "",
     ),
     row(
