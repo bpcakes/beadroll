@@ -221,6 +221,15 @@ pub(crate) fn find_path_in(
     Some(path)
 }
 
+fn find_form_in(
+    commands: &'static [CommandSpec],
+    tokens: &[&str],
+) -> Option<Vec<&'static CommandSpec>> {
+    let (form, command) = tokens.split_last()?;
+    let path = find_path_in(commands, command)?;
+    path.last()?.forms.contains(form).then_some(path)
+}
+
 pub(crate) fn join_path(path: &[&CommandSpec]) -> String {
     let mut out = String::new();
     for (index, spec) in path.iter().enumerate() {
@@ -275,7 +284,7 @@ pub(crate) fn resolve_command_tokens_in(
     let Some(parts) = parts.filter(|p| !p.is_empty() && p.iter().all(|s| !s.is_empty())) else {
         return TokenLookup::Unknown(joined_bytes);
     };
-    match find_path_in(commands, &parts) {
+    match find_path_in(commands, &parts).or_else(|| find_form_in(commands, &parts)) {
         Some(path) => TokenLookup::Found(path),
         None => TokenLookup::Unknown(joined_bytes),
     }
