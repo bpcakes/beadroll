@@ -1,4 +1,5 @@
 mod lifecycle;
+mod returns;
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
