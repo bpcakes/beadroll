@@ -9,7 +9,6 @@ use beadroll_core::time::{MAX_MILLIS, event_time};
 use beadroll_git::Deadline;
 use beadroll_store::{
     BoardBinding, BoardIdentity, BoardIdentityMode, BoardRegistryLock, BoardSnoozes, BoardStore,
-    ProjectConfigSnapshot,
 };
 use beadroll_sync::with_locked_board_projection;
 
@@ -21,7 +20,6 @@ use super::{
     ReadSnapshot, SelectedBoard, SnoozeArgs, derive_identity, display_thread_id, select_board,
     u64_value,
 };
-use crate::cli::IDENTITY_PROBE_TIMEOUT;
 use crate::commands::{Failure, Line, Reply};
 
 pub(crate) struct PendingCounts {
@@ -125,10 +123,7 @@ pub(super) enum Mode<'a> {
 
 enum Review<'a> {
     Local(EventId, Option<String>),
-    Triage {
-        token: &'a str,
-        project: ProjectConfigSnapshot,
-    },
+    Triage(&'a str),
 }
 
 impl Review<'_> {
@@ -141,11 +136,11 @@ impl Review<'_> {
         thread_id: &str,
     ) -> Result<EventId, Failure> {
         match self {
-            Self::Triage { token, project } => {
+            Self::Triage(token) => {
                 let request =
                     guard::request(board, current, binding, identity, thread_id, Some(token))?
                         .ok_or_else(guard::changed)?;
-                if !project.unchanged() {
+                if !identity.project_unchanged() {
                     return Err(guard::changed());
                 }
                 Ok(request.thread.uid)
@@ -177,17 +172,12 @@ fn prepare<'a>(
     mode: Mode<'a>,
 ) -> Result<(ReadSnapshot, BoardIdentity, Review<'a>), Failure> {
     if let Mode::Triage { token, warn } = mode {
-        let project = ProjectConfigSnapshot::capture(
-            &ctx.original,
-            Deadline::after(IDENTITY_PROBE_TIMEOUT).min(ctx.detached.git.deadline()),
-            ctx.detached.git.cancellation(),
-        )?;
         let (mut snap, viewer) = read_for_review(ctx, board, args.as_handle.as_deref())?;
         // A refresh may have archived a fork even if the request no longer matches.
         for warning in snap.warnings.drain(..) {
             warn(&warning);
         }
-        return Ok((snap, viewer.identity, Review::Triage { token, project }));
+        return Ok((snap, viewer.identity, Review::Triage(token)));
     }
     let (snap, identity) = read_for_caller(
         ctx,
@@ -211,26 +201,27 @@ pub(super) fn update(
     let (snap, identity, review) = prepare(ctx, &board, &args, mode)?;
     drop(snap.projection);
     ctx.detached.failpoints.hit("snooze.before-lock");
-    let handle = identity.caller.handle();
     let git = &ctx.detached.git;
     let cancel = git.cancellation().map(Arc::as_ref);
     let mut limit = git.deadline();
-    let registry = if matches!(review, Review::Triage { .. }) {
-        if derive_identity(
+    let (identity, registry) = if matches!(review, Review::Triage(_)) {
+        let current = derive_identity(
             ctx,
             &board,
             snap.binding.replica,
             args.as_handle.as_deref(),
             BoardIdentityMode::Write,
-        )? != identity
-        {
+        )?;
+        if current != identity {
             return Err(guard::changed());
         }
         limit = limit.min(Deadline::after(READ_PULL_LOCK_TIMEOUT));
-        Some(BoardRegistryLock::acquire(&ctx.detached, limit, cancel)?)
+        let registry = BoardRegistryLock::acquire(&ctx.detached, limit, cancel)?;
+        (current, Some(registry))
     } else {
-        None
+        (identity, None)
     };
+    let handle = identity.caller.handle();
     let (uid, id, changed, until) =
         with_locked_board_projection(&board.store, limit, cancel, |lock, current| {
             if lock.binding() != &snap.binding {

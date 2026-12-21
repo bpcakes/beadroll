@@ -70,7 +70,7 @@ pub(crate) fn try_current_project_for_agent(
     original_settings: &Settings,
     deadline: Deadline,
     agent: Option<&str>,
-) -> Result<Option<String>, Error> {
+) -> Result<ResolvedProject, Error> {
     try_current_project_with(original_settings, deadline, agent, || {})
 }
 
@@ -82,7 +82,7 @@ fn current_project_with(
 ) -> Option<String> {
     try_current_project_with(original_settings, deadline, agent, after_resolve)
         .ok()
-        .flatten()
+        .and_then(|(slug, _)| slug)
 }
 
 fn try_current_project_with(
@@ -90,7 +90,7 @@ fn try_current_project_with(
     deadline: Deadline,
     agent: Option<&str>,
     after_resolve: impl FnOnce(),
-) -> Result<Option<String>, Error> {
+) -> Result<ResolvedProject, Error> {
     let bounded_env = original_settings.git.tighten_limits(deadline, None);
     bounded_env.check()?;
     let max_slug = match agent {
@@ -98,7 +98,7 @@ fn try_current_project_with(
         None => MAX_HANDLE_BYTES,
     };
     if max_slug == 0 {
-        return Ok(None);
+        return Ok((None, ProjectSource::Fixed));
     }
     let found = resolve_project(original_settings, &bounded_env, max_slug)?;
     after_resolve();
@@ -128,36 +128,30 @@ fn configured_project(root: &Path, max_slug: usize) -> Option<String> {
     slugify_project(config.project()?, max_slug)
 }
 
-pub struct ProjectConfigSnapshot {
-    root: Option<PathBuf>,
-    project: Option<String>,
+pub(crate) type ResolvedProject = (Option<String>, ProjectSource);
+
+#[derive(Clone, Debug)]
+pub(crate) enum ProjectSource {
+    Fixed,
+    Unavailable,
+    Checkout {
+        root: PathBuf,
+        max_slug: usize,
+        configured: Option<String>,
+    },
 }
 
-impl ProjectConfigSnapshot {
-    /// Resolve the checkout before acquiring board locks, even if its config is absent.
-    pub fn capture(
-        settings: &Settings,
-        deadline: Deadline,
-        cancel: Option<&Arc<Cancel>>,
-    ) -> Result<Self, Error> {
-        let bounded = settings.git.tighten_limits(deadline, cancel);
-        let root = if project_override(settings, MAX_HANDLE_BYTES).is_some() {
-            None
-        } else {
-            checkout_root(&settings.checkout.fact(&bounded, Fact::Toplevel)?)
-        };
-        let project = root
-            .as_deref()
-            .and_then(|path| configured_project(path, MAX_HANDLE_BYTES));
-        bounded.check()?;
-        Ok(Self { root, project })
-    }
-
-    /// Recheck only the bounded local file, without invoking Git.
-    pub fn unchanged(&self) -> bool {
-        self.root
-            .as_deref()
-            .is_none_or(|path| configured_project(path, MAX_HANDLE_BYTES) == self.project)
+impl ProjectSource {
+    pub(crate) fn unchanged(&self) -> bool {
+        match self {
+            Self::Fixed => true,
+            Self::Unavailable => false,
+            Self::Checkout {
+                root,
+                max_slug,
+                configured,
+            } => configured_project(root, *max_slug) == *configured,
+        }
     }
 }
 
@@ -165,9 +159,9 @@ fn resolve_project(
     original_settings: &Settings,
     bounded_env: &beadroll_git::Env,
     max_slug: usize,
-) -> Result<Option<String>, Error> {
+) -> Result<ResolvedProject, Error> {
     if let Some(slug) = project_override(original_settings, max_slug) {
-        return Ok(Some(slug));
+        return Ok((Some(slug), ProjectSource::Fixed));
     }
     let fallback = match bounded_env.cancellation() {
         Some(_) => None,
@@ -188,20 +182,39 @@ fn resolve_project(
         }
         Err(_) => {
             bounded.check()?;
-            return Ok(None);
+            return Ok((None, ProjectSource::Unavailable));
         }
     };
     bounded.check()?;
     let Some(root) = checkout_root(&top) else {
-        return Ok(None);
+        return Ok((None, ProjectSource::Fixed));
     };
-    if let Some(slug) = configured_project(&root, max_slug) {
-        return Ok(Some(slug));
-    }
-    bounded.check()?;
+    let configured = configured_project(&root, max_slug);
+    let slug = if let Some(slug) = &configured {
+        Some(slug.clone())
+    } else {
+        bounded.check()?;
+        fallback_project(original_settings, &root, origin_urls, max_slug)?
+    };
+    Ok((
+        slug,
+        ProjectSource::Checkout {
+            root,
+            max_slug,
+            configured,
+        },
+    ))
+}
+
+fn fallback_project(
+    original_settings: &Settings,
+    root: &Path,
+    origin_urls: Result<Output, beadroll_git::Error>,
+    max_slug: usize,
+) -> Result<Option<String>, Error> {
     if let Ok(ref output) = origin_urls
         && let Some(remote) = configured_url(output, b"origin")
-        && let Some(name) = origin_name(&remote.url, Some(&root), &original_settings.cwd)
+        && let Some(name) = origin_name(&remote.url, Some(root), &original_settings.cwd)
         && let Some(slug) = slugify_project(&name.to_string_lossy(), max_slug)
     {
         return Ok(Some(slug));

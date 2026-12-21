@@ -2,15 +2,12 @@ use beadroll_core::board::{ActionableTag, AwaitOpKind, BoardOp, BoardProjection,
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
-use beadroll_git::Deadline;
-use beadroll_store::ProjectConfigSnapshot;
 use beadroll_sync::{BoardTxPlan, BoardWriteMode, ReplyAwaitMode, plan_reply_await_delta};
 
 use super::{
     BoardCommandOutput, BoardContext, ExecutedBoardWrite, display_thread_id, emitted_message,
     execute_board_write, guard, publication_name, resolve_thread_in_tx,
 };
-use crate::cli::IDENTITY_PROBE_TIMEOUT;
 use crate::commands::board::{AckArgs, AckMode};
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -36,16 +33,9 @@ struct Receipt {
 }
 
 pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutput, Failure> {
-    let (expected, project) = match &args.mode {
-        AckMode::Command(token) => (token.as_deref(), None),
-        AckMode::Triage(token) => {
-            let project = ProjectConfigSnapshot::capture(
-                &ctx.original,
-                Deadline::after(IDENTITY_PROBE_TIMEOUT).min(ctx.detached.git.deadline()),
-                ctx.detached.git.cancellation(),
-            )?;
-            (Some(token.as_str()), Some(project))
-        }
+    let expected = match &args.mode {
+        AckMode::Command(token) => token.as_deref(),
+        AckMode::Triage(token) => Some(token.as_str()),
     };
     let executed = execute_board_write(
         ctx,
@@ -115,10 +105,7 @@ pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutp
                 ReplyAwaitMode::Default,
                 &[],
             )?;
-            if project
-                .as_ref()
-                .is_some_and(|snapshot| !snapshot.unchanged())
-            {
+            if matches!(args.mode, AckMode::Triage(_)) && !identity.project_unchanged() {
                 return Err(guard::changed());
             }
             Ok(BoardTxPlan::Emit {

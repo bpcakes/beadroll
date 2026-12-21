@@ -89,10 +89,7 @@ pub use memo::{FileKey, Memo, memo_path};
 pub use place::{
     capture_where, current_branch, merged_into_default, object_format, recent_commits,
 };
-pub use project::{
-    MAX_HANDLE_BYTES, ProjectConfigSnapshot, current_project, current_project_for_agent,
-    slugify_project,
-};
+pub use project::{MAX_HANDLE_BYTES, current_project, current_project_for_agent, slugify_project};
 pub use projection::{
     Sourced, extend_appended, projection, projection_hydrated, projection_replayed,
     projection_sourced, read_texts,
