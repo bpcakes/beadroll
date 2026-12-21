@@ -1,6 +1,7 @@
 mod globals;
 mod prefixes;
 mod receipt;
+mod synonyms;
 
 use std::ffi::{OsStr, OsString};
 
@@ -404,7 +405,8 @@ pub(super) fn parse_with(commands: &'static [CommandSpec], args: &[OsString]) ->
             if kind == ErrorKind::DisplayHelp {
                 return Parsed::Help(page, globals);
             }
-            let error = usage_error(strict_err, command_from(commands, None), &argv);
+            let mut error = usage_error(strict_err, command_from(commands, None), &argv);
+            synonyms::suggest(&mut error, commands, &page);
             return Parsed::Usage(usage(&error, args), globals);
         }
     };
