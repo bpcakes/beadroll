@@ -14,7 +14,7 @@ use beadroll_sync::Emitter;
 use super::super::publish::TrackedEmit;
 use super::super::{
     Failure, IssueRef, Payload, Retryability, arg_texts, edge_data, encodable, ended_by,
-    need_tracker, refuse_foreign_claim, remove_edge, split_args,
+    need_tracker, refuse_deleted, refuse_foreign_claim, remove_edge, split_args,
 };
 use super::{UpdateArgs, WrittenEdits};
 
@@ -121,6 +121,9 @@ fn check(st: &State, issue: &Issue, change: &Change<'_>) -> Result<(), Failure> 
             }
             return Err(failure);
         }
+    }
+    if status != Some(status::OPEN) {
+        refuse_deleted(issue)?;
     }
     if status.is_some() && !args.force {
         refuse_foreign_claim(issue, me)?;

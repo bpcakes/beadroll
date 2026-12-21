@@ -395,3 +395,41 @@ fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
     }
     assert_eq!(event_count(&machine), before, "a refused status wrote");
 }
+
+#[test]
+fn a_deleted_issue_takes_no_edit_or_comment_until_it_is_reopened() {
+    let (_sandbox, machine) = crate::tracker("a");
+    let key = machine.create("gone");
+    let live = machine.create("live");
+    machine.bead(["delete", key.as_str()]);
+    let before = event_count(&machine);
+    for args in [
+        &["update", live.as_str(), key.as_str(), "--title", "new"][..],
+        &["update", key.as_str(), "--status", "closed"],
+        &["update", key.as_str(), "--add-label", "late"],
+        &["comments", "add", key.as_str(), "late"],
+    ] {
+        let refused = machine.run_json(args);
+        assert_eq!(code(&refused), "VALIDATION", "{args:?}: {}", refused.stderr);
+        assert!(
+            refused.stderr.contains(&format!("bead reopen {key}")),
+            "{args:?}: {}",
+            refused.stderr
+        );
+    }
+    assert_eq!(event_count(&machine), before, "a refused edit was written");
+    assert_eq!(machine.show(&key)["status"].as_str(), Some("tombstone"));
+
+    machine.bead([
+        "update",
+        key.as_str(),
+        "--status",
+        "open",
+        "--title",
+        "back",
+    ]);
+    machine.bead(["comments", "add", key.as_str(), "welcome back"]);
+    let shown = machine.show(&key);
+    assert_eq!(shown["status"].as_str(), Some("open"));
+    assert_eq!(shown["title"].as_str(), Some("back"));
+}
