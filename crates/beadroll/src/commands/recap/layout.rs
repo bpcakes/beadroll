@@ -9,6 +9,7 @@ use beadroll_core::text::str_of;
 use beadroll_core::view::icon;
 
 use super::{RecapEvent, RecapRow};
+use crate::commands::stamp::to_second;
 use crate::commands::{Line, Tone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,10 +45,6 @@ pub(super) fn activity(layout: Layout, rows: &[RecapRow<'_>], st: &State) -> Vec
     }
 }
 
-pub(super) fn time(at: &str) -> String {
-    at.chars().take(19).collect()
-}
-
 fn issue_lines(rows: &[RecapRow<'_>], st: &State) -> Vec<Line> {
     let mut issues: Vec<(Option<&Target>, Vec<usize>)> = Vec::new();
     let mut found: BTreeMap<Option<&Target>, usize> = BTreeMap::new();
@@ -79,7 +76,7 @@ fn issue_lines(rows: &[RecapRow<'_>], st: &State) -> Vec<Line> {
             line.push(Tone::Who, format!("  {}", who(&row.entry)));
             line.push(
                 Tone::Dim,
-                format!("  {}", time(non_empty(&row.entry.base.at))),
+                format!("  {}", to_second(non_empty(&row.entry.base.at))),
             );
         }
         lines.push(line);

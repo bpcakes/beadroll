@@ -15,6 +15,7 @@ use beadroll_store::{
 };
 
 use self::git::{ClaimGitView, ClaimPlace, git_footer_line, git_info_value};
+use super::stamp::to_minute;
 use super::{Context, Failure, Line, Reply, Tone, machine_name};
 use crate::cli::visible;
 
@@ -363,10 +364,6 @@ fn attach_git_status(
     Some(report.bases)
 }
 
-fn head(text: &str) -> String {
-    text.chars().take(16).collect()
-}
-
 fn line(row: &ClaimEntry) -> Line {
     match row {
         ClaimEntry::Confirmed(row) => {
@@ -376,13 +373,13 @@ fn line(row: &ClaimEntry) -> Line {
                 .with(Tone::Done, format!("{:<11}", "confirmed"))
                 .with(Tone::Plain, " ")
                 .with(Tone::Who, row.owner.as_str())
-                .with(Tone::Plain, format!("  since {}", head(&row.since)));
+                .with(Tone::Plain, format!("  since {}", to_minute(&row.since)));
             out.push(
                 Tone::Plain,
                 format!(
                     "  gen {}  last activity {}",
                     row.generation,
-                    head(&row.activity.time)
+                    to_minute(&row.activity.time)
                 ),
             );
             if row.branch.truthy() {
@@ -414,7 +411,7 @@ fn line(row: &ClaimEntry) -> Line {
             .with(Tone::Who, str_of(&row.owner))
             .with(
                 Tone::Plain,
-                format!("  since {}", head(&str_of(&row.since))),
+                format!("  since {}", to_minute(&str_of(&row.since))),
             ),
     }
 }

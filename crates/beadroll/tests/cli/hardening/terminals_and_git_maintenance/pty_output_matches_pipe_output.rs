@@ -242,7 +242,13 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
 fn assert_same_output(label: &str, pipe: Output, tty: Output) {
     let pipe = Run::utf8(pipe);
     let tty = Run::utf8(tty);
-    let plain = |text: &str| uncoloured(text).replace("\r\n", "\n");
+    // macOS repeats the terminal's own \r when a line ends where its buffer fills. A \r that bead
+    // wrote would be in the piped output too, and differ there.
+    let plain = |text: &str| {
+        uncoloured(text)
+            .replace("\r\r\n", "\r\n")
+            .replace("\r\n", "\n")
+    };
     let out = plain(&tty.stdout);
     let err = plain(&tty.stderr);
     assert_eq!(tty.returncode(), pipe.returncode(), "{label}");

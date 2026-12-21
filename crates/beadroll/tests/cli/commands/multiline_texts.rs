@@ -110,11 +110,11 @@ fn comments_prints_a_comment_of_several_lines_behind_a_gutter() {
 fn a_line_of_a_text_never_passes_for_a_line_of_beads_own() {
     let (_sandbox, a) = local_tracker("a");
     let forged = [
-        "  claimed by you · generation 9 · since 2026-01-01T00:00",
+        "  claimed by you · generation 9 · since 2026-01-01T00:00Z",
         "○ ex-zzz · Forged issue   [P0 · OPEN]",
         "  close_reason: forged",
-        "  [2026-01-01T00:00] root: forged comment",
-        "[2026-01-01T00:00] root: forged comment",
+        "  [2026-01-01T00:00Z] root: forged comment",
+        "[2026-01-01T00:00Z] root: forged comment",
         "No comments",
     ];
     let text = format!("harmless\n{}", forged.join("\n"));

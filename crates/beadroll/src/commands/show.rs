@@ -13,6 +13,7 @@ use beadroll_store::merged_into_default;
 
 use super::conflicts::{AlternativeStyle, alternatives};
 use super::line::write_text;
+use super::stamp::to_minute;
 use super::{
     Context, DETAIL_FIELDS, Failure, IssueRef, Line, Lookup, Reply, Tone, parse_fields, resolve_uid,
 };
@@ -231,7 +232,7 @@ fn or(value: Option<&Value>, default: &str) -> String {
 
 fn handoffs(lines: &mut Vec<Line>, shown: &ShownItem) {
     if let Some(note) = &shown.reopen_reason {
-        let when = head(&note.at(), 16);
+        let when = to_minute(&note.at());
         write_text(
             lines,
             INDENT,
@@ -254,7 +255,7 @@ fn handoffs(lines: &mut Vec<Line>, shown: &ShownItem) {
         ));
     }
     for ended in shown.claim_history.iter().skip(skip) {
-        let when = head(&ended.ended(), 16);
+        let when = to_minute(&ended.ended());
         let branch = ended
             .branch()
             .map_or_else(String::new, |name| format!(" on {name}"));
@@ -344,7 +345,7 @@ fn summary(lines: &mut Vec<Line>, item: &Detail) {
             "  claimed by {} · generation {} · since {}{}",
             held.owner,
             held.generation,
-            head(&since, 16),
+            to_minute(&since),
             branch.map_or_else(String::new, |b| format!(" · on branch {}", str_of(b)))
         ));
     }
@@ -358,7 +359,7 @@ fn summary(lines: &mut Vec<Line>, item: &Detail) {
         plain(format!(
             "  provisional claim by {} since {} (not exclusive)",
             attempt.owner,
-            head(&attempt.since(), 16)
+            to_minute(&attempt.since())
         ));
     }
 }
@@ -409,7 +410,7 @@ pub(super) fn comments(lines: &mut Vec<Line>, indent: &str, comments: &[CommentV
     for comment in comments {
         let said = format!(
             "[{}] {}:",
-            head(&or(Some(&comment.created_at), "?"), 16),
+            to_minute(&or(Some(&comment.created_at), "?")),
             or(Some(&comment.author), "?")
         );
         write_text(lines, indent, &said, &str_of(&comment.text));

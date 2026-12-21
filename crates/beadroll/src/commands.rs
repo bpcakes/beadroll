@@ -31,6 +31,7 @@ mod select;
 mod set_state;
 mod show;
 mod snapshot;
+mod stamp;
 mod stats;
 mod statuses;
 mod sync;
