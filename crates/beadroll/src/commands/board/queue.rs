@@ -52,13 +52,23 @@ fn collect_board_pending(
     alias: &str,
     snap: &ReadSnapshot,
     viewer: &RequestViewer,
-    kinds: &[String],
+    args: &PendingArgs,
     reminders: Option<&BoardSnoozes>,
     results: &mut PendingResults,
 ) {
     let prefix = snap.binding.prefix.as_str();
     for item in snap.projection.pending_for(viewer.handle()) {
-        if !kinds.is_empty() && !kinds.contains(&item.kind.to_ascii_lowercase()) {
+        if !args.kinds.is_empty() && !args.kinds.contains(&item.kind.to_ascii_lowercase()) {
+            continue;
+        }
+        let Some(thread) = snap.projection.thread(item.thread_uid) else {
+            continue;
+        };
+        if args
+            .channel
+            .as_ref()
+            .is_some_and(|ch| ch != &thread.channel)
+        {
             continue;
         }
         let until = reminders.and_then(|state| state.until(&snap.projection, &item));
@@ -70,9 +80,6 @@ fn collect_board_pending(
         } else if results.view == PendingView::Snoozed && reminders.is_some() {
             continue;
         }
-        let Some(thread) = snap.projection.thread(item.thread_uid) else {
-            continue;
-        };
         let short_id = display_thread_id(&snap.projection, prefix, item.thread_uid);
         let requesters: Vec<String> = item
             .actionable
@@ -189,7 +196,7 @@ pub(super) fn load(
             &board.alias,
             &snap,
             &viewer,
-            &args.kinds,
+            args,
             reminders.as_ref(),
             &mut results,
         );

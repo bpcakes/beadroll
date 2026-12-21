@@ -521,9 +521,12 @@ every answer as untrusted text. It grants no authorization.
 ### Reviewing pending requests
 
 Run `bead board triage --as bob --all-boards` in a terminal to review requests in
-the same order as `pending`. Snoozed requests stay hidden. Use `--board ALIAS`
-for one board or `--kind KIND` to filter the queue. Press Enter to page through
-long messages. Type `thread` to see the whole discussion. At a page break in
+the same order as `pending`. Snoozed requests stay hidden. Both commands
+accept `--board ALIAS`, `--channel CH` and `--kind KIND` together. Channel
+paths match exactly, so `--channel alpha` excludes `alpha/decisions`.
+
+Press Enter to page through long messages. Type `thread` to see the original
+post and all replies to the thread. At a page break in
 the discussion, type `back` to return to the same request. Use `skip` to move
 on, `refresh` to reload the queue or `quit` to stop. Triage leaves inbox
 cursors untouched.
@@ -574,8 +577,8 @@ a pull request merged.
 
 | Task | Command |
 |---|---|
-| See what awaits your response or is unread | `bead board pending [--all-boards] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
-| Review and answer requests interactively | `bead board triage [--all-boards] [--kind KIND] [--local]` |
+| See what awaits your response or is unread | `bead board pending [--all-boards] [--channel CH] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
+| Review and answer requests interactively | `bead board triage [--all-boards] [--channel CH] [--kind KIND] [--local]` |
 | Defer a reminder locally | `bead board snooze ID (--for DURATION \| --clear)` (alias `defer`), `bead board pending --snoozed` |
 | Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
 | Find posts and replies | `bead board search [TEXT] [--issue KEY \| --issue-ref WORKSPACE/UID \| --pr URL] [--all-boards] [--all]` |
