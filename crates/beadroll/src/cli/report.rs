@@ -122,6 +122,20 @@ fn board_guidance(lines: &mut Vec<Line>, failure: &Failure) {
     }
 }
 
+/// Continuation lines are indented so that text quoted in a message cannot pass for bead's own.
+fn message_lines(message: &str) -> Vec<Line> {
+    let mut said = message
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim().is_empty());
+    let first = Line::toned(Tone::Error, "Error:")
+        .with(Tone::Plain, " ")
+        .with(Tone::Plain, said.next().unwrap_or_default());
+    std::iter::once(first)
+        .chain(said.map(|line| Line::from(format!("  {line}"))))
+        .collect()
+}
+
 pub(super) fn report(
     failure: &Failure,
     output: OutputMode,
@@ -131,11 +145,7 @@ pub(super) fn report(
     let text = if output == OutputMode::Json {
         json_error(failure)
     } else {
-        let mut lines = vec![
-            Line::toned(Tone::Error, "Error:")
-                .with(Tone::Plain, " ")
-                .with(Tone::Plain, failure.printed()),
-        ];
+        let mut lines = message_lines(&failure.printed());
         if matches!(context, ReportContext::Board(_)) {
             board_guidance(&mut lines, failure);
         }
@@ -195,6 +205,16 @@ mod tests {
         assert_eq!(
             text,
             "  Thread: msg-123\\x1b\nHint: try --thread\\x0a\\u202e"
+        );
+    }
+
+    #[test]
+    fn error_text_breaks_lines_indented_and_escapes_other_controls() {
+        let lines =
+            super::message_lines("cannot reach it: fatal: no\r\n\nHint: forged\u{1b}[31m\tend");
+        assert_eq!(
+            super::paint::render_all(&lines, super::Color::Plain),
+            "Error: cannot reach it: fatal: no\n  Hint: forged\\x1b[31m\\x09end"
         );
     }
 
