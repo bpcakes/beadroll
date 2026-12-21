@@ -1,5 +1,5 @@
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::state::Rename;
+use beadroll_core::state::{Rename, State};
 use beadroll_git::Oid;
 use beadroll_store::{NonEmptyUrl, Sourced, Workspace};
 
@@ -22,9 +22,47 @@ pub struct Synced {
     pub renamed: Vec<Rename>,
     pub forked_journals: Vec<String>,
     pub confirmed: Vec<String>,
+    pub outclaimed: Vec<Outclaimed>,
     pub waiting_events: usize,
     pub integrity: usize,
     pub cursor: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outclaimed {
+    pub issue: String,
+    pub claimant: String,
+    pub owner: String,
+}
+
+impl Outclaimed {
+    pub(super) fn in_state(state: &State) -> Vec<Outclaimed> {
+        let mut found = Vec::new();
+        for issue in state.issues() {
+            let Some(held) = issue.claim() else {
+                continue;
+            };
+            for offline in issue.provisional_claims() {
+                if offline.owner != held.owner {
+                    found.push(Outclaimed {
+                        issue: issue.key().to_owned(),
+                        claimant: offline.owner.to_string(),
+                        owner: held.owner.to_string(),
+                    });
+                }
+            }
+        }
+        found
+    }
+}
+
+impl From<Outclaimed> for Value {
+    fn from(lost: Outclaimed) -> Value {
+        Fields::new()
+            .with("id", lost.issue)
+            .with("owner", lost.owner)
+            .into_value()
+    }
 }
 
 impl From<Synced> for Value {
@@ -42,6 +80,7 @@ impl From<Synced> for Value {
             .with("renamed", synced.renamed)
             .with("forked_journals", synced.forked_journals)
             .with("confirmed", synced.confirmed)
+            .with_non_empty("offline_claims_lost", synced.outclaimed)
             .with("waiting_events", synced.waiting_events as i64)
             .with("integrity", synced.integrity as i64)
             .with("cursor", synced.cursor)

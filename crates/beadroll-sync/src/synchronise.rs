@@ -15,7 +15,9 @@ use crate::tx::locked;
 
 pub(crate) use self::renamed::RenameBaseline;
 use self::report::ExchangeFacts;
-pub use self::report::{ExchangeOutcome, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced};
+pub use self::report::{
+    ExchangeOutcome, Outclaimed, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced,
+};
 pub(crate) use self::round::Rebuild;
 use self::round::{AfterError, Outcome, Remedies, sync_round};
 
@@ -280,6 +282,7 @@ fn finish_exchange(
             renamed: baseline.renamed(state),
             forked_journals: facts.forks,
             confirmed: published.confirmed,
+            outclaimed: Outclaimed::in_state(state),
             waiting_events: state.pending().len(),
             integrity: state.integrity().len(),
             cursor: encode_cursor(published.state.projection().placed_heads()),

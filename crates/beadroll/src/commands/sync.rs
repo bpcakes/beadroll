@@ -6,7 +6,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Rename;
 use beadroll_core::text::{is_lower_hex, repr_bytes};
 use beadroll_git::{Redaction, redact_urls_in_text, safe_display_remote};
-use beadroll_store::{Endpoint, Workspace};
+use beadroll_store::{Endpoint, Workspace, replica_id};
 use beadroll_sync::{SyncFailureKind, SyncSideEffects, synchronise_into};
 
 use super::{Context, Failure, Reply};
@@ -201,9 +201,11 @@ pub(crate) fn sync(
     expect_remote(ctx.ws, &remote, expected.remote)?;
     expect_ref(&ctx.ws.ref_name()?, expected.ref_name)?;
     let attempt = synchronise_into(ctx.ws, &remote);
-    let synced = attempt
+    let mut synced = attempt
         .outcome
         .map_err(|error| attach_sync_side_effects(error.into(), &attempt.side_effects))?;
+    let me = ctx.actor.label(replica_id(&ctx.ws.settings)?);
+    synced.outclaimed.retain(|lost| me.is(&lost.claimant));
     let mut lines = vec![format!(
         "Synced with {}: pulled {}, pushed {} event(s)",
         remote.url.to_string_lossy(),
@@ -215,6 +217,13 @@ pub(crate) fn sync(
         &synced.forked_journals,
         synced.integrity,
     ));
+    for lost in &synced.outclaimed {
+        lines.push(format!(
+            "  ! {id} is held by {owner}: your offline claim did not win (drop it: bead release {id})",
+            id = lost.issue,
+            owner = lost.owner,
+        ));
+    }
     Ok(Reply::new(synced, lines).in_workspace(attempt.adopted))
 }
 

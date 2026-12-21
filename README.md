@@ -106,7 +106,8 @@ bead ready
 
 Writes publish automatically. With `--offline`, or when the remote does not
 answer, changes remain local and bead reports what is unpublished. Run
-`bead sync` to publish them and fetch other machines' work. Reads such as
+`bead sync` to publish them and fetch other machines' work. It also names any
+offline claim of yours that lost to another holder. Reads such as
 `ready`, `show`, and `list` use local state and never contact the network;
 sync first when you need the latest changes.
 
