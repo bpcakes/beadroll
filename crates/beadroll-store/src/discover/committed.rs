@@ -2,13 +2,15 @@ use std::ffi::{OsStr, OsString};
 
 use beadroll_core::configuration::Configuration;
 use beadroll_git::{
-    Ended, Env, Fact, Git, ObjectKind, Oid, Output, batch_answers, strip_text_bytes,
+    Ended, Env, Fact, Git, ObjectKind, Objects, Oid, Output, ReadError, WalkError, batch_answers,
+    strip_text_bytes,
 };
 
 use super::Discovery;
 use crate::error::Error;
 use crate::landed::plumbing::{is_absent_stderr, is_corruption_stderr, is_missing_oid_stderr};
 use crate::place::with_c_locale;
+use crate::project::MAX_CONFIG_BYTES;
 use crate::settings::Settings;
 
 const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
@@ -215,18 +217,24 @@ pub(super) fn offline_committed_config(
         if tree_out.killed() || is_corruption_stderr(&tree_out.stderr) {
             return Err(Error::Git(tree_out.failed(&[OsStr::new("rev-list")])));
         }
+        let unavailable = || {
+            Error::Config(format!(
+                "could not identify the tree for {name} during local issue lookup"
+            ))
+        };
         if !tree_out.success() {
-            if is_absent_ref_stderr(&tree_out.stderr) {
+            if !is_absent_ref_stderr(&tree_out.stderr) {
+                return Err(Error::Git(tree_out.failed(&[OsStr::new("rev-list")])));
+            }
+            if mode == Discovery::Workspace || ref_is_absent(&git, name)? {
                 continue;
             }
-            return Err(Error::Git(tree_out.failed(&[OsStr::new("rev-list")])));
+            return Err(unavailable());
         }
         let tree_line = strip_text_bytes(&tree_out.stdout);
         let Some(tree_oid) = std::str::from_utf8(tree_line).ok().and_then(Oid::parse) else {
             if mode == Discovery::BoardLookup {
-                return Err(Error::Config(format!(
-                    "could not identify the tree for {name} during local issue lookup"
-                )));
+                return Err(unavailable());
             }
             continue;
         };
@@ -259,30 +267,69 @@ pub(super) fn offline_committed_config(
         if !object_present_locally(&git, &blob_oid)? {
             return missing_committed_blob(settings, name);
         }
-        if mode == Discovery::BoardLookup {
-            let size = git.git(["cat-file", "-s", blob_oid.as_str()]).run()?;
-            if !size.success() {
-                return Err(Error::Git(size.failed(&[OsStr::new("cat-file")])));
-            }
-            if std::str::from_utf8(strip_text_bytes(&size.stdout))
-                .ok()
-                .and_then(|n| n.parse::<usize>().ok())
-                .is_none_or(|n| n > crate::project::MAX_CONFIG_BYTES)
-            {
-                return Err(Error::Config(format!(
-                    "{name}:.beadroll.json must be at most 64 KiB for local issue lookup"
-                )));
-            }
-        }
-        let blob = git.git(["cat-file", "blob", blob_oid.as_str()]).run()?;
-        if !blob.success() {
-            return Err(Error::Git(blob.failed(&[OsStr::new("cat-file")])));
-        }
         let origin = format!("{name}:.beadroll.json");
-        return Configuration::read(&blob.stdout)
-            .map_err(|error| Error::Config(error.message(&origin)));
+        let data = match mode {
+            Discovery::BoardLookup => local_config_blob(&git, &blob_oid, &origin)?,
+            Discovery::Workspace => {
+                let blob = git.git(["cat-file", "blob", blob_oid.as_str()]).run()?;
+                if !blob.success() {
+                    return Err(Error::Git(blob.failed(&[OsStr::new("cat-file")])));
+                }
+                blob.stdout
+            }
+        };
+        return Configuration::read(&data).map_err(|error| Error::Config(error.message(&origin)));
     }
     Ok(Configuration::default())
+}
+
+// Older Git can report "bad object" for an existing ref whose commit is missing.
+fn ref_is_absent(git: &Env, name: &str) -> Result<bool, Error> {
+    let check = git.git(["rev-parse", "--verify", "--quiet", name]).run()?;
+    if check.ended != Ended::Exit(1) || !check.stdout.is_empty() {
+        return Ok(false);
+    }
+    // Both an unborn branch and a broken ref can fail verification silently.
+    let target = git.git(["symbolic-ref", "--quiet", name]).run()?;
+    Ok(if name == "HEAD" {
+        target.success() && target.stdout.starts_with(b"refs/heads/")
+    } else {
+        target.ended == Ended::Exit(1)
+    })
+}
+
+fn local_config_blob(git: &Env, oid: &Oid, origin: &str) -> Result<Vec<u8>, Error> {
+    let mut objects = Objects::new(git);
+    let read_error = |error| match error {
+        ReadError::Cancelled => Error::Cancelled,
+        ReadError::Timeout => Error::Timeout,
+        _ => Error::Git(beadroll_git::Error::Failed {
+            command: "cat-file".to_owned(),
+            said: format!("could not read {origin} locally: {error}"),
+        }),
+    };
+    let invalid = || Error::Config(format!("{origin} must refer directly to a Git blob"));
+    let oversized = || {
+        Error::Config(format!(
+            "{origin} must be at most 64 KiB for local issue lookup"
+        ))
+    };
+    // A typed cat-file read can peel a tag and return a different object from the one measured.
+    let header = objects.header(oid.as_str()).map_err(read_error)?;
+    if header.oid != *oid || header.kind != ObjectKind::Blob {
+        return Err(invalid());
+    }
+    if header.exceeds(MAX_CONFIG_BYTES) {
+        return Err(oversized());
+    }
+    match objects.get_bounded(oid, MAX_CONFIG_BYTES) {
+        Ok(blob) if blob.oid == *oid && blob.kind == ObjectKind::Blob && blob.matches_name() => {
+            Ok(blob.data)
+        }
+        Err(WalkError::TooLarge) => Err(oversized()),
+        Err(WalkError::Read(error)) => Err(read_error(error)),
+        _ => Err(invalid()),
+    }
 }
 
 fn object_present_locally(git: &Env, oid: &Oid) -> Result<bool, Error> {
