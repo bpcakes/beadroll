@@ -286,7 +286,16 @@ pub(super) fn offline_committed_config(
 // Older Git can report "bad object" for an existing ref whose commit is missing.
 fn ref_is_absent(git: &Env, name: &str) -> Result<bool, Error> {
     let check = git.git(["rev-parse", "--verify", "--quiet", name]).run()?;
-    Ok(check.ended == Ended::Exit(1) && check.stdout.is_empty() && check.stderr.is_empty())
+    if check.ended != Ended::Exit(1) || !check.stdout.is_empty() {
+        return Ok(false);
+    }
+    // Both an unborn branch and a broken ref can fail verification silently.
+    let target = git.git(["symbolic-ref", "--quiet", name]).run()?;
+    Ok(if name == "HEAD" {
+        target.success() && target.stdout.starts_with(b"refs/heads/")
+    } else {
+        target.ended == Ended::Exit(1)
+    })
 }
 
 fn local_config_blob(git: &Env, oid: &Oid, origin: &str) -> Result<Vec<u8>, Error> {

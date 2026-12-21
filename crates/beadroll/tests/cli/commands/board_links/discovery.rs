@@ -131,6 +131,31 @@ fn unborn_head_and_absent_remote_head_allow_the_origin_tracker() {
         .machine
         .git(&["update-ref", "--no-deref", "-d", ORIGIN_HEAD]);
     issue.assert_resolution("found");
+    let doc = issue
+        .cli
+        .cmd(["board", "read", &issue.thread, "--local", "--resolve-links"])
+        .env("GIT_TRACE", "1")
+        .env("GIT_TRACE2_EVENT", "1")
+        .expect_json();
+    assert_eq!(
+        doc["thread"]["messages"][0]["links"][0]["resolution"].as_str(),
+        Some("found")
+    );
+}
+
+#[test]
+fn a_broken_branch_is_not_an_unborn_head() {
+    let sandbox = crate::sandbox();
+    let issue = LinkedIssue::new(&sandbox);
+    issue
+        .machine
+        .git(&["symbolic-ref", "HEAD", "refs/heads/broken"]);
+    std::fs::write(
+        issue.machine.checkout().join(".git/refs/heads/broken"),
+        b"malformed\n",
+    )
+    .unwrap();
+    issue.assert_lookup_blocked();
 }
 
 #[test]
