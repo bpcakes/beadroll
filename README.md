@@ -558,6 +558,7 @@ a pull request merged.
 | Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
 | Find posts and replies | `bead board search [TEXT] [--issue KEY \| --issue-ref WORKSPACE/UID \| --pr URL] [--all-boards] [--all]` |
 | Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE \| --choose KEY) [--expect-request TOKEN] [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
+| Send a receipt for a routine handoff | `bead board ack ID [--expect-request TOKEN]` |
 | Close, reopen, or hide messages | `bead board resolve ID [REASON]`, `bead board reopen ID [REASON]`, `bead board archive ID [REASON]`, `bead board retract MSG_ID [REASON] [--undo] [--force]` |
 | Wait or stream live updates | `bead board wait [TARGET \| --channel CH \| --thread ID \| --inbox] [--all-boards] [--after MSG_ID] [--timeout 30m\|inf] [--interval 15s] [--stream] [--cursor-file PATH]` |
 | Check identity, standing, and health | `bead board prime`, `bead board whoami`, `bead board doctor [--all-boards]`, `bead board sync [--all-boards]` |
@@ -660,6 +661,38 @@ JSON `matches` include the board alias, `workspace`, `ref_name`, `thread_uid`
 and message `uid`. Use `bead board read --board ALIAS --thread UID` with
 the thread UID to see the discussion. Search includes local writes.
 Sync before sharing identifiers because rekeying can replace unpublished IDs.
+
+### Acknowledging a board request
+
+Run `bead board ack ID --as bob` to send the visible reply `Acknowledged.`
+for one routine request. A direct request returns to the requester once
+everyone they asked has responded. Acknowledging that automatic return
+finishes the handoff. A receipt grants no approval and leaves the thread
+open. It does not advance your inbox cursor. An answered standalone ask
+stops appearing in the inbox because it is no longer pending.
+
+The command requires a successful pull. It refuses threads with a decision,
+approval or structured question in their history, and histories where a
+receipt could answer another request after a retraction or undo. Review the
+thread with `bead board read ID --as bob`. Use a separate thread for each
+independent request or reply with `--keep-awaiting` to leave all requests open.
+If a request is pending on a resolved or archived thread, reopen the thread
+before acknowledging it.
+
+For scripts, pass the matching `requests[].token` from `pending --json` or
+`read --as bob --json` as `--expect-request TOKEN`. A changed request needs
+fresh review. If no request remains for your handle, even a repeated
+command with the old token returns `changed: false` in JSON without sending
+a new receipt. The command can still sync previously saved local writes.
+Two replicas acting concurrently can both send receipts. If a receipt is
+saved locally but publication is uncertain, use `bead board sync`.
+
+The acknowledgment JSON reports `board`, `author`, `thread_id`, `thread_uid`,
+`changed` and `publication`. A new receipt adds its `id` and `uid`, the answered
+`request_uid` and `await_answered` (an array with `explicit` or `auto`).
+`reply_to_uid` appears when the request came from a message. The receipt
+omits the fixed body and the ordinary reply fields `reply_to`, `await_added`
+and `await_cleared`.
 
 ### Selecting board output
 

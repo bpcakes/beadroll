@@ -253,6 +253,7 @@ pub(crate) fn run(
                 }
             })
         }
+        BoardCommand::Ack => call.execute(|ctx| board::ack(ctx, &write_args::ack(ns)?)),
         BoardCommand::Ask => call.execute(|ctx| board::update_awaiting(ctx, write_args::ask(ns)?)),
         BoardCommand::Escalate => {
             call.execute(|ctx| board::update_awaiting(ctx, write_args::escalate(ns)?))

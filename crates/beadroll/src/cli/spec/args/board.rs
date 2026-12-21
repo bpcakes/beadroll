@@ -7,7 +7,7 @@ use super::super::{
 use super::FIELDS;
 use crate::commands::board::fields;
 use write::{
-    BOARD_ASK, BOARD_ESCALATE, BOARD_POST, BOARD_REPLY, BOARD_RETRACT, BOARD_SNOOZE,
+    BOARD_ACK, BOARD_ASK, BOARD_ESCALATE, BOARD_POST, BOARD_REPLY, BOARD_RETRACT, BOARD_SNOOZE,
     BOARD_STATUS_TRANSITION,
 };
 
@@ -309,7 +309,7 @@ const fn sub(id: BoardCommand, help: &'static str, args: &'static [ArgSpec]) -> 
     command(CommandId::BoardSub(id), help, args)
 }
 
-pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 28] = [
+pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 29] = [
     sub(
         BoardCommand::Init,
         "initialize a new board on a Git remote",
@@ -449,6 +449,17 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 28] = [
     )
     .usage("bead board reply [OPTIONS] <THREAD_ID> <TEXT|--file <FILE>|--choose <KEY>>")
     .required_groups(&["body_source"]),
+    sub(
+        BoardCommand::Ack,
+        "reply with “Acknowledged.” to one routine pending request after a fresh pull",
+        BOARD_ACK,
+    )
+    .epilog(&[crate::cli::layout::Block::Text(
+        "A receipt leaves the thread open and does not advance your inbox cursor. It cannot grant \
+         approval. Ambiguous requests, decisions, approvals and questions with options require a \
+         separate reply. Reopen a resolved or archived thread to acknowledge a pending request. \
+         With no pending request, no receipt is sent. Use --expect-request for scripted retries.",
+    )]),
     sub(
         BoardCommand::Ask,
         "replace or clear handles awaited on a thread",

@@ -37,6 +37,10 @@ const BODY_FILE: ArgSpec = opt(&["--file"], "file")
     .metavar("FILE")
     .exclusive_group("body_source")
     .help("read message body from FILE (- for standard input)");
+const EXPECT_REQUEST: ArgSpec = opt(&["--expect-request"], "expect_request")
+    .once()
+    .metavar("TOKEN")
+    .help("require the reviewed request token from pending --json or read --as HANDLE --json");
 const THREAD_ID: ArgSpec = positional("thread_id", Nargs::One)
     .metavar("THREAD_ID")
     .help("target thread short id or UUID");
@@ -77,10 +81,7 @@ pub(super) const BOARD_REPLY: &[ArgSpec] = &[
         .metavar("KEY")
         .exclusive_group("body_source")
         .help("answer the unique pending question using its option key (requires a fresh pull)"),
-    opt(&["--expect-request"], "expect_request")
-        .once()
-        .metavar("TOKEN")
-        .help("require the reviewed request token from pending --json or read --as HANDLE --json"),
+    EXPECT_REQUEST,
     THREAD_ID,
     BODY_TEXT,
     BOARD_OPT,
@@ -103,6 +104,8 @@ pub(super) const BOARD_REPLY: &[ArgSpec] = &[
         .help("clear all observed awaiting tags on this thread"),
     OFFLINE_FLAG,
 ];
+
+pub(super) const BOARD_ACK: &[ArgSpec] = &[THREAD_ID, BOARD_OPT, AS_OPT, EXPECT_REQUEST];
 
 pub(super) const BOARD_ASK: &[ArgSpec] = &[
     THREAD_ID,

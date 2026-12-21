@@ -1,6 +1,9 @@
+mod ack;
 mod awaiting;
 mod choice;
 mod guard;
+pub(crate) use ack::ack;
+pub(crate) use awaiting::update_awaiting;
 pub(crate) use choice::{choose, review_choice};
 pub(crate) use guard::reviewed_reply;
 
@@ -18,8 +21,6 @@ use beadroll_sync::{
     BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteTarget,
     BoardWriteWarning, BoardWriteWarningKind, plan_reply_await_delta, try_mutate_board,
 };
-
-pub(crate) use awaiting::update_awaiting;
 
 use super::details::MessageView;
 pub(super) use super::read::{
@@ -90,9 +91,8 @@ impl From<beadroll_sync::Error> for WriteFailure {
     }
 }
 
-/// Resolve board selection and write identity, then execute a board transaction. If a concurrent
-/// `rekey` changed the store replica between identity derivation and `ws.lock`, abort before
-/// appending, re-derive the write identity outside the lock, and retry once.
+/// If a concurrent rekey changes the store replica, re-derive identity outside
+/// `ws.lock` and retry once before appending.
 pub(super) fn execute_board_write<T>(
     ctx: &BoardContext,
     board_flag: Option<&str>,

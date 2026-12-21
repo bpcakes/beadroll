@@ -27,6 +27,7 @@ pub(crate) const BOARD_OVERVIEW: &[Block<'static>] = &[
             "find messages or links to an issue or PR",
         ),
         row("Discuss", "post CHANNEL TEXT   reply THREAD_ID TEXT", ""),
+        row("", "ack THREAD_ID", "acknowledge a routine request"),
         row("", "ask THREAD_ID HANDLE...   escalate THREAD_ID", ""),
         row("Manage", "resolve   reopen   archive   retract", ""),
         row("Boards", "list   sync   whoami   config   doctor", ""),

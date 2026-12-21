@@ -27,7 +27,14 @@ pub(super) fn request<'a>(
     expected: Option<&str>,
 ) -> Result<Option<Request<'a>>, Failure> {
     if !BoardRequestScope::still_selected(&selected.store, selected.registry_key)? {
-        return Err(changed());
+        if expected.is_some() {
+            return Err(changed());
+        }
+        return Err(Failure::new(
+            Code::ExpectationMismatch,
+            "the board selection changed while checking the request",
+        )
+        .with_hint("Check the selected board and retry the command."));
     }
     let uid = resolve_thread_in_tx(projection, &binding.prefix, thread_id)?;
     let thread = projection.thread(uid).ok_or_else(changed)?;

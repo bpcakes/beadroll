@@ -257,6 +257,14 @@ pub(crate) struct ChoiceArgs {
 }
 
 #[derive(Debug)]
+pub(crate) struct AckArgs {
+    pub(crate) board: Option<String>,
+    pub(crate) as_handle: Option<OsString>,
+    pub(crate) thread_id: String,
+    pub(crate) expect_request: Option<String>,
+}
+
+#[derive(Debug)]
 pub(crate) struct ReplyArgs {
     pub(crate) thread_id: String,
     pub(crate) body: String,
