@@ -128,7 +128,8 @@ impl<'a> RequestHistory<'a> {
             {
                 changed.insert(op.event_id);
             }
-            if own {
+            // Only a live ask can sustain a return, even if this reply also removed a tag.
+            if own && !await_add.is_empty() && self.live_reply(op.event_id) {
                 for recipient in await_add {
                     asks.entry(recipient).or_default().push(op.event_id);
                 }
@@ -153,6 +154,12 @@ impl<'a> RequestHistory<'a> {
             }
         }
         changed
+    }
+
+    fn live_reply(&self, id: EventId) -> bool {
+        self.projection
+            .message(id)
+            .is_some_and(|msg| !msg.is_retracted())
     }
 
     // A reply only returns an ask it observed before any other live answer,
@@ -188,10 +195,7 @@ impl<'a> RequestHistory<'a> {
                         (await_clear.is_clear()
                             || (op.actor.name == answer.by
                                 && await_answer.is_some_and(|kind| kind.includes_explicit())))
-                            && self
-                                .projection
-                                .message(op.event_id)
-                                .is_some_and(|msg| !msg.is_retracted())
+                            && self.live_reply(op.event_id)
                     }
                 };
                 removes.then_some(op.event_id)

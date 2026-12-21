@@ -45,7 +45,7 @@ impl SegmentTemps {
     }
 }
 
-fn is_segment_archive(target: &str) -> bool {
+pub(super) fn is_segment_archive(target: &str) -> bool {
     let fork = target.split_once(".fork-");
     let Some((base, tail)) = fork.or_else(|| target.split_once(".torn-")) else {
         return false;
