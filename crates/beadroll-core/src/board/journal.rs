@@ -224,6 +224,16 @@ impl BoardJournal {
             if thread.had_branch {
                 thread.message_order = state.ancestry.poset_order(&thread.message_order);
             }
+            if let Some(order) = thread.reordered_retraction_ids(&state.ancestry) {
+                let mut by_id: BTreeMap<_, _> = thread
+                    .retractions
+                    .drain(..)
+                    .map(|op| (op.event_id, op))
+                    .collect();
+                thread
+                    .retractions
+                    .extend(order.into_iter().filter_map(|id| by_id.remove(&id)));
+            }
             thread.await_ops.sort_unstable_by_key(|op| op.event_id);
             thread.recompute_awaiting(&state.messages, &state.ancestry);
         }

@@ -89,6 +89,6 @@ pub use rekey::{
 };
 pub use snapshot::BOARD_PROJECTION_ENCODING;
 pub use state::{
-    BoardCauses, BoardMessage, BoardProjection, BoardThread, KindHead, PendingItem, RetractHead,
-    StatusHead, kind_rank,
+    BoardCauses, BoardMessage, BoardProjection, BoardThread, KindHead, MessageRetraction,
+    PendingItem, RetractHead, StatusHead, kind_rank,
 };

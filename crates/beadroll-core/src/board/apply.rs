@@ -7,8 +7,8 @@ use super::event::{
 };
 use super::grammar::extract_mentions;
 use super::state::{
-    BoardMessage, BoardThread, KindHead, RegisterCandidates, RetractHead, StatusHead,
-    record_register_candidate,
+    BoardMessage, BoardThread, KindHead, MessageRetraction, RegisterCandidates, RetractHead,
+    StatusHead, record_register_candidate,
 };
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -99,6 +99,7 @@ fn apply_thread_open(
         channel: channel.to_owned(),
         opening_kind: kind.to_owned(),
         message_order: vec![id],
+        retractions: Vec::new(),
         had_branch: false,
         status_heads: IdMap::default(),
         kind_heads: IdMap::default(),
@@ -306,11 +307,20 @@ fn apply_message_retract(
             "message_retract target {message_uid} is not causally visible"
         ));
     }
-    if !ctx.messages.contains_key(&message_uid) {
+    let Some(thread) = ctx
+        .messages
+        .get(&message_uid)
+        .and_then(|msg| ctx.threads.get_mut(&msg.thread_uid))
+    else {
         return Err(format!(
             "message_retract target {message_uid} is not a message"
         ));
-    }
+    };
+    thread.retractions.push(MessageRetraction {
+        event_id: id,
+        message_uid,
+        state,
+    });
     record_register_candidate(
         ctx.retract_candidates.entry(message_uid).or_default(),
         id,

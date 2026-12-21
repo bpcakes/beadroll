@@ -125,6 +125,32 @@ fn snapshot_round_trip_preserves_full_projection_and_rejects_corruption() {
 }
 
 #[test]
+fn snapshot_rejects_retraction_history_inconsistent_with_causality_roles_or_heads() {
+    let (projection, root, reply, other, checkpoint, _) = build_complex_snapshot_projection();
+    let reject = |change: fn(&mut Vec<MessageRetraction>)| {
+        let mut bad = projection.clone();
+        change(&mut bad.threads.get_mut(&root).unwrap().retractions);
+        assert!(BoardProjection::decode(&bad.encode()).is_err());
+    };
+    reject(Vec::clear);
+    reject(|ops| ops.push(ops[0]));
+    reject(|ops| ops[0].state = RetractState::Active);
+    for (event_id, message_uid) in [(reply, root), (checkpoint, reply), (other, reply)] {
+        let mut bad = projection.clone();
+        let ops = &mut bad.threads.get_mut(&root).unwrap().retractions;
+        ops.insert(
+            0,
+            MessageRetraction {
+                event_id,
+                message_uid,
+                state: RetractState::Retracted,
+            },
+        );
+        assert!(BoardProjection::decode(&bad.encode()).is_err());
+    }
+}
+
+#[test]
 fn snapshot_rejects_tampered_valid_checksum_ancestry_clocks_frontier_and_digest() {
     let (proj, t1, _, _, _, _) = build_complex_snapshot_projection();
 

@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 
 use super::super::ancestry::BoardAncestry;
-use super::super::event::RetractState;
 use super::super::grammar::extract_mentions;
 use super::super::state::{BoardMessage, BoardThread, RetractHead};
 use super::state::{
-    TargetRelation, is_applied, read_actor, read_handle, read_register_heads, write_actor,
-    write_id_map, write_strings,
+    TargetRelation, is_applied, read_actor, read_handle, read_register_heads, read_retract_state,
+    write_actor, write_id_map, write_strings,
 };
 use crate::id::EventId;
 use crate::projection::codec::{Reader, Unreadable, Writer};
@@ -63,11 +62,7 @@ pub(super) fn read_message(
     }
     let retract_heads =
         read_register_heads(r, ancestry, uid, TargetRelation::StrictlyAfter, |r, id| {
-            let state = if r.flag()? {
-                RetractState::Retracted
-            } else {
-                RetractState::Active
-            };
+            let state = read_retract_state(r)?;
             let reason = r.optional_text()?;
             let by = read_handle(r)?;
             let at_ms = r.number()?;

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::fixtures::{checkpoint_by, encode_all, ev_id, plain_fyi, plain_reply, rep, status_ev};
+use super::fixtures::{
+    checkpoint_by, encode_all, ev_id, plain_fyi, plain_reply, rep, retract_ev, status_ev,
+};
 use super::*;
 use crate::id::EventId;
 
@@ -35,6 +37,57 @@ pub(super) fn all_topo_orders(
     let mut out = Vec::new();
     dfs(nodes, deps, &mut Vec::new(), &mut out);
     out
+}
+
+#[test]
+fn retraction_history_preserves_superseded_withdrawals_in_deterministic_causal_order() {
+    use RetractState::{Active, Retracted};
+
+    let (a, b) = (rep("11111111"), rep("22222222"));
+    let [root, reply, undo, other, withdraw] = [1, 2, 3, 4, 5].map(|n| ev_id(n, 0));
+    let events = [
+        plain_fyi(root, (a, "bob"), vec![], "general", "root"),
+        plain_reply(reply, (a, "bob"), vec![root], root, "reply", None),
+        retract_ev(withdraw, (a, "bob"), vec![reply], reply, Retracted, None),
+        retract_ev(undo, (a, "bob"), vec![withdraw], reply, Active, None),
+        retract_ev(other, (b, "bob"), vec![reply], root, Retracted, None),
+    ];
+    let mut journal = BoardJournal::new();
+    for event in &events {
+        journal.add_event(event, "seg");
+    }
+    let ids = events.each_ref().map(|event| event.id);
+    let deps = events.iter().map(|ev| (ev.id, ev.deps.clone())).collect();
+    for order in all_topo_orders(&ids, &deps) {
+        let projection = journal.replay_with_order(&order);
+        let thread = projection.thread(root).unwrap();
+        let history: Vec<_> = thread
+            .retractions
+            .iter()
+            .map(|op| (op.event_id, op.message_uid, op.state))
+            .collect();
+        assert_eq!(
+            history,
+            [
+                (other, root, Retracted),
+                (withdraw, reply, Retracted),
+                (undo, reply, Active),
+            ]
+        );
+        assert!(!projection.message(reply).unwrap().is_retracted());
+        assert_eq!(
+            BoardProjection::decode(&projection.encode()).unwrap(),
+            projection
+        );
+    }
+    let mut reordered = journal.replay();
+    reordered
+        .threads
+        .get_mut(&root)
+        .unwrap()
+        .retractions
+        .swap(0, 1);
+    assert!(BoardProjection::decode(&reordered.encode()).is_err());
 }
 
 #[test]

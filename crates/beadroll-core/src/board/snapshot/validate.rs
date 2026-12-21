@@ -124,6 +124,54 @@ pub(super) fn validate_thread_messages(
             }
         }
     }
+    validate_retractions(ancestry, threads, messages, &mut roles)
+}
+
+fn validate_retractions(
+    ancestry: &BoardAncestry,
+    threads: &BTreeMap<EventId, BoardThread>,
+    messages: &BTreeMap<EventId, BoardMessage>,
+    roles: &mut BTreeMap<EventId, AppliedRole>,
+) -> Result<(), Unreadable> {
+    let mut candidates = BTreeMap::new();
+    for thread in threads.values() {
+        if thread.reordered_retraction_ids(ancestry).is_some() {
+            return Err(Unreadable("board retraction order"));
+        }
+        for op in &thread.retractions {
+            if messages
+                .get(&op.message_uid)
+                .is_none_or(|msg| msg.thread_uid != thread.uid || msg.retract_heads.is_empty())
+            {
+                return Err(Unreadable("board retraction target"));
+            }
+            bind_role(
+                roles,
+                op.event_id,
+                AppliedRole::MessageRetract(op.message_uid),
+            )?;
+            record_register_candidate(
+                candidates.entry(op.message_uid).or_default(),
+                op.event_id,
+                op.state,
+                ancestry,
+            );
+        }
+    }
+    for (&uid, msg) in messages {
+        if msg.retract_heads.is_empty() {
+            continue;
+        }
+        let history = candidates.remove(&uid).unwrap_or_default();
+        let heads = finalize_register(history, ancestry);
+        if !heads
+            .iter()
+            .map(|(&id, &state)| (id, state))
+            .eq(msg.retract_heads.iter().map(|(&id, head)| (id, head.state)))
+        {
+            return Err(Unreadable("board retraction heads mismatch"));
+        }
+    }
     Ok(())
 }
 
