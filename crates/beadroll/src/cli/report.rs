@@ -118,7 +118,7 @@ fn board_guidance(lines: &mut Vec<Line>, failure: &Failure) {
             .then(|| failure.code.spec().default_hint)
     });
     if let Some(hint) = hint {
-        lines.push(Line::toned(Tone::Heading, "Hint: ").with(Tone::Plain, hint));
+        lines.push(hint_line(hint));
     }
 }
 
@@ -152,6 +152,9 @@ pub(super) fn report(
                     }),
             );
         }
+        if matches!(context, ReportContext::Standard) {
+            lines.extend(tracker_hint(failure));
+        }
         paint::render_all(&lines, color_mode)
     };
     if let ReportContext::Board(Some(limits)) = context {
@@ -160,6 +163,23 @@ pub(super) fn report(
         let _ = emit(&text, Stream::Stderr);
     }
     exit_code(failure)
+}
+
+fn hint_line(hint: &str) -> Line {
+    Line::toned(Tone::Heading, "Hint: ").with(Tone::Plain, hint)
+}
+
+/// A hint that points into `details` is left to `--json`, which alone prints them.
+fn tracker_hint(failure: &Failure) -> Option<Line> {
+    failure
+        .hint()
+        .or_else(|| {
+            failure
+                .is_retryable()
+                .then(|| failure.code.spec().default_hint)
+        })
+        .filter(|hint| !hint.contains("`details"))
+        .map(hint_line)
 }
 
 pub(crate) fn exit_code(failure: &Failure) -> u8 {
@@ -345,5 +365,27 @@ mod tests {
 
         assert_eq!(exit_code(&Failure::from(beadroll_store::Error::Timeout)), 1);
         assert_eq!(exit_code(&Failure::new(Code::Usage, "bad flag")), 2);
+    }
+
+    #[test]
+    fn tracker_text_hints_when_retrying_or_a_hint_of_its_own_helps() {
+        let shown = |failure: &Failure| {
+            super::tracker_hint(failure)
+                .map(|line| super::paint::render(&line, super::Color::Plain))
+        };
+        assert_eq!(shown(&Failure::new(Code::Validation, "boom")), None);
+        assert_eq!(
+            shown(&Failure::new(Code::RemoteUnreachable, "boom")),
+            Some(format!(
+                "Hint: {}",
+                Code::RemoteUnreachable.spec().default_hint
+            ))
+        );
+        let own = Failure::new(Code::IssueNotFound, "boom");
+        assert_eq!(
+            shown(&own.clone().with_hint("use app-2")),
+            Some("Hint: use app-2".to_owned())
+        );
+        assert_eq!(shown(&own.with_hint("inspect `details.cycle`")), None);
     }
 }

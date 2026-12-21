@@ -25,7 +25,7 @@ const REFUSED: [(&[&str], Said, Said); 9] = [
         &["claim", "{held}"],
         (
             1,
-            "Error: {held} is claimed by ? (generation 1, since <TIME>)",
+            "Error: {held} is claimed by ? (generation 1, since <TIME>)\nHint: pick another ready issue with `bead claim --next`",
         ),
         (
             1,
@@ -36,7 +36,7 @@ const REFUSED: [(&[&str], Said, Said); 9] = [
         &["update", "{held}", "--claim"],
         (
             1,
-            "Error: {held} is claimed by ? (generation 1, since <TIME>)",
+            "Error: {held} is claimed by ? (generation 1, since <TIME>)\nHint: pick another ready issue with `bead claim --next`",
         ),
         (
             1,
