@@ -1,7 +1,7 @@
 mod ack;
 mod awaiting;
 mod choice;
-mod guard;
+pub(super) mod guard;
 pub(crate) use ack::ack;
 pub(crate) use awaiting::update_awaiting;
 pub(crate) use choice::{choose, review_choice};
@@ -442,7 +442,9 @@ fn finish_reply(
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    Ok(message_reply(attach(fields), line, warnings))
+    let mut output = message_reply(attach(fields), line, warnings);
+    output.reply_publication = Some(executed.outcome.publication);
+    Ok(output)
 }
 
 #[cfg(test)]

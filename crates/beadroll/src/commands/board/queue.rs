@@ -11,7 +11,8 @@ use super::preview::kind_tone;
 use super::requests::{RequestViewer, read_for_viewer};
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PendingView,
-    ReadSnapshot, display_thread_id, record_skipped_board, select_boards, u64_value,
+    ReadSnapshot, SelectedBoard, SkippedBoard, display_thread_id, record_skipped_board,
+    select_boards, u64_value,
 };
 use crate::commands::{Failure, Line, OutputMode, Reply, Tone, counted};
 
@@ -102,12 +103,34 @@ fn collect_board_pending(
     }
 }
 
-pub(crate) fn pending(
+pub(super) struct PendingQueue {
+    results: PendingResults,
+    warnings: Vec<Failure>,
+    scope: BoardScope,
+    board_names: Vec<String>,
+    single_handle: Option<String>,
+    freshness: Freshness,
+    skipped: Vec<SkippedBoard>,
+}
+
+impl PendingQueue {
+    pub(super) fn into_requests(self) -> (impl Iterator<Item = (String, EventId)>, Vec<Failure>) {
+        let requests = self
+            .results
+            .rows
+            .into_iter()
+            .map(|row| (row.board, row.uid));
+        (requests, self.warnings)
+    }
+}
+
+pub(super) fn load(
     ctx: &BoardContext,
-    args: PendingArgs,
+    args: &PendingArgs,
     output: OutputMode,
     columns: Option<&[String]>,
-) -> Result<BoardCommandOutput, Failure> {
+    mut retain: impl FnMut(SelectedBoard, ReadSnapshot, RequestViewer),
+) -> Result<PendingQueue, Failure> {
     let selected = select_boards(ctx, &args.select)?;
     let scope = selected.scope;
     let mut skipped = selected.skipped;
@@ -123,10 +146,10 @@ pub(crate) fn pending(
     let mut single_handle: Option<String> = None;
     let mut first_err: Option<Failure> = None;
 
-    for board in &selected.boards {
+    for board in selected.boards {
         let loaded = read_for_viewer(
             ctx,
-            board,
+            &board,
             args.pull,
             args.as_handle.as_deref(),
             output,
@@ -155,12 +178,13 @@ pub(crate) fn pending(
             single_handle = Some(viewer.handle().to_owned());
         }
         let reminders = super::snooze::reminders(
-            board,
+            &board,
             &viewer.identity.caller,
             ctx.detached.clock.real_ms(),
             &mut warnings,
         );
         results.unavailable |= reminders.is_none();
+        let previous = results.rows.len();
         collect_board_pending(
             &board.alias,
             &snap,
@@ -169,6 +193,9 @@ pub(crate) fn pending(
             reminders.as_ref(),
             &mut results,
         );
+        if results.rows.len() > previous {
+            retain(board, snap, viewer);
+        }
     }
 
     if board_names.is_empty()
@@ -185,13 +212,32 @@ pub(crate) fn pending(
             .then_with(|| a.board.cmp(&b.board))
     });
 
-    let reply = render_pending_reply(
+    Ok(PendingQueue {
         results,
+        warnings,
         scope,
         board_names,
-        single_handle.as_deref(),
+        single_handle,
         freshness,
-        &skipped,
+        skipped,
+    })
+}
+
+pub(crate) fn pending(
+    ctx: &BoardContext,
+    args: PendingArgs,
+    output: OutputMode,
+    columns: Option<&[String]>,
+) -> Result<BoardCommandOutput, Failure> {
+    let queue = load(ctx, &args, output, columns, |_, _, _| {})?;
+    let warnings = queue.warnings;
+    let reply = render_pending_reply(
+        queue.results,
+        queue.scope,
+        queue.board_names,
+        queue.single_handle.as_deref(),
+        queue.freshness,
+        &queue.skipped,
     );
     Ok(BoardCommandOutput::with_warnings(reply, warnings))
 }

@@ -8,6 +8,7 @@ mod board_read;
 mod board_search;
 mod board_snooze;
 mod board_sweep;
+mod board_triage;
 mod board_wait;
 mod board_write;
 mod briefing_and_queries;

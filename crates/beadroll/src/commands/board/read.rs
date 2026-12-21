@@ -315,6 +315,59 @@ fn limit_notice(remaining: usize, one: &str, many: &str) -> Line {
     Line::from(format!("{remaining} not shown (--limit 0 shows all)"))
 }
 
+pub(super) fn thread_header(
+    snap: &ReadSnapshot,
+    thread: &BoardThread,
+    viewer: Option<&RequestViewer>,
+    lines: &mut Vec<Line>,
+) -> Fields {
+    let projection = &snap.projection;
+    let prefix = &snap.binding.prefix;
+    let uid = thread.uid;
+    let short_id = display_thread_id(projection, prefix, uid);
+    let root_retracted = projection.root_retracted(uid);
+    let awaiting = if root_retracted {
+        Vec::new()
+    } else {
+        thread.awaiting.actionable_handles()
+    };
+    let mut header = Line::toned(Tone::Id, &short_id)
+        .with(
+            kind_tone(thread.kind()),
+            format!("  [{} · {}]", thread.kind(), thread.status().as_str()),
+        )
+        .with(Tone::Strong, format!("  {}", thread.channel));
+    if !awaiting.is_empty() {
+        header = header.with(Tone::Who, format!("  awaiting: {}", awaiting.join(", ")));
+    }
+    let awaiting_you = mark_viewer(&mut header, &awaiting, viewer);
+    if root_retracted {
+        header = header.with(Tone::Warning, "  [root retracted]");
+    }
+    lines.push(header);
+    if let Some(reason) = status_reason(thread) {
+        lines.push(Line::from(format!("  Reason: {reason}")));
+    }
+
+    let requests = viewer.map(|viewer| viewer.read_requests(snap, thread, Some(lines)));
+    Fields::new()
+        .with("id", short_id)
+        .with("uid", uid.to_string())
+        .with("channel", thread.channel.as_str())
+        .with("status", thread.status().as_str())
+        .with("kind", thread.kind())
+        .with("root_retracted", root_retracted)
+        .with("awaiting", awaiting)
+        .with_some("awaiting_you", awaiting_you)
+        .with_some("requests", requests)
+}
+
+fn status_reason(thread: &BoardThread) -> Option<&str> {
+    thread
+        .status_winner()
+        .and_then(|(_, head)| head.reason.as_deref())
+}
+
 pub(super) fn render_single_thread(
     alias: &str,
     snap: &ReadSnapshot,
@@ -331,44 +384,15 @@ pub(super) fn render_single_thread(
             format!("thread not found: {uid}"),
         ));
     };
-    let short_id = display_thread_id(projection, prefix, uid);
-    let root_retracted = projection.root_retracted(uid);
-    let awaiting = if root_retracted {
-        Vec::new()
-    } else {
-        thread.awaiting.actionable_handles()
-    };
     let total_messages = thread.message_order.len();
     let shown_uids: &[EventId] = match limit {
         Some(n) if n > 0 && n < total_messages => &thread.message_order[..n],
         _ => &thread.message_order,
     };
     let has_more = shown_uids.len() < total_messages;
-    let reason = thread
-        .status_winner()
-        .and_then(|(_, head)| head.reason.as_deref());
-
     let mut message_values = Vec::with_capacity(shown_uids.len());
     let mut lines = Vec::new();
-    let mut header = Line::toned(Tone::Id, &short_id)
-        .with(
-            kind_tone(thread.kind()),
-            format!("  [{} · {}]", thread.kind(), thread.status().as_str()),
-        )
-        .with(Tone::Strong, format!("  {}", thread.channel));
-    if !awaiting.is_empty() {
-        header = header.with(Tone::Who, format!("  awaiting: {}", awaiting.join(", ")));
-    }
-    let awaiting_you = mark_viewer(&mut header, &awaiting, viewer);
-    if root_retracted {
-        header = header.with(Tone::Warning, "  [root retracted]");
-    }
-    lines.push(header);
-    if let Some(reason) = reason {
-        lines.push(Line::from(format!("  Reason: {reason}")));
-    }
-
-    let requests = viewer.map(|viewer| viewer.read_requests(snap, thread, Some(&mut lines)));
+    let thread_fields = thread_header(snap, thread, viewer, &mut lines);
     let choices = projection.choices(thread);
     for &msg_uid in shown_uids {
         let Some(msg) = projection.message(msg_uid) else {
@@ -391,20 +415,11 @@ pub(super) fn render_single_thread(
         ));
     }
 
-    let thread_fields = Fields::new()
-        .with("id", short_id)
-        .with("uid", uid.to_string())
-        .with("channel", thread.channel.as_str())
-        .with("status", thread.status().as_str())
-        .with("kind", thread.kind())
-        .with("root_retracted", root_retracted)
-        .with("awaiting", awaiting)
-        .with_some("awaiting_you", awaiting_you)
-        .with_some("requests", requests)
+    let thread_fields = thread_fields
         .with("messages", message_values)
         .with("total_messages", total_messages as i64)
         .with("has_more", has_more)
-        .with_some("status_reason", reason);
+        .with_some("status_reason", status_reason(thread));
     let result = Fields::new()
         .with("board", alias)
         .with("mode", "thread")
@@ -414,7 +429,7 @@ pub(super) fn render_single_thread(
     Ok(Reply::new(result, lines))
 }
 
-fn render_message(
+pub(super) fn render_message(
     projection: &BoardProjection,
     prefix: &str,
     msg: &BoardMessage,

@@ -17,6 +17,7 @@ mod read;
 mod requests;
 mod search;
 mod snooze;
+pub(crate) mod triage;
 mod types;
 mod wait;
 mod write;
@@ -77,6 +78,7 @@ pub(crate) struct BoardCommandOutput {
     pub(crate) outcome: Outcome,
     pub(crate) warnings: BoardWarnings,
     pub(crate) output_deadline: Deadline,
+    reply_publication: Option<BoardPublication>,
 }
 
 impl BoardCommandOutput {
@@ -93,6 +95,7 @@ impl BoardCommandOutput {
             outcome: Outcome::Structured(reply),
             warnings,
             output_deadline: Deadline::Never,
+            reply_publication: None,
         }
     }
 
@@ -110,6 +113,7 @@ impl BoardCommandOutput {
             outcome: Outcome::Stream(streamed),
             warnings: BoardWarnings::Failures(warnings),
             output_deadline: Deadline::Never,
+            reply_publication: None,
         }
     }
 }

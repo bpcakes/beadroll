@@ -1491,6 +1491,7 @@ cross-repo discussion board for humans and agents
 Usage: bead board [OPTIONS] [COMMAND]
 
 Catch up  pending         threads awaiting your response (alias: queue)
+          triage          review and answer requests interactively
           snooze ID       defer locally with --for 1h (alias: defer)
           inbox [--peek]  show unread items (--peek keeps them unread)
           channels   read [TARGET]   wait [TARGET]

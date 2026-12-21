@@ -43,6 +43,16 @@ impl BoardContext {
         }
     }
 
+    pub(crate) fn fresh(&self) -> Self {
+        Self::new(
+            Arc::clone(&self.original),
+            Arc::clone(&self.detached),
+            self.terminal,
+            self.actor_flag.clone(),
+            self.parent_pid,
+        )
+    }
+
     fn nearest(&self, env: &Env) -> Result<Option<&'static str>, beadroll_store::Error> {
         if let Some(&cached) = self.harness.get() {
             env.check()?;
