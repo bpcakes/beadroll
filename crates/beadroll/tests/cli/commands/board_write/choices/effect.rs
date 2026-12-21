@@ -33,7 +33,7 @@ fn answer<'a>(cli: &BoardCli<'_>, machine: &'a Machine, tid: &str) -> Invocation
 
 fn assert_no_handoff(doc: &Json) {
     assert!(doc.get("choice").is_none(), "{doc:?}");
-    assert_ne!(doc["choice_status"].as_str(), Some("matches_question"));
+    assert!(doc.get("choice_status").is_none(), "{doc:?}");
     assert!(doc["await_answered"].as_array().unwrap().is_empty());
 }
 
@@ -115,8 +115,22 @@ fn segment(cli: &BoardCli<'_>, replica: Option<&str>) -> PathBuf {
         .join("000001.jsonl")
 }
 
+enum QuestionReplica {
+    Local,
+    Foreign,
+}
+
+#[test]
+fn a_foreign_question_collision_blocks_publication_and_invalidates_the_initial_choice() {
+    colliding_question(QuestionReplica::Foreign);
+}
+
 #[test]
 fn a_published_but_inert_reply_does_not_confirm_a_handoff_on_a_quarantined_question() {
+    colliding_question(QuestionReplica::Local);
+}
+
+fn colliding_question(replica: QuestionReplica) {
     let (sandbox, machine) = crate::fresh_this_build_machine("choices");
     let owner = init_board_env(&sandbox, sandbox.root(), "ops", "ops");
     let root = owner.expect_json(["board", "post", "release", "Plan", "--as", "alice"]);
@@ -152,23 +166,26 @@ fn a_published_but_inert_reply_does_not_confirm_a_handoff_on_a_quarantined_quest
     let collision = source["uid"].as_str().unwrap();
     fs::write(&path, event.replacen(original, collision, 1)).unwrap();
 
-    let writer = join(&sandbox, "writer");
+    let writer = match replica {
+        QuestionReplica::Foreign => join(&sandbox, "writer"),
+        QuestionReplica::Local => owner,
+    };
     let (run, ()) =
         Gate::new(&sandbox, "push").run_at("push.before", answer(&writer, &machine, tid), || {
             let sync = peer.expect_json(["board", "sync"]);
             assert_eq!(sync["publication"].as_str(), Some("confirmed"));
         });
     let doc = run.assert_json();
+    assert_no_handoff(&doc);
     let journal = fs::read_to_string(segment(&writer, None)).unwrap();
-    let saved = parse_json(&journal).unwrap();
+    let saved = parse_json(journal.lines().next_back().unwrap()).unwrap();
     assert_eq!(saved["id"], doc["uid"]);
     assert_eq!(saved["data"]["reply_to"], source["uid"]);
     let reader = join(&sandbox, "reader");
     assert_eq!(thread(&reader, tid)["total_messages"].as_i64(), Some(1));
     let published = segment(&reader, Some(saved["replica"].as_str().unwrap()));
     let local = thread(&writer, tid);
-    if doc["publication"].as_str() == Some("unconfirmed") {
-        // A fork guard may reject the competing question before installing it.
+    if matches!(replica, QuestionReplica::Foreign) {
         assert_publication_warning(&run, "unconfirmed", "JOURNAL_FORK");
         assert!(!published.try_exists().unwrap());
         assert_eq!(local["messages"][2]["uid"], doc["uid"]);
@@ -185,6 +202,5 @@ fn a_published_but_inert_reply_does_not_confirm_a_handoff_on_a_quarantined_quest
             warning["warning"]["code"].as_str(),
             Some("EXPECTATION_MISMATCH")
         );
-        assert_no_handoff(&doc);
     }
 }
