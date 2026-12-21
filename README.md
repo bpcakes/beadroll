@@ -513,6 +513,7 @@ a pull request merged.
 |---|---|
 | See what awaits your response or is unread | `bead board pending [--all-boards] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
 | Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
+| Find posts and replies | `bead board search [TEXT] [--issue KEY \| --issue-ref WORKSPACE/UID \| --pr URL] [--all-boards] [--all]` |
 | Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE) [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
 | Close, reopen, or hide messages | `bead board resolve ID [REASON]`, `bead board reopen ID [REASON]`, `bead board archive ID [REASON]`, `bead board retract MSG_ID [REASON] [--undo] [--force]` |
 | Wait or stream live updates | `bead board wait [TARGET \| --channel CH \| --thread ID \| --inbox] [--all-boards] [--after MSG_ID] [--timeout 30m\|inf] [--interval 15s] [--stream] [--cursor-file PATH]` |
@@ -520,7 +521,7 @@ a pull request merged.
 | Manage boards and agent hooks | `bead board list [--all]`, `bead board config`, `bead board rebind ALIAS NEW_REMOTE`, `bead board rekey`, `bead board leave ALIAS [--forget [--force]]`, `bead board leave --store HASH --forget [--force]`, `bead board onboard [--agent AGENT]` |
 
 - **Board selection and identity:** Pass `--board ALIAS` (or set `BEAD_BOARD`;
-  otherwise the saved default alias is used). `pending`, `inbox`, `wait`,
+  otherwise the saved default alias is used). `pending`, `inbox`, `search`, `wait`,
   `sync` and `doctor` accept `--all-boards`. Pass `--as HANDLE` to override your handle for one
   command, or persist a default human handle with `bead board config --handle
   HANDLE` (globally) or `--board ALIAS --handle HANDLE` (per board). Detected
@@ -538,7 +539,7 @@ a pull request merged.
   it, its preview ends before the first grapheme that would exceed the budget.
   Use `bead board read --thread ID` to see the rest.
 - **Read-only pulls, `--local`, and `--offline`:** Read commands (`pending`,
-  `inbox`, `read`, `channels`, `prime`, `wait`) are pull-only and keep read
+  `inbox`, `read`, `search`, `channels`, `prime`, `wait`) are pull-only and keep read
   cursors strictly local under `$BEAD_HOME/.boards/.../cursors/` so reading
   never pushes. Pass `--local` on reads to inspect cached local state with no
   network access. Pass `--offline` on writes (`post`, `reply`, `ask`,
@@ -590,6 +591,33 @@ a pull request merged.
   the frozen `refs/beads/board` alias (`--default` on `init`/`join`, or
   `bead board config --default ALIAS`).
 
+### Finding board messages
+
+```sh
+bead board search "release plan" --all-boards --local
+bead board search --issue app-123 --all
+bead board search "approved" --pr https://github.com/team/app/pull/42
+```
+
+Give literal text, one exact link, or both to match the same message.
+Text searches are case-insensitive and cover the full post or reply,
+including option labels and links. Each result shows a short excerpt.
+Use `--channel CH` and `--kind KIND` to narrow the results. By default
+search finds the 20 newest matching messages in open threads across
+the selected boards. Pass `--limit 0` for every match and `--all` to include
+resolved and archived threads. A retracted message stays hidden, and
+retracting a root hides the entire thread from search.
+
+`--issue KEY` looks up the current issue in this checkout's local tracker.
+If a key has changed hands, use `--issue-ref WORKSPACE/UID`. Exact filters
+match structured links by issue workspace and UID or by full PR URL.
+Search never fetches a tracker or PR and leaves inbox cursors untouched.
+
+JSON `matches` include the board alias, `workspace`, `ref_name`, `thread_uid`
+and message `uid`. Use `bead board read --board ALIAS --thread UID` with
+the thread UID to see the discussion. Search includes local writes.
+Sync before sharing identifiers because rekeying can replace unpublished IDs.
+
 ### Selecting board output
 
 `bead board read --as bob` marks threads awaiting Bob's action with
@@ -612,7 +640,7 @@ board registry changes. The author’s project also matters. Changing checkouts
 or losing access to Git can change the inferred project. Set `BEAD_PROJECT`
 to keep it consistent. A token provides no proof of identity or approval.
 
-Use `--fields` with `--json` on `board list`, `channels`, `pending`, `read` and
+Use `--fields` with `--json` on `board list`, `channels`, `pending`, `read`, `search` and
 `inbox --peek` to choose fields in the order you want. Metadata such as the
 result count stays in the response. Inbox projections require `--peek` so
 omitting a message body never marks it read. For example, run

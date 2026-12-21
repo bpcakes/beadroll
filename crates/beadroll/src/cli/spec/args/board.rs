@@ -1,3 +1,4 @@
+mod search;
 mod write;
 
 use super::super::{
@@ -305,7 +306,7 @@ const fn sub(id: BoardCommand, help: &'static str, args: &'static [ArgSpec]) -> 
     command(CommandId::BoardSub(id), help, args)
 }
 
-pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
+pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 27] = [
     sub(
         BoardCommand::Init,
         "initialize a new board on a Git remote",
@@ -402,6 +403,16 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BOARD_READ,
     )
     .project_target(fields::READ),
+    sub(
+        BoardCommand::Search,
+        "find visible messages by text, a linked issue or a pull request",
+        search::BOARD_SEARCH,
+    )
+    .project_target(fields::SEARCH)
+    .epilog(&[crate::cli::layout::Block::Text(
+        "Give TEXT, one exact link filter, or both. Results include local writes. Sync before \
+         sharing IDs because rekey can replace unpublished IDs. Linked trackers and PRs are never fetched.",
+    )]),
     sub(
         BoardCommand::Wait,
         "wait for or stream board messages and thread state changes",

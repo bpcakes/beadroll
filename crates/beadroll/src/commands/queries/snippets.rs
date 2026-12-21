@@ -100,7 +100,10 @@ pub(super) fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSn
         .collect())
 }
 
-fn match_range_in_source(text: &str, needle_lower: &str) -> Option<(usize, usize, usize)> {
+pub(in crate::commands) fn match_range_in_source(
+    text: &str,
+    needle_lower: &str,
+) -> Option<(usize, usize, usize)> {
     if text.is_ascii() {
         let lower = text.to_ascii_lowercase();
         let byte_pos = lower.find(needle_lower)?;

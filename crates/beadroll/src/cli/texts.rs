@@ -16,6 +16,11 @@ pub(crate) const BOARD_OVERVIEW: &[Block<'static>] = &[
             "show unread items (--peek keeps them unread)",
         ),
         row("", "channels   read [TARGET]   wait [TARGET]", ""),
+        row(
+            "",
+            "search [TEXT]",
+            "find messages or links to an issue or PR",
+        ),
         row("Discuss", "post CHANNEL TEXT   reply THREAD_ID TEXT", ""),
         row("", "ask THREAD_ID HANDLE...   escalate THREAD_ID", ""),
         row("Manage", "resolve   reopen   archive   retract", ""),

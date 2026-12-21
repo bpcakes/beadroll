@@ -2,7 +2,8 @@ use std::ffi::OsStr;
 use std::time::Duration;
 
 use beadroll_core::board::{
-    DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit,
+    BoardLink, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit,
+    is_valid_board_alias, is_valid_board_channel,
 };
 use beadroll_core::code::Code;
 use beadroll_git::ObjectFormat;
@@ -10,13 +11,14 @@ use beadroll_store::{ForceMode, SetDefault};
 use beadroll_sync::SshCommandUpdate;
 
 use super::duration::parse_hook;
+use super::links;
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
-    BoardAgent, BoardSelect, ChannelsArgs, ConfigArgs, FieldChange, HookArgs, InboxAdvance,
-    InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope,
-    OnboardArgs, PendingArgs, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs, RekeyArgs,
-    WhoamiArgs,
+    BoardAgent, BoardContext, BoardSelect, ChannelsArgs, ConfigArgs, FieldChange, HookArgs,
+    InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs,
+    ListScope, OnboardArgs, PendingArgs, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs,
+    RekeyArgs, SearchArgs, WhoamiArgs, select_issues,
 };
 
 pub(super) fn utf8(value: &OsStr, label: &str) -> Result<String, Failure> {
@@ -298,6 +300,70 @@ pub(super) fn inbox(ns: &Namespace) -> Result<InboxArgs, Failure> {
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         limit,
         advance,
+        pull: pull_mode(ns),
+    })
+}
+
+pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, Failure> {
+    let select = parse_board_select(ns)?;
+    if let BoardSelect::Single(Some(alias)) = &select
+        && !is_valid_board_alias(alias)
+    {
+        return Err(Failure::new(
+            Code::Validation,
+            format!("invalid board alias {alias:?}"),
+        ));
+    }
+    let kinds = parse_kinds(ns)?;
+    let limit = parse_limit(ns)?.unwrap_or(20);
+    let text = opt_text(ns, "text", "TEXT")?;
+    if text.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(Failure::new(
+            Code::Validation,
+            "search TEXT must not be blank",
+        ));
+    }
+    let channel = opt_text(ns, "channel", "--channel")?;
+    if let Some(ch) = &channel
+        && !is_valid_board_channel(ch)
+    {
+        return Err(Failure::new(
+            Code::InvalidChannel,
+            format!("invalid channel name {ch:?}"),
+        ));
+    }
+    let target = if let Some(raw) = ns.text("issue_ref") {
+        Some(links::issue_ref(raw)?)
+    } else if let Some(raw) = ns.text("pr") {
+        Some(links::pull_request(raw)?)
+    } else if let Some(key) = opt_text(ns, "issue", "--issue")? {
+        if key.trim().is_empty() {
+            return Err(Failure::new(Code::Validation, "--issue must not be blank"));
+        }
+        let mut issue = select_issues(ctx, &[key])?
+            .pop()
+            .ok_or_else(|| Failure::new(Code::IssueNotFound, "no matching issue"))?;
+        // A current lookup key need not be the key when any match was posted.
+        if let BoardLink::Issue { key, .. } = &mut issue.link {
+            *key = None;
+        }
+        Some(issue.link)
+    } else if text.is_none() {
+        return Err(Failure::new(
+            Code::Usage,
+            "provide TEXT, --issue KEY, --issue-ref WORKSPACE/UID or --pr URL",
+        ));
+    } else {
+        None
+    };
+    Ok(SearchArgs {
+        text,
+        target,
+        channel,
+        select,
+        kinds,
+        scope: list_scope(ns),
+        limit,
         pull: pull_mode(ns),
     })
 }

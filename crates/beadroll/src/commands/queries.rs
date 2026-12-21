@@ -8,6 +8,7 @@ use std::ffi::OsString;
 
 pub(crate) use self::landed::{KeyMatch, landed};
 pub(crate) use self::lint::lint;
+pub(super) use self::snippets::match_range_in_source;
 use self::snippets::{MatchSnippet, collect_matches, has_match};
 pub(crate) use self::stale::stale;
 

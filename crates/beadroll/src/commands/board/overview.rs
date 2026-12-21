@@ -35,6 +35,11 @@ const COMMANDS: &[Row<'static>] = &[
     row("", "bead board read [TARGET]", "read a channel or thread"),
     row(
         "",
+        "bead board search [TEXT]",
+        "find messages by text, --issue-ref or --pr",
+    ),
+    row(
+        "",
         "bead board wait [TARGET]",
         "wait for activity or use --inbox for unread items",
     ),

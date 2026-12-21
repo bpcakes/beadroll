@@ -44,6 +44,28 @@ pub(crate) const CHANNELS: ProjectionSpec = ProjectionSpec::array_key(
     ]],
 );
 
+pub(crate) const SEARCH: ProjectionSpec = ProjectionSpec::array_key(
+    "matches",
+    &[&[
+        "board",
+        "workspace",
+        "ref_name",
+        "id",
+        "uid",
+        "thread_id",
+        "thread_uid",
+        "is_root",
+        "channel",
+        "kind",
+        "status",
+        "author",
+        "at_ms",
+        "at",
+        "excerpt",
+        "stale",
+    ]],
+);
+
 pub(crate) const PENDING: ProjectionSpec = ProjectionSpec::array_key(
     "items",
     &[&[

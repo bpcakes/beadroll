@@ -5,6 +5,7 @@ mod board_hook;
 mod board_inbox;
 mod board_links;
 mod board_read;
+mod board_search;
 mod board_sweep;
 mod board_wait;
 mod board_write;
