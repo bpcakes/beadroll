@@ -222,6 +222,100 @@ fn withdrawing_an_old_ask_and_its_remover_leaves_a_later_automatic_return_snooze
 }
 
 #[test]
+fn an_automatic_return_wakes_only_after_losing_every_ask_that_sustains_it() {
+    let sandbox = crate::sandbox();
+    let (cli, id) = pending_board(&sandbox);
+    cli.expect_json(["board", "ask", &id, "--clear", "--as", "bob", "--offline"]);
+    let ask = || {
+        let reply = cli.expect_json([
+            "board",
+            "reply",
+            &id,
+            "Review",
+            "--as",
+            "bob",
+            "--ask",
+            "alice",
+            "--offline",
+        ]);
+        reply["uid"].as_str().unwrap().to_owned()
+    };
+    let a = ask();
+    let b = ask();
+    let answer = cli.expect_json(["board", "reply", &id, "Done", "--as", "alice", "--offline"]);
+    let retract = |message| ["board", "retract", message, "--as", "bob", "--offline"];
+    snooze(&cli, &id);
+    for message in [&a, &b] {
+        cli.expect_json(retract(message));
+        check_counts(&cli, 0, 1);
+        cli.expect_json(retract(message).into_iter().chain(["--undo"]));
+        check_counts(&cli, 0, 1);
+    }
+    cli.expect_json(retract(&a));
+    check_counts(&cli, 0, 1);
+    cli.expect_json(retract(&b));
+    check_counts(&cli, 0, 0);
+    cli.expect_json(retract(&a).into_iter().chain(["--undo"]));
+    check_counts(&cli, 1, 0);
+    snooze(&cli, &id);
+    cli.expect_json(retract(&b).into_iter().chain(["--undo"]));
+    cli.expect_json(retract(&a));
+    check_counts(&cli, 0, 1);
+    let hidden = cli.expect_json(PENDING.into_iter().chain(["--snoozed"]));
+    assert_eq!(
+        hidden["items"][0]["requests"][0]["message_uid"],
+        answer["uid"]
+    );
+}
+
+#[test]
+fn withdrawing_a_clear_wakes_the_return_it_previously_removed() {
+    let sandbox = crate::sandbox();
+    let (cli, id) = pending_board(&sandbox);
+    cli.expect_json(["board", "ask", &id, "--clear", "--as", "bob", "--offline"]);
+    cli.expect_json(["board", "ask", &id, "alice", "--as", "bob", "--offline"]);
+    let clear = cli.expect_json([
+        "board",
+        "reply",
+        &id,
+        "Reset",
+        "--as",
+        "dana",
+        "--clear-awaiting",
+        "--offline",
+    ]);
+    cli.expect_json([
+        "board",
+        "reply",
+        &id,
+        "Review",
+        "--as",
+        "carol",
+        "--ask",
+        "alice",
+        "--offline",
+    ]);
+    cli.expect_json(["board", "reply", &id, "Done", "--as", "alice", "--offline"]);
+    check_counts(&cli, 0, 0);
+    let retract = [
+        "board",
+        "retract",
+        clear["uid"].as_str().unwrap(),
+        "--as",
+        "dana",
+        "--offline",
+    ];
+    cli.expect_json(retract);
+    check_counts(&cli, 1, 0);
+    snooze(&cli, &id);
+    check_counts(&cli, 0, 1);
+    cli.expect_json(retract.into_iter().chain(["--undo"]));
+    check_counts(&cli, 0, 0);
+    cli.expect_json(retract);
+    check_counts(&cli, 1, 0);
+}
+
+#[test]
 fn retracting_a_concurrent_clear_that_never_saw_the_request_leaves_it_snoozed() {
     let sandbox = crate::sandbox();
     let (cli, id) = pending_board(&sandbox);
