@@ -525,7 +525,7 @@ Options:
       --force
           change the status of an issue someone else has claimed
       --add-label <LABEL>
-          a label to add (repeat it or use commas)
+          a label to add (repeat it or use commas) [alias: --label]
       --remove-label <LABEL>
           a label to remove (repeat it or use commas)
       --set-labels <LABELS>

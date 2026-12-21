@@ -149,7 +149,7 @@ pub(super) const UPDATE: &[ArgSpec] = content_args!(
     opt(&["--title"], "title").help("the new title"),
     flag(&["--claim"], "claim").help("claim it too: the claim and the edits land together"),
     flag(&["--force"], "force").help("change the status of an issue someone else has claimed"),
-    opt(&["--add-label"], "add_label")
+    opt(&["--add-label", "--label"], "add_label")
         .append()
         .metavar("LABEL")
         .help("a label to add (repeat it or use commas)"),
