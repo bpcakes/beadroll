@@ -18,7 +18,7 @@ use rustix::io::Errno;
 use super::args::{force_mode, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
 use crate::commands::board::{
-    AckArgs, AwaitAction, AwaitArgs, BoardContext, PostArgs, ReplyArgs, RetractArgs,
+    AckArgs, AckMode, AwaitAction, AwaitArgs, BoardContext, PostArgs, ReplyArgs, RetractArgs,
     StatusTransitionArgs,
 };
 use crate::commands::{Failure, OutputMode};
@@ -327,7 +327,7 @@ pub(super) fn ack(ns: &Namespace) -> Result<AckArgs, Failure> {
         board: opt_text(ns, "board", "--board")?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         thread_id: required_text(ns, "thread_id", "THREAD_ID")?,
-        expect_request: opt_text(ns, "expect_request", "--expect-request")?,
+        mode: AckMode::Command(opt_text(ns, "expect_request", "--expect-request")?),
     })
 }
 

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::rc::Rc;
+use std::time::Duration;
 
 use beadroll_core::board::choice::Question;
 use beadroll_core::board::{
@@ -13,10 +14,11 @@ use beadroll_store::BoardIdentityMode;
 use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
 
 use super::requests::RequestViewer;
-use super::write::guard;
+use super::write::{self, guard};
 use super::{
-    BoardCommandOutput, BoardContext, ChoiceArgs, PendingArgs, PullMode, ReadSnapshot, ReplyArgs,
-    SelectedBoard, choose, derive_identity, queue, read, reviewed_reply,
+    AckArgs, AckMode, BoardCommandOutput, BoardContext, ChoiceArgs, PendingArgs, PullMode,
+    ReadSnapshot, ReplyArgs, SelectedBoard, SnoozeArgs, choose, derive_identity, queue, read,
+    reviewed_reply, snooze,
 };
 use crate::commands::{Failure, Line, Outcome, OutputMode, Tone};
 
@@ -42,6 +44,7 @@ pub(crate) struct Review<'a> {
 
 pub(crate) struct Request {
     pub(crate) options: Vec<QuestionOption>,
+    pub(crate) can_ack: bool,
     token: String,
     board: String,
     thread_id: String,
@@ -51,6 +54,7 @@ pub(crate) struct Request {
 }
 
 pub(crate) enum Answer {
+    Ack,
     Choose(QuestionOption),
     Reply(String),
 }
@@ -247,6 +251,7 @@ impl Item {
             match self.request(ctx, args) {
                 Ok(Some(item)) if question.is_some() || !item.requires_choice(projection) => {
                     review.request = Some(Request {
+                        can_ack: !write::requires_decision(projection, thread),
                         options: question.map_or_else(Vec::new, |q| q.details.options),
                         token: item.token,
                         board: alias.clone(),
@@ -293,9 +298,41 @@ fn effect(handoff: HandoffKind, requester: &str, handle: &str) -> String {
     }
 }
 
+pub(crate) fn valid_snooze_duration(ctx: &BoardContext, duration: Duration) -> bool {
+    !duration.is_zero() && snooze::deadline(ctx.detached.clock.real_ms(), duration).is_ok()
+}
+
+fn review_failure(error: Failure) -> Failure {
+    let mismatch = match error.code {
+        Code::ExpectationMismatch => error,
+        Code::AmbiguousTarget => guard::changed(),
+        _ => return error,
+    };
+    mismatch.with_hint("Run bead board triage again to review the current request.")
+}
+
 impl Request {
+    pub(crate) fn snooze(
+        self,
+        ctx: &BoardContext,
+        duration: Duration,
+    ) -> Result<BoardCommandOutput, Failure> {
+        snooze::update(
+            ctx,
+            SnoozeArgs {
+                board: Some(self.board),
+                thread_id: self.thread_id,
+                as_handle: self.as_handle,
+                duration: Some(duration),
+            },
+            Some(&self.token),
+        )
+        .map_err(review_failure)
+    }
+
     pub(crate) fn confirmation(&self, answer: &Answer) -> Vec<Line> {
         let action = match answer {
+            Answer::Ack => format!("Proposed reply  {}", write::RECEIPT),
             Answer::Choose(option) => format!("Proposed choice [{}] {}", option.key, option.label),
             Answer::Reply(body) => format!("Proposed reply  {body}"),
         };
@@ -312,6 +349,15 @@ impl Request {
         answer: Answer,
     ) -> Result<BoardCommandOutput, Failure> {
         let mut output = match answer {
+            Answer::Ack => write::ack(
+                ctx,
+                &AckArgs {
+                    board: Some(self.board),
+                    thread_id: self.thread_id,
+                    as_handle: self.as_handle,
+                    mode: AckMode::Triage(self.token),
+                },
+            ),
             Answer::Choose(option) => choose(
                 ctx,
                 &ChoiceArgs {
@@ -338,13 +384,7 @@ impl Request {
                 &self.token,
             ),
         }
-        .map_err(|error| {
-            if error.code == Code::ExpectationMismatch {
-                error.with_hint("Run bead board triage again to review the current request.")
-            } else {
-                error
-            }
-        })?;
+        .map_err(review_failure)?;
         if let Outcome::Structured(reply) = &mut output.outcome
             && let Some(publication) = output.reply_publication
             && let Some(id) = reply.lines.first_mut()

@@ -257,11 +257,17 @@ pub(crate) struct ChoiceArgs {
 }
 
 #[derive(Debug)]
+pub(crate) enum AckMode {
+    Command(Option<String>),
+    Triage(String),
+}
+
+#[derive(Debug)]
 pub(crate) struct AckArgs {
     pub(crate) board: Option<String>,
     pub(crate) as_handle: Option<OsString>,
     pub(crate) thread_id: String,
-    pub(crate) expect_request: Option<String>,
+    pub(crate) mode: AckMode,
 }
 
 #[derive(Debug)]

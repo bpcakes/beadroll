@@ -529,13 +529,19 @@ on, `refresh` to reload the queue or `quit` to stop. Triage leaves inbox
 cursors untouched.
 
 Type the number beside an option or `choose KEY`. For an ordinary request,
-type `reply` and enter a single line. Check the board, author, reply and
-handoff before typing `yes` to send. A recommendation makes no selection.
+type `reply` and enter a single line. Where offered, `ack` proposes the public
+reply `Acknowledged.` for a routine request. Check the board, author, reply
+and handoff before typing `yes` to send. A recommendation makes no selection.
 If the request changes, review it again. If publication is uncertain, use
 the displayed sync command to publish the saved reply.
 
-`--local` lets you review cached requests without contacting the remote or
-sending replies. For scripts, use `bead board pending --json` and
+Type `snooze 30m` or another positive duration to defer the displayed request.
+Triage refreshes the board and saves the reminder only on this machine if the
+request still matches. It sends no reply. For offline reminders, use
+`bead board snooze ID --for 30m`.
+
+`--local` makes triage read-only. It reviews cached requests without contacting
+the remote. For scripts, use `bead board pending --json` and
 `bead board read --thread ID --json`.
 
 ### Linking issues and pull requests

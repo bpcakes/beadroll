@@ -50,12 +50,13 @@ pub(crate) use read::read;
 pub(crate) use search::{SearchArgs, search};
 pub(crate) use snooze::{PendingCounts, snooze};
 pub(crate) use types::{
-    AckArgs, AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ChoiceArgs,
-    ConfigArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs,
-    LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PendingView,
-    PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget,
-    RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
-    SnoozeArgs, StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
+    AckArgs, AckMode, AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs,
+    ChoiceArgs, ConfigArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs,
+    JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs,
+    PendingView, PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
+    ReadTarget, RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards,
+    SkippedBoard, SnoozeArgs, StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout,
+    WhoamiArgs,
 };
 pub(crate) use wait::wait;
 pub(crate) use write::{

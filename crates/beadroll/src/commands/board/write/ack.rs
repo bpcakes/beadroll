@@ -8,17 +8,17 @@ use super::{
     BoardCommandOutput, BoardContext, ExecutedBoardWrite, display_thread_id, emitted_message,
     execute_board_write, guard, publication_name, resolve_thread_in_tx,
 };
-use crate::commands::board::AckArgs;
+use crate::commands::board::{AckArgs, AckMode};
 use crate::commands::{Failure, Line, Reply, Tone};
 
-const RECEIPT: &str = "Acknowledged.";
+pub(crate) const RECEIPT: &str = "Acknowledged.";
 
 fn decision_kind(kind: &str) -> bool {
     let kind = kind.trim();
     kind.eq_ignore_ascii_case("decision") || kind.eq_ignore_ascii_case("approval")
 }
 
-fn requires_decision(projection: &BoardProjection, thread: &BoardThread) -> bool {
+pub(crate) fn requires_decision(projection: &BoardProjection, thread: &BoardThread) -> bool {
     decision_kind(&thread.opening_kind)
         || thread.await_ops.iter().any(|op| {
             matches!(&op.kind, AwaitOpKind::ThreadAwait {kind: Some(kind), ..} if decision_kind(kind))
@@ -33,6 +33,10 @@ struct Receipt {
 }
 
 pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutput, Failure> {
+    let expected = match &args.mode {
+        AckMode::Command(token) => token.as_deref(),
+        AckMode::Triage(token) => Some(token.as_str()),
+    };
     let executed = execute_board_write(
         ctx,
         args.board.as_deref(),
@@ -57,9 +61,12 @@ pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutp
                 binding,
                 identity,
                 &args.thread_id,
-                args.expect_request.as_deref(),
+                expected,
             )?
             else {
+                if matches!(args.mode, AckMode::Triage(_)) {
+                    return Err(guard::changed());
+                }
                 let uid = resolve_thread_in_tx(projection, &binding.prefix, &args.thread_id)?;
                 if !projection.actionable_for(uid, handle).tags.is_empty() {
                     let thread = projection.thread(uid).ok_or_else(guard::changed)?;
@@ -109,10 +116,13 @@ pub(crate) fn ack(ctx: &BoardContext, args: &AckArgs) -> Result<BoardCommandOutp
             })
         },
     )?;
-    report_receipt(&executed)
+    report_receipt(&executed, &args.mode)
 }
 
-fn report_receipt(executed: &ExecutedBoardWrite<Receipt>) -> Result<BoardCommandOutput, Failure> {
+fn report_receipt(
+    executed: &ExecutedBoardWrite<Receipt>,
+    mode: &AckMode,
+) -> Result<BoardCommandOutput, Failure> {
     let outcome = &executed.outcome;
     let receipt = &outcome.value;
     let handle = executed.identity.caller.handle();
@@ -139,8 +149,15 @@ fn report_receipt(executed: &ExecutedBoardWrite<Receipt>) -> Result<BoardCommand
             receipt.thread_id
         ))
     };
+    let mut lines = vec![line];
+    if matches!(mode, AckMode::Triage(_)) {
+        lines.push(Line::from(format!(
+            "Publication {}",
+            publication_name(outcome.publication)
+        )));
+    }
     Ok(BoardCommandOutput::with_notices(
-        Reply::new(fields.into_value(), vec![line]),
+        Reply::new(fields.into_value(), lines),
         executed.warnings(),
     ))
 }
