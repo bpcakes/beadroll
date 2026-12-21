@@ -17,6 +17,7 @@ use beadroll_sync::{
 
 pub(crate) use awaiting::update_awaiting;
 
+use super::details::MessageView;
 pub(super) use super::read::{
     resolve_message_id_or_fail as resolve_message_in_tx,
     resolve_thread_id_or_fail as resolve_thread_in_tx,
@@ -291,7 +292,11 @@ pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOut
         .map(ToString::to_string)
         .collect();
     let fields = fields.with_non_empty("checkpoints", checkpoints);
-    Ok(message_reply(fields, line, warnings))
+    Ok(message_reply(
+        MessageView::full(&body).with_fields(fields),
+        line,
+        warnings,
+    ))
 }
 
 struct PlannedReply {
@@ -418,7 +423,11 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    Ok(message_reply(fields, line, warnings))
+    Ok(message_reply(
+        MessageView::full(&args.body).with_fields(fields),
+        line,
+        warnings,
+    ))
 }
 
 #[cfg(test)]

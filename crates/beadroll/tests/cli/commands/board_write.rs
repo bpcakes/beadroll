@@ -1,4 +1,5 @@
 mod hardening;
+mod options;
 mod publication;
 
 use std::path::Path;

@@ -3,7 +3,8 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
-use crate::cli::{visible, visible_multiline};
+use crate::cli::visible;
+use crate::commands::board::details::MessageView;
 use crate::commands::board::{BoardScope, Freshness, SkippedBoard, u64_value};
 use crate::commands::{Line, Reply, Tone};
 
@@ -70,6 +71,7 @@ fn payload_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
                 .with("mentions", mentions.clone())
                 .with_some("agent", agent.as_deref())
                 .with_some("project", project.as_deref());
+            fields = MessageView::full(body).with_fields(fields);
             return with_opt_reply_to(fields, reply_to.as_ref())
                 .with_some("priority", priority.map(|p| p.as_str()));
         }
@@ -118,6 +120,7 @@ fn payload_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
                 ..
             } = payload
             {
+                fields = MessageView::full(body).with_fields(fields);
                 with_opt_reply_to(
                     fields
                         .with("body", body.as_str())
@@ -234,7 +237,7 @@ fn push_event_lines(event: &WatchEvent, scope: BoardScope, lines: &mut Vec<Line>
                 .with(Tone::Who, format!("  {}", visible(author)))
                 .with(Tone::Dim, format!("  {}", event_time(*at_ms)));
             lines.push(header);
-            push_body_lines(body, lines);
+            MessageView::full(body).push_lines("  ", lines);
         }
         WatchEventPayload::Restore {
             id,
@@ -249,7 +252,7 @@ fn push_event_lines(event: &WatchEvent, scope: BoardScope, lines: &mut Vec<Line>
             header = with_opt_header(header, Tone::Dim, by.as_deref(), "restored by");
             header = with_opt_time(header, *at_ms);
             lines.push(header);
-            push_body_lines(body, lines);
+            MessageView::full(body).push_lines("  ", lines);
         }
         WatchEventPayload::Retract { .. }
         | WatchEventPayload::Status { .. }
@@ -347,12 +350,6 @@ fn with_opt_time(header: Line, at_ms: Option<u64>) -> Line {
     match at_ms {
         Some(ts) => header.with(Tone::Dim, format!("  {}", event_time(ts))),
         None => header,
-    }
-}
-
-fn push_body_lines(body: &str, lines: &mut Vec<Line>) {
-    for line in visible_multiline(body).split('\n') {
-        lines.push(Line::toned(Tone::Plain, "  ").with(Tone::Verbatim, line));
     }
 }
 

@@ -12,6 +12,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 use beadroll_store::{BoardIdentity, BoardIdentityMode};
 
+use super::details::MessageView;
 use super::preview::kind_tone;
 use super::requests::{RequestViewer, read_for_viewer};
 use super::{
@@ -19,7 +20,6 @@ use super::{
     ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id, fields,
     pull_for_read, select_board,
 };
-use crate::cli::visible_multiline;
 use crate::commands::{Failure, Line, Reply, Tone, counted};
 use list::{ThreadListQuery, render_thread_list};
 
@@ -445,13 +445,12 @@ fn render_message(
             .with("retracted_at", retracted_at)
             .with_some("retract_reason", head.reason.as_deref());
     } else {
-        let sanitized = visible_multiline(&msg.body);
-        for body_line in sanitized.split('\n') {
-            lines.push(Line::toned(Tone::Plain, "    ").with(Tone::Verbatim, body_line));
-        }
+        let view = MessageView::full(&msg.body);
+        view.push_lines("    ", lines);
         fields = fields
             .with("body", msg.body.as_str())
             .with("mentions", msg.mentions.clone());
+        fields = view.with_fields(fields);
     }
     fields.into_value()
 }

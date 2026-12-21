@@ -229,18 +229,8 @@ pub(crate) fn run(
                 warn_emitter.warn(warning);
             })
         }),
-        BoardCommand::Post => call.execute(|ctx| {
-            board::post(
-                ctx,
-                write_args::post(ns, &ctx.original.cwd, &ctx.detached.git)?,
-            )
-        }),
-        BoardCommand::Reply => call.execute(|ctx| {
-            board::reply(
-                ctx,
-                write_args::reply(ns, &ctx.original.cwd, &ctx.detached.git)?,
-            )
-        }),
+        BoardCommand::Post => call.execute(|ctx| board::post(ctx, write_args::post(ns, ctx)?)),
+        BoardCommand::Reply => call.execute(|ctx| board::reply(ctx, write_args::reply(ns, ctx)?)),
         BoardCommand::Ask => call.execute(|ctx| board::update_awaiting(ctx, write_args::ask(ns)?)),
         BoardCommand::Escalate => {
             call.execute(|ctx| board::update_awaiting(ctx, write_args::escalate(ns)?))
