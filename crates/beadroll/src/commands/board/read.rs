@@ -13,6 +13,7 @@ use beadroll_core::time::event_time;
 use beadroll_store::{BoardIdentity, BoardIdentityMode};
 
 use super::preview::kind_tone;
+use super::requests::{RequestViewer, read_for_viewer};
 use super::{
     BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
     ReadTarget, SelectedBoard, derive_identity, display_message_id, display_thread_id, fields,
@@ -50,18 +51,21 @@ pub(crate) fn read(
     let selected = select_board(ctx, args.board.as_deref())?;
     let show_viewer = args.as_handle.is_some()
         || (output == crate::commands::OutputMode::Json
-            && columns
-                .as_ref()
-                .is_some_and(|names| names.iter().any(|name| name == "awaiting_you")));
+            && columns.as_ref().is_some_and(|names| {
+                names
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "awaiting_you" | "requests"))
+            }));
     let (snap, viewer) = if show_viewer {
-        let (snap, identity) = read_for_caller(
+        let (snap, viewer) = read_for_viewer(
             ctx,
             &selected,
             args.pull,
             args.as_handle.as_deref(),
-            PullFallbackNotice::Detailed,
+            output,
+            columns.as_deref(),
         )?;
-        (snap, Some(identity.actor.name))
+        (snap, Some(viewer))
     } else {
         (
             pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed)?,
@@ -109,7 +113,7 @@ pub(crate) fn read(
             &snap,
             ThreadListQuery {
                 channel,
-                viewer: viewer.as_deref(),
+                viewer: viewer.as_ref(),
                 kinds: &args.kinds,
                 scope: args.scope,
                 limit: args.limit,
@@ -118,7 +122,7 @@ pub(crate) fn read(
     };
     let reply = match target {
         Some(TargetMatch::Thread(uid)) => {
-            render_single_thread(&selected.alias, &snap, uid, args.limit, viewer.as_deref())?
+            render_single_thread(&selected.alias, &snap, uid, args.limit, viewer.as_ref())?
                 .projected(columns, fields::THREAD.target)
         }
         Some(TargetMatch::Channel(channel)) => {
@@ -273,8 +277,12 @@ fn ambiguous_id_failure(
     )
 }
 
-fn mark_viewer(line: &mut Line, handles: &[String], viewer: Option<&str>) -> Option<bool> {
-    let viewer = viewer?;
+fn mark_viewer(
+    line: &mut Line,
+    handles: &[String],
+    viewer: Option<&RequestViewer>,
+) -> Option<bool> {
+    let viewer = viewer?.handle();
     let requested = handles.iter().any(|handle| handle == viewer);
     if requested {
         line.push(Tone::Warning, "  [awaiting you]");
@@ -302,7 +310,7 @@ fn render_single_thread(
     snap: &ReadSnapshot,
     uid: EventId,
     limit: Option<usize>,
-    viewer: Option<&str>,
+    viewer: Option<&RequestViewer>,
 ) -> Result<Reply, Failure> {
     let prefix = snap.binding.prefix.as_str();
     let projection = &snap.projection;
@@ -349,6 +357,7 @@ fn render_single_thread(
         lines.push(Line::from(format!("  Reason: {reason}")));
     }
 
+    let requests = viewer.map(|viewer| viewer.read_requests(snap, thread, Some(&mut lines)));
     for &msg_uid in shown_uids {
         let Some(msg) = projection.message(msg_uid) else {
             continue;
@@ -372,6 +381,7 @@ fn render_single_thread(
         .with("root_retracted", root_retracted)
         .with("awaiting", awaiting)
         .with_some("awaiting_you", awaiting_you)
+        .with_some("requests", requests)
         .with("messages", message_values)
         .with("total_messages", total_messages as i64)
         .with("has_more", has_more)

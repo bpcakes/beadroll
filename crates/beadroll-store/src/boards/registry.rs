@@ -15,8 +15,8 @@ use super::sweep::{has_retired_dirs, sweep_abandoned_staging_dirs, sweep_retired
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::{LockCreate, LockIdentity, LockedFile, OwnerLock, private_dir, reject_symlink_dir};
-use crate::layout;
 use crate::settings::Settings;
+use crate::{FileKey, layout};
 
 const REGISTRY_VERSION: u64 = 1;
 const MAX_ALIAS_BYTES: usize = 32;
@@ -265,14 +265,18 @@ impl BoardRegistry {
         let Some(obj) = read_regular_json(&path, MAX_REGISTRY_BYTES)? else {
             return Ok(Self::default());
         };
-        let version = require_u64(&obj, "version", &path)?;
+        Self::decode(obj, &path)
+    }
+
+    fn decode(obj: Object, path: &Path) -> Result<Self, Error> {
+        let version = require_u64(&obj, "version", path)?;
         if version != REGISTRY_VERSION {
             return Err(Error::Config(format!(
                 "{}: unsupported registry version {version}",
                 path.display()
             )));
         }
-        let handle = parse_optional_handle(&obj, "handle", &path)?;
+        let handle = parse_optional_handle(&obj, "handle", path)?;
         let default = match obj.get("default") {
             None | Some(Value::Null) => None,
             Some(Value::Str(s)) => Some(s.clone()),
@@ -291,7 +295,7 @@ impl BoardRegistry {
         };
         let mut boards = BTreeMap::new();
         for (alias, value) in boards_obj.iter() {
-            boards.insert(alias.clone(), parse_registry_entry(alias, value, &path)?);
+            boards.insert(alias.clone(), parse_registry_entry(alias, value, path)?);
         }
         let registry = Self {
             version,
@@ -304,6 +308,10 @@ impl BoardRegistry {
     }
 
     pub fn read_and_cleanup(settings: &Settings) -> Result<Self, Error> {
+        Self::read_selection(settings).map(|(registry, _)| registry)
+    }
+
+    pub fn read_selection(settings: &Settings) -> Result<(Self, Option<FileKey>), Error> {
         let boards_dir = settings.home()?.join(layout::BOARDS);
         match std::fs::symlink_metadata(&boards_dir) {
             Ok(meta) if meta.file_type().is_dir() => {}
@@ -313,7 +321,9 @@ impl BoardRegistry {
                     boards_dir.display()
                 )));
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok((Self::default(), None));
+            }
             Err(err) => return Err(IoError::at(&err, &boards_dir).into()),
         }
         if has_retired_dirs(&boards_dir) {
@@ -325,7 +335,18 @@ impl BoardRegistry {
                 drop(guard);
             }
         }
-        Self::read(&boards_dir)
+        let dir_fd = super::dir_io::open_existing_dir_nofollow(&boards_dir)?;
+        let path = boards_dir.join(layout::BOARD_REGISTRY);
+        let Some((obj, key)) = super::dir_io::read_keyed_json_at(
+            dir_fd,
+            std::ffi::OsStr::new(layout::BOARD_REGISTRY),
+            &path,
+            MAX_REGISTRY_BYTES,
+        )?
+        else {
+            return Ok((Self::default(), None));
+        };
+        Ok((Self::decode(obj, &path)?, Some(key)))
     }
 
     fn encode(&self) -> Result<Vec<u8>, Error> {

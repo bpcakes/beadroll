@@ -1,3 +1,5 @@
+mod requests;
+
 use beadroll_test_support::{Json, Sandbox, json_find};
 
 use super::board_fixture::BoardCli;
@@ -53,6 +55,8 @@ fn board_schema_lists_the_children_and_describes_field_targets() {
 
     for (name, key, field) in [
         ("pending", "items", "requesters"),
+        ("pending", "items", "requests"),
+        ("read", "threads", "requests"),
         ("inbox", "items", "priority"),
         ("channels", "channels", "open"),
         ("read", "threads", "replies"),
@@ -188,8 +192,10 @@ fn json_viewer_projection_has_no_effect_on_human_reads() {
         for actor in ["bob", "!!"] {
             let args = ["board", "read", target, "--local", "--actor", actor];
             let baseline = cli.run(args);
-            let projected = cli.run(args.into_iter().chain(["--fields", "awaiting_you"]));
-            assert_eq!(projected.assert_ok().stdout, baseline.assert_ok().stdout);
+            for field in ["awaiting_you", "requests"] {
+                let projected = cli.run(args.into_iter().chain(["--fields", field]));
+                assert_eq!(projected.assert_ok().stdout, baseline.assert_ok().stdout);
+            }
         }
     }
 }

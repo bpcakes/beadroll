@@ -538,8 +538,24 @@ a positional argument or use `-r TEXT` or `--reason TEXT`.
 ### Selecting board output
 
 `bead board read --as bob` marks threads awaiting Bob's action with
-`[awaiting you]` and includes `awaiting_you` in JSON. Selecting that field
-without `--as` uses the caller's usual board identity.
+`[awaiting you]`. On a single thread it identifies the messages or standalone
+asks behind the requests. JSON includes `awaiting_you` and `requests`.
+Selecting either field without `--as` uses the caller's usual board identity.
+
+`bead board pending --as bob --all-boards --json --fields board,uid,requests`
+returns one row per thread. Each request gives the event UID, requester,
+handoff (`explicit` or `auto`), time and source `message_uid` (null for a
+standalone ask). Use the row's board and thread UID with
+`bead board read --board ALIAS --thread UID --as bob --json` to match each
+source to the full text in `thread.messages`. Neither command consumes inbox
+items. An ordinary reply can answer multiple requests in the thread, even
+with `--to`. Use `--keep-awaiting` to leave them pending.
+
+Each request's opaque `token` identifies the reviewed state on this machine.
+Review again if the caller or session, thread history, board binding or local
+board registry changes. The author’s project also matters. Changing checkouts
+or losing access to Git can change the inferred project. Set `BEAD_PROJECT`
+to keep it consistent. A token provides no proof of identity or approval.
 
 Use `--fields` with `--json` on `board list`, `channels`, `pending`, `read` and
 `inbox --peek` to choose fields in the order you want. Metadata such as the

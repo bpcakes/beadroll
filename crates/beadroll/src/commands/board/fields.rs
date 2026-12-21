@@ -57,6 +57,7 @@ pub(crate) const PENDING: ProjectionSpec = ProjectionSpec::array_key(
         "earliest_at",
         "requesters",
         "handoffs",
+        "requests",
         "replies",
         "body",
         "author",
@@ -95,6 +96,7 @@ const COMMON: &[&str] = &[
     "root_retracted",
     "awaiting",
     "awaiting_you",
+    "requests",
 ];
 const SUMMARY: &[&str] = &["replies", "latest_at_ms", "latest_at", "author", "body"];
 const DETAIL: &[&str] = &["messages", "total_messages", "has_more", "status_reason"];

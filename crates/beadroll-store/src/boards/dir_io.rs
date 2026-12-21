@@ -8,6 +8,7 @@ use beadroll_core::json::{self, Object, Value};
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
+use crate::FileKey;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::{open_for_read_at, open_or_create_subdir_at, open_regular_at};
@@ -50,7 +51,7 @@ fn map_dir_open_error(dir: &Path, err: rustix::io::Errno) -> Error {
 }
 
 pub(super) fn read_regular_json(path: &Path, max_bytes: u64) -> Result<Option<Object>, Error> {
-    read_json_at(rustix::fs::CWD, path.as_os_str(), path, max_bytes)
+    Ok(read_keyed_json_at(rustix::fs::CWD, path.as_os_str(), path, max_bytes)?.map(|(obj, _)| obj))
 }
 
 pub(super) fn read_regular_json_at(
@@ -59,12 +60,13 @@ pub(super) fn read_regular_json_at(
     file_name: &str,
     max_bytes: u64,
 ) -> Result<Option<Object>, Error> {
-    read_json_at(
+    Ok(read_keyed_json_at(
         dir_fd,
         OsStr::new(file_name),
         &dir_path.join(file_name),
         max_bytes,
-    )
+    )?
+    .map(|(obj, _)| obj))
 }
 
 pub(super) fn read_bounded_regular_at(
@@ -75,13 +77,25 @@ pub(super) fn read_bounded_regular_at(
     non_regular: impl FnOnce() -> Error,
     oversized: impl FnOnce() -> Error,
 ) -> Result<Option<Vec<u8>>, Error> {
+    Ok(
+        read_keyed_regular_at(dir_fd, name, path, max_bytes, non_regular, oversized)?
+            .map(|(bytes, _)| bytes),
+    )
+}
+
+fn read_keyed_regular_at(
+    dir_fd: impl AsFd,
+    name: &OsStr,
+    path: &Path,
+    max_bytes: u64,
+    non_regular: impl FnOnce() -> Error,
+    oversized: impl FnOnce() -> Error,
+) -> Result<Option<(Vec<u8>, FileKey)>, Error> {
     let Some(file) = crate::fs::if_present(path, open_for_read_at(dir_fd, name))? else {
         return Ok(None);
     };
     let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
-    if !meta.file_type().is_file() {
-        return Err(non_regular());
-    }
+    let key = FileKey::of_meta(&meta).ok_or_else(non_regular)?;
     if meta.len() > max_bytes {
         return Err(oversized());
     }
@@ -92,16 +106,16 @@ pub(super) fn read_bounded_regular_at(
     if bytes.len() as u64 > max_bytes {
         return Err(oversized());
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, key)))
 }
 
-fn read_json_at(
+pub(super) fn read_keyed_json_at(
     dir_fd: impl AsFd,
     name: &OsStr,
     path: &Path,
     max_bytes: u64,
-) -> Result<Option<Object>, Error> {
-    let Some(bytes) = read_bounded_regular_at(
+) -> Result<Option<(Object, FileKey)>, Error> {
+    let Some((bytes, key)) = read_keyed_regular_at(
         dir_fd,
         name,
         path,
@@ -132,7 +146,7 @@ fn read_json_at(
     let parsed = json::parse_strict(&bytes)
         .map_err(|err| Error::Config(format!("{}: {err}", path.display())))?;
     match parsed.value {
-        Value::Object(obj) => Ok(Some(*obj)),
+        Value::Object(obj) => Ok(Some((*obj, key))),
         _ => Err(Error::Config(format!(
             "{} must hold a JSON object",
             path.display()

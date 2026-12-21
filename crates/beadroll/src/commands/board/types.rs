@@ -273,6 +273,7 @@ pub(crate) struct RetractArgs {
 }
 
 pub(crate) struct SelectedBoard {
+    pub(crate) registry_key: Option<beadroll_store::FileKey>,
     pub(crate) alias: String,
     pub(crate) entry: RegistryEntry,
     pub(crate) store: BoardStore,

@@ -22,6 +22,15 @@ pub enum HandoffKind {
     Auto,
 }
 
+impl HandoffKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionableTag {
     pub event_id: EventId,
