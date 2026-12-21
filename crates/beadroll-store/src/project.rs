@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::configuration::Configuration;
-use beadroll_git::{Cancel, Deadline, Fact};
+use beadroll_git::{Cancel, Deadline, Fact, Output};
 
 use crate::discover::origin_name;
 use crate::error::Error;
@@ -70,7 +70,7 @@ pub(crate) fn try_current_project_for_agent(
     original_settings: &Settings,
     deadline: Deadline,
     agent: Option<&str>,
-) -> Result<Option<String>, Error> {
+) -> Result<ResolvedProject, Error> {
     try_current_project_with(original_settings, deadline, agent, || {})
 }
 
@@ -82,7 +82,7 @@ fn current_project_with(
 ) -> Option<String> {
     try_current_project_with(original_settings, deadline, agent, after_resolve)
         .ok()
-        .flatten()
+        .and_then(|(slug, _)| slug)
 }
 
 fn try_current_project_with(
@@ -90,7 +90,7 @@ fn try_current_project_with(
     deadline: Deadline,
     agent: Option<&str>,
     after_resolve: impl FnOnce(),
-) -> Result<Option<String>, Error> {
+) -> Result<ResolvedProject, Error> {
     let bounded_env = original_settings.git.tighten_limits(deadline, None);
     bounded_env.check()?;
     let max_slug = match agent {
@@ -98,7 +98,7 @@ fn try_current_project_with(
         None => MAX_HANDLE_BYTES,
     };
     if max_slug == 0 {
-        return Ok(None);
+        return Ok((None, ProjectSource::Fixed));
     }
     let found = resolve_project(original_settings, &bounded_env, max_slug)?;
     after_resolve();
@@ -106,17 +106,62 @@ fn try_current_project_with(
     Ok(found)
 }
 
+fn project_override(settings: &Settings, max_slug: usize) -> Option<String> {
+    slugify_project(settings.var("BEAD_PROJECT")?.to_str()?, max_slug)
+}
+
+fn checkout_root(top: &Output) -> Option<PathBuf> {
+    if !top.success() {
+        return None;
+    }
+    let line = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+    if line.is_empty() {
+        return None;
+    }
+    let root = normalize_path(OsStr::from_bytes(line));
+    root.is_absolute().then_some(root)
+}
+
+fn configured_project(root: &Path, max_slug: usize) -> Option<String> {
+    let bytes = read_bounded_regular_file(&root.join(".beadroll.json"))?;
+    let config = Configuration::read(&bytes).ok()?;
+    slugify_project(config.project()?, max_slug)
+}
+
+pub(crate) type ResolvedProject = (Option<String>, ProjectSource);
+
+#[derive(Clone, Debug)]
+pub(crate) enum ProjectSource {
+    Fixed,
+    Unavailable,
+    Checkout {
+        root: PathBuf,
+        max_slug: usize,
+        configured: Option<String>,
+    },
+}
+
+impl ProjectSource {
+    pub(crate) fn unchanged(&self) -> bool {
+        match self {
+            Self::Fixed => true,
+            Self::Unavailable => false,
+            Self::Checkout {
+                root,
+                max_slug,
+                configured,
+            } => configured_project(root, *max_slug) == *configured,
+        }
+    }
+}
+
 fn resolve_project(
     original_settings: &Settings,
     bounded_env: &beadroll_git::Env,
     max_slug: usize,
-) -> Result<Option<String>, Error> {
-    if let Some(overridden) = original_settings
-        .var("BEAD_PROJECT")
-        .and_then(OsStr::to_str)
-        && let Some(slug) = slugify_project(overridden, max_slug)
-    {
-        return Ok(Some(slug));
+) -> Result<ResolvedProject, Error> {
+    if let Some(slug) = project_override(original_settings, max_slug) {
+        return Ok((Some(slug), ProjectSource::Fixed));
     }
     let fallback = match bounded_env.cancellation() {
         Some(_) => None,
@@ -137,33 +182,39 @@ fn resolve_project(
         }
         Err(_) => {
             bounded.check()?;
-            return Ok(None);
+            return Ok((None, ProjectSource::Unavailable));
         }
     };
     bounded.check()?;
-    if !top.success() {
-        return Ok(None);
-    }
-    let line = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
-    if line.is_empty() {
-        return Ok(None);
-    }
-    let root = normalize_path(OsStr::from_bytes(line));
-    if !root.is_absolute() {
-        return Ok(None);
-    }
-    let config_path: PathBuf = root.join(".beadroll.json");
-    if let Some(bytes) = read_bounded_regular_file(&config_path)
-        && let Ok(config) = Configuration::read(&bytes)
-        && let Some(project) = config.project()
-        && let Some(slug) = slugify_project(project, max_slug)
-    {
-        return Ok(Some(slug));
-    }
-    bounded.check()?;
+    let Some(root) = checkout_root(&top) else {
+        return Ok((None, ProjectSource::Fixed));
+    };
+    let configured = configured_project(&root, max_slug);
+    let slug = if let Some(slug) = &configured {
+        Some(slug.clone())
+    } else {
+        bounded.check()?;
+        fallback_project(original_settings, &root, origin_urls, max_slug)?
+    };
+    Ok((
+        slug,
+        ProjectSource::Checkout {
+            root,
+            max_slug,
+            configured,
+        },
+    ))
+}
+
+fn fallback_project(
+    original_settings: &Settings,
+    root: &Path,
+    origin_urls: Result<Output, beadroll_git::Error>,
+    max_slug: usize,
+) -> Result<Option<String>, Error> {
     if let Ok(ref output) = origin_urls
         && let Some(remote) = configured_url(output, b"origin")
-        && let Some(name) = origin_name(&remote.url, Some(&root), &original_settings.cwd)
+        && let Some(name) = origin_name(&remote.url, Some(root), &original_settings.cwd)
         && let Some(slug) = slugify_project(&name.to_string_lossy(), max_slug)
     {
         return Ok(Some(slug));

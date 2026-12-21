@@ -3,15 +3,22 @@ use std::time::Duration;
 
 use beadroll_core::board::{BoardCaller, BoardProjection};
 use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
 use beadroll_core::time::{MAX_MILLIS, event_time};
-use beadroll_store::{BoardSnoozes, BoardStore};
+use beadroll_git::Deadline;
+use beadroll_store::{
+    BoardBinding, BoardIdentity, BoardIdentityMode, BoardRegistryLock, BoardSnoozes, BoardStore,
+};
 use beadroll_sync::with_locked_board_projection;
 
 use super::read::{read_for_caller, resolve_thread_id_or_fail};
+use super::requests::read_for_review;
+use super::write::guard;
 use super::{
-    BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, SelectedBoard, SnoozeArgs,
-    display_thread_id, select_board, u64_value,
+    BoardCommandOutput, BoardContext, PullFallbackNotice, PullMode, READ_PULL_LOCK_TIMEOUT,
+    ReadSnapshot, SelectedBoard, SnoozeArgs, derive_identity, display_thread_id, select_board,
+    u64_value,
 };
 use crate::commands::{Failure, Line, Reply};
 
@@ -78,7 +85,7 @@ pub(super) fn reminders(
     }
 }
 
-fn deadline(now_ms: u64, duration: Duration) -> Result<u64, Failure> {
+pub(super) fn deadline(now_ms: u64, duration: Duration) -> Result<u64, Failure> {
     u64::try_from(duration.as_nanos().div_ceil(1_000_000))
         .ok()
         .and_then(|delta| now_ms.checked_add(delta))
@@ -103,44 +110,127 @@ fn reminder_failure(error: beadroll_store::Error) -> Failure {
 }
 
 pub(crate) fn snooze(ctx: &BoardContext, args: SnoozeArgs) -> Result<BoardCommandOutput, Failure> {
-    let board = select_board(ctx, args.board.as_deref())?;
+    update(ctx, args, Mode::Local)
+}
+
+pub(super) enum Mode<'a> {
+    Local,
+    Triage {
+        token: &'a str,
+        warn: &'a mut dyn FnMut(&Failure),
+    },
+}
+
+enum Review<'a> {
+    Local(EventId, Option<String>),
+    Triage(&'a str),
+}
+
+impl Review<'_> {
+    fn verify(
+        self,
+        board: &SelectedBoard,
+        binding: &BoardBinding,
+        identity: &BoardIdentity,
+        current: &BoardProjection,
+        thread_id: &str,
+    ) -> Result<EventId, Failure> {
+        match self {
+            Self::Triage(token) => {
+                let request =
+                    guard::request(board, current, binding, identity, thread_id, Some(token))?
+                        .ok_or_else(guard::changed)?;
+                if !identity.project_unchanged() {
+                    return Err(guard::changed());
+                }
+                Ok(request.thread.uid)
+            }
+            Self::Local(uid, fingerprint) => {
+                let current_uid = resolve_thread_id_or_fail(current, &binding.prefix, thread_id)?;
+                if current_uid != uid
+                    || BoardSnoozes::request_fingerprint(current, uid, identity.caller.handle())
+                        != fingerprint
+                {
+                    return Err(Failure::new(
+                        Code::ExpectationMismatch,
+                        "The pending request changed while updating its local snooze.",
+                    )
+                    .with_hint(
+                        "Refresh `bead board pending` and review the current request before retrying.",
+                    ));
+                }
+                Ok(uid)
+            }
+        }
+    }
+}
+
+fn prepare<'a>(
+    ctx: &BoardContext,
+    board: &SelectedBoard,
+    args: &SnoozeArgs,
+    mode: Mode<'a>,
+) -> Result<(ReadSnapshot, BoardIdentity, Review<'a>), Failure> {
+    if let Mode::Triage { token, warn } = mode {
+        let (mut snap, viewer) = read_for_review(ctx, board, args.as_handle.as_deref())?;
+        // A refresh may have archived a fork even if the request no longer matches.
+        for warning in snap.warnings.drain(..) {
+            warn(&warning);
+        }
+        return Ok((snap, viewer.identity, Review::Triage(token)));
+    }
     let (snap, identity) = read_for_caller(
         ctx,
-        &board,
+        board,
         PullMode::Local,
         args.as_handle.as_deref(),
         PullFallbackNotice::Detailed,
     )?;
     let uid = resolve_thread_id_or_fail(&snap.projection, &snap.binding.prefix, &args.thread_id)?;
-    let handle = identity.caller.handle();
-    let reviewed = BoardSnoozes::request_fingerprint(&snap.projection, uid, handle);
+    let fingerprint =
+        BoardSnoozes::request_fingerprint(&snap.projection, uid, identity.caller.handle());
+    Ok((snap, identity, Review::Local(uid, fingerprint)))
+}
+
+pub(super) fn update(
+    ctx: &BoardContext,
+    args: SnoozeArgs,
+    mode: Mode<'_>,
+) -> Result<BoardCommandOutput, Failure> {
+    let board = select_board(ctx, args.board.as_deref())?;
+    let (snap, identity, review) = prepare(ctx, &board, &args, mode)?;
     drop(snap.projection);
     ctx.detached.failpoints.hit("snooze.before-lock");
     let git = &ctx.detached.git;
-    let (id, changed, until) = with_locked_board_projection(
-        &board.store,
-        git.deadline(),
-        git.cancellation().map(Arc::as_ref),
-        |lock, current| {
+    let cancel = git.cancellation().map(Arc::as_ref);
+    let mut limit = git.deadline();
+    let (identity, registry) = if matches!(review, Review::Triage(_)) {
+        let current = derive_identity(
+            ctx,
+            &board,
+            snap.binding.replica,
+            args.as_handle.as_deref(),
+            BoardIdentityMode::Write,
+        )?;
+        if current != identity {
+            return Err(guard::changed());
+        }
+        limit = limit.min(Deadline::after(READ_PULL_LOCK_TIMEOUT));
+        let registry = BoardRegistryLock::acquire(&ctx.detached, limit, cancel)?;
+        (current, Some(registry))
+    } else {
+        (identity, None)
+    };
+    let handle = identity.caller.handle();
+    let (uid, id, changed, until) =
+        with_locked_board_projection(&board.store, limit, cancel, |lock, current| {
             if lock.binding() != &snap.binding {
                 return Err(Failure::new(
                     Code::Config,
                     "board binding changed. Refresh pending and retry",
                 ));
             }
-            let current_uid =
-                resolve_thread_id_or_fail(current, &snap.binding.prefix, &args.thread_id)?;
-            if current_uid != uid
-                || BoardSnoozes::request_fingerprint(current, uid, handle) != reviewed
-            {
-                return Err(Failure::new(
-                    Code::ExpectationMismatch,
-                    "The pending request changed while updating its local snooze.",
-                )
-                .with_hint(
-                    "Refresh `bead board pending` and review the current request before retrying.",
-                ));
-            }
+            let uid = review.verify(&board, &snap.binding, &identity, current, &args.thread_id)?;
             let now = ctx.detached.clock.real_ms();
             let until = args
                 .duration
@@ -150,12 +240,13 @@ pub(crate) fn snooze(ctx: &BoardContext, args: SnoozeArgs) -> Result<BoardComman
                 .update_snooze(current, &identity.caller, uid, now, until)
                 .map_err(reminder_failure)?;
             Ok((
+                uid,
                 display_thread_id(current, &snap.binding.prefix, uid),
                 changed,
                 until,
             ))
-        },
-    )?;
+        })?;
+    drop(registry);
     let message = match until {
         Some(ms) => format!(
             "Snoozed {id} locally for {handle} until {}.",
@@ -173,8 +264,8 @@ pub(crate) fn snooze(ctx: &BoardContext, args: SnoozeArgs) -> Result<BoardComman
         .with("snoozed_until_ms", until.map(u64_value))
         .with("snoozed_until", until.map(event_time))
         .into_value();
-    Ok(BoardCommandOutput::ok(Reply::new(
-        value,
-        vec![Line::from(message)],
-    )))
+    Ok(BoardCommandOutput::with_warnings(
+        Reply::new(value, vec![Line::from(message)]),
+        snap.warnings,
+    ))
 }

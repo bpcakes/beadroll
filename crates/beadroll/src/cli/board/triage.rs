@@ -1,4 +1,5 @@
 use std::io::{self, IsTerminal as _};
+use std::time::Duration;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
@@ -22,6 +23,7 @@ enum Action {
     Refresh,
     Quit,
     Send(Answer),
+    Snooze(Duration),
 }
 
 fn navigation(command: &str) -> Option<Action> {
@@ -76,37 +78,43 @@ pub(super) fn run(
                     format!("Request {} of {}", index + 1, items.len()),
                 ),
             );
-            match session.review(item, &review)? {
+            let action = session.review(item, &review)?;
+            let request = || {
+                review
+                    .request
+                    .ok_or_else(|| Failure::new(Code::Validation, "review only"))
+            };
+            let mut warned = false;
+            let output = match action {
                 Action::Skip => continue,
                 Action::Refresh => continue 'reload,
                 Action::Quit => return Ok(done("Triage ended.")),
-                Action::Send(answer) => {
-                    let Some(request) = review.request else {
-                        return Err(Failure::new(Code::Validation, "review only"));
-                    };
-                    let output = request.publish(ctx, answer)?;
-                    let Outcome::Structured(reply) = &output.outcome else {
-                        return Ok(output);
-                    };
-                    let warned = match &output.warnings {
-                        BoardWarnings::Failures(notices) => {
-                            for notice in notices {
-                                super::warn(notice, output_mode, colors.stderr);
-                            }
-                            !notices.is_empty()
-                        }
-                        BoardWarnings::Unpublished(message) => {
-                            super::warn_unpublished(message, output_mode, colors.stderr);
-                            true
-                        }
-                    };
-                    if session.receipt(&reply.lines)? == StreamWrite::Closed
-                        || warned
-                        || ctx.detached.git.check_cancel().is_err()
-                    {
-                        return Ok(done("Triage ended."));
+                Action::Send(answer) => request()?.publish(ctx, answer)?,
+                Action::Snooze(duration) => request()?.snooze(ctx, duration, |notice| {
+                    warnings.warn(notice);
+                    warned = true;
+                })?,
+            };
+            let Outcome::Structured(reply) = &output.outcome else {
+                return Ok(output);
+            };
+            warned |= match &output.warnings {
+                BoardWarnings::Failures(notices) => {
+                    for notice in notices {
+                        super::warn(notice, output_mode, colors.stderr);
                     }
+                    !notices.is_empty()
                 }
+                BoardWarnings::Unpublished(message) => {
+                    super::warn_unpublished(message, output_mode, colors.stderr);
+                    true
+                }
+            };
+            if session.receipt(&reply.lines)? == StreamWrite::Closed
+                || warned
+                || ctx.detached.git.check_cancel().is_err()
+            {
+                return Ok(done("Triage ended."));
             }
         }
         return Ok(done("Review complete."));
@@ -145,8 +153,9 @@ impl Session<'_> {
     fn review(&self, item: &Item, review: &Review<'_>) -> Result<Action, Failure> {
         let request = review.request.as_ref();
         let answer_help = match request {
-            Some(r) if r.options.is_empty() => "reply · ",
-            Some(_) => "Option number or choose KEY · ",
+            Some(r) if r.can_ack => "reply · ack · snooze 30m · ",
+            Some(r) if r.options.is_empty() => "reply · snooze 30m · ",
+            Some(_) => "Option number or choose KEY · snooze 30m · ",
             None => "",
         };
         let menu = Prompt::new(
@@ -162,6 +171,9 @@ impl Session<'_> {
             .chain(review.notices.iter().cloned());
         if let Some(action) = self.page(lines, &menu, PageMode::Required)? {
             return Ok(action);
+        }
+        if request.is_some() {
+            output::discard_pending_input()?;
         }
         loop {
             let Some(command) = self.ask(&menu)? else {
@@ -179,10 +191,36 @@ impl Session<'_> {
                 }
                 continue;
             }
+            let (verb, arg) = command
+                .split_once(char::is_whitespace)
+                .unwrap_or((command, ""));
             let Some(request) = request else {
+                if matches!(verb, "ack" | "snooze")
+                    && self.explain("Review only. Cannot acknowledge or snooze this request.")?
+                        == StreamWrite::Closed
+                {
+                    return Ok(Action::Quit);
+                }
                 continue;
             };
-            let answer = if request.options.is_empty() && command == "reply" {
+            if verb == "snooze" {
+                if let Some(action) = self.snooze(arg)? {
+                    return Ok(action);
+                }
+                continue;
+            }
+            let answer = if command == "ack" {
+                if !request.can_ack {
+                    if self.explain(
+                        "A receipt cannot answer a decision, approval or question with options.",
+                    )? == StreamWrite::Closed
+                    {
+                        return Ok(Action::Quit);
+                    }
+                    continue;
+                }
+                Answer::Ack
+            } else if request.options.is_empty() && command == "reply" {
                 let prompt = Prompt::new("One line, blank to cancel", "Reply > ", self.width());
                 let Some(body) = self.ask(&prompt)? else {
                     return Ok(Action::Quit);
@@ -215,6 +253,23 @@ impl Session<'_> {
         }
     }
 
+    fn snooze(&self, arg: &str) -> Result<Option<Action>, Failure> {
+        let message = match super::duration::parse(arg, "snooze") {
+            Ok(duration) if triage::valid_snooze_duration(self.ctx, duration) => {
+                return Ok(Some(match self.write(&[Line::from("Refreshing…")])? {
+                    StreamWrite::Closed => Action::Quit,
+                    StreamWrite::Written => Action::Snooze(duration),
+                }));
+            }
+            Ok(duration) if !duration.is_zero() => {
+                "The reminder is beyond the supported calendar. Use a shorter duration."
+            }
+            _ => "Use a positive duration such as snooze 30m or snooze 1h30m.",
+        };
+        let status = self.explain(message)?;
+        Ok((status == StreamWrite::Closed).then_some(Action::Quit))
+    }
+
     fn width(&self) -> usize {
         layout::width(self.ctx.original.var("COLUMNS")).unwrap_or(80)
     }
@@ -231,10 +286,15 @@ impl Session<'_> {
         output::write_batch(&self.ctx.detached.git, text)
     }
 
+    fn explain(&self, message: &str) -> Result<StreamWrite, Failure> {
+        let rows = wrap_line(Line::toned(Tone::Warning, message), self.width()).collect::<Vec<_>>();
+        self.write(&rows)
+    }
+
     fn receipt(&self, lines: &[Line]) -> Result<StreamWrite, Failure> {
         let rows: Vec<_> = wrap(lines.iter().cloned(), self.width()).collect();
         let text = paint::render_all(&rows, self.colors.stdout);
-        // The reply is durable. Finish this write once before honoring cancellation.
+        // The action is durable. Finish this write once before honoring cancellation.
         self.ctx.detached.failpoints.hit("triage.before-receipt");
         match output::emit(&text, output::Stream::Stdout) {
             Ok(()) => Ok(StreamWrite::Written),

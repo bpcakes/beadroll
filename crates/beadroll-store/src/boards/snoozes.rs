@@ -10,8 +10,8 @@ use beadroll_core::time::MAX_MILLIS;
 use sha2::{Digest as _, Sha256};
 
 use super::io::{
-    encode_u64, open_existing_dir_nofollow, read_regular_json_at, require_str, require_u64,
-    write_existing_atomic,
+    PreparedBoardFile, encode_u64, open_existing_dir_nofollow, read_regular_json_at, require_str,
+    require_u64,
 };
 use super::{BoardStore, BoardWsLock};
 use crate::{Error, layout};
@@ -147,13 +147,17 @@ impl BoardWsLock<'_> {
             entries.insert(key, reminder);
         }
         let bytes = encode(self.store(), entries)?;
-        write_existing_atomic(
+        let settings = &self.workspace().settings;
+        let failpoints = &settings.failpoints;
+        let prepared = PreparedBoardFile::prepare(
             self.store().dir(),
             layout::BOARD_SNOOZES,
             &bytes,
             MAX_BYTES,
-            &self.workspace().settings.failpoints,
+            failpoints,
         )?;
+        settings.git.check_cancel()?;
+        prepared.commit_rename(failpoints)?.flush(failpoints)?;
         Ok(changed)
     }
 }

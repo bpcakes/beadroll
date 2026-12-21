@@ -114,7 +114,7 @@ fn review_failure(alias: &str, error: beadroll_sync::Error) -> Failure {
     failure.raw = None;
     let hint = failure.hint().map(redact_urls_in_text).unwrap_or_else(|| {
         format!(
-            "Run `bead board sync --board {alias}` and review the current request before replying."
+            "Run `bead board sync --board {alias}` and review the current request before retrying."
         )
     });
     failure.with_hint(hint)

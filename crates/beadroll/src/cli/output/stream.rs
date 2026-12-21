@@ -318,10 +318,14 @@ pub(crate) fn confirm(env: &Env, review: String, question: &str) -> Result<Optio
         return Ok(None);
     }
     drop(writer);
-    // A pasted answer or a previous command must not confirm an unseen selection.
-    rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)
-        .map_err(|error| beadroll_git::IoError::bare(&io::Error::from(error)))?;
+    discard_pending_input()?;
     Ok(prompt(env, question.to_owned())?.map(|answer| answer == "yes"))
+}
+
+// Input queued before review must not act on an unseen selection.
+pub(crate) fn discard_pending_input() -> Result<(), Failure> {
+    rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)
+        .map_err(|error| Failure::from(beadroll_git::IoError::bare(&io::Error::from(error))))
 }
 
 pub(crate) fn prompt(env: &Env, text: String) -> Result<Option<String>, Failure> {

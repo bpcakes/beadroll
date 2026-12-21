@@ -2,7 +2,7 @@ use beadroll_test_support::{json_find, json_ids};
 
 use super::*;
 
-fn routine(cli: &BoardCli<'_>) -> String {
+pub(super) fn routine(cli: &BoardCli<'_>) -> String {
     json_id(&cli.expect_json([
         "board",
         "post",

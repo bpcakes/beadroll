@@ -406,7 +406,7 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 30] = [
     )
     .json_help("use bead board pending --json and bead board read --thread ID --json for scripts")
     .epilog(&[crate::cli::layout::Block::Text(
-        "Choose a numbered option or reply to an ordinary request. Review the thread, skip, refresh or quit at any time. Only an explicit yes sends a public reply. Your inbox stays unread.",
+        "Choose a numbered option, type reply or use ack for a routine request. Only an explicit yes sends a public reply. Type snooze 30m to refresh the request and save a local reminder. Use thread, skip, refresh or quit to navigate. --local is read-only. Your inbox stays unread.",
     )]),
     sub(
         BoardCommand::Snooze,

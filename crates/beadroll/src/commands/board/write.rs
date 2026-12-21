@@ -3,6 +3,7 @@ mod awaiting;
 mod choice;
 pub(super) mod guard;
 pub(crate) use ack::ack;
+pub(super) use ack::{RECEIPT, requires_decision};
 pub(crate) use awaiting::update_awaiting;
 pub(crate) use choice::{choose, review_choice};
 pub(crate) use guard::reviewed_reply;

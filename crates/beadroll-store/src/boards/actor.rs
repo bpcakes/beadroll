@@ -8,7 +8,10 @@ use beadroll_git::{Cancel, Deadline, Env};
 
 use crate::actor::{detect_harness_env, select_harness};
 use crate::error::Error;
-use crate::project::{MAX_HANDLE_BYTES, slugify_project, try_current_project_for_agent};
+use crate::project::{
+    MAX_HANDLE_BYTES, ProjectSource, ResolvedProject, slugify_project,
+    try_current_project_for_agent,
+};
 use crate::settings::Settings;
 
 const MAX_AGENT_PREFIX_BYTES: usize = MAX_HANDLE_BYTES - 9;
@@ -44,12 +47,29 @@ pub struct BoardActorOptions<'a> {
     pub explicit_project: Option<&'a str>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct BoardIdentity {
     pub actor: ActorMeta,
     pub caller: BoardCaller,
     pub project: Option<String>,
+    project_source: ProjectSource,
 }
+
+impl BoardIdentity {
+    /// Recheck the checkout config observed during identity resolution without running Git.
+    pub fn project_unchanged(&self) -> bool {
+        self.project_source.unchanged()
+    }
+}
+
+// Reads can reuse the same project slug without probing its source again.
+impl PartialEq for BoardIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.actor == other.actor && self.caller == other.caller && self.project == other.project
+    }
+}
+
+impl Eq for BoardIdentity {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExplicitSource {
@@ -96,7 +116,7 @@ pub fn derive_board_actor(
 
     if let Some((source, raw_explicit)) = explicit {
         let handle = resolve_explicit_handle(source, raw_explicit, options.mode)?;
-        let project =
+        let (project, project_source) =
             resolve_best_effort_project(&effective_settings, options.explicit_project, None)?;
         let caller = BoardCaller::by_handle(handle.clone()).ok_or_else(|| {
             Error::Config(format!("invalid board handle {handle:?}; pass --as HANDLE"))
@@ -110,6 +130,7 @@ pub fn derive_board_actor(
             },
             caller,
             project,
+            project_source,
         });
     }
 
@@ -123,7 +144,8 @@ pub fn derive_board_actor(
     }
 
     let handle = resolve_human_default_handle(&effective_settings, options)?;
-    let project = resolve_best_effort_project(&effective_settings, options.explicit_project, None)?;
+    let (project, project_source) =
+        resolve_best_effort_project(&effective_settings, options.explicit_project, None)?;
     let caller = BoardCaller::by_handle(handle.clone()).ok_or_else(|| {
         Error::Config(format!("invalid board handle {handle:?}; pass --as HANDLE"))
     })?;
@@ -136,6 +158,7 @@ pub fn derive_board_actor(
         },
         caller,
         project,
+        project_source,
     })
 }
 
@@ -145,7 +168,8 @@ fn derive_agent_identity(
     agent: String,
     detected_thread: Option<String>,
 ) -> Result<BoardIdentity, Error> {
-    let project = resolve_agent_project(settings, options.explicit_project, &agent)?;
+    let (project, project_source) =
+        resolve_agent_project(settings, options.explicit_project, &agent)?;
     let handle = match project.as_deref() {
         Some(slug) => {
             let candidate = format!("{agent}-{slug}");
@@ -182,6 +206,7 @@ fn derive_agent_identity(
         },
         caller,
         project,
+        project_source,
     })
 }
 
@@ -365,11 +390,11 @@ fn resolve_agent_project(
     settings: &Settings,
     explicit_project: Option<&str>,
     agent: &str,
-) -> Result<Option<String>, Error> {
+) -> Result<ResolvedProject, Error> {
     settings.git.check()?;
     let max_slug = MAX_HANDLE_BYTES.saturating_sub(agent.len().saturating_add(1));
     if let Some(explicit) = explicit_project {
-        return Ok(slugify_project(explicit, max_slug));
+        return Ok((slugify_project(explicit, max_slug), ProjectSource::Fixed));
     }
     // Agent handle derivation depends on the project slug: propagate both cancellation and
     // deadline expiry rather than silently falling back to <agent>-<store_replica>.
@@ -380,19 +405,19 @@ fn resolve_best_effort_project(
     settings: &Settings,
     explicit_project: Option<&str>,
     agent: Option<&str>,
-) -> Result<Option<String>, Error> {
+) -> Result<ResolvedProject, Error> {
     settings.git.check_cancel()?;
     let max_slug = match agent {
         Some(agent) => MAX_HANDLE_BYTES.saturating_sub(agent.len().saturating_add(1)),
         None => MAX_HANDLE_BYTES,
     };
     if let Some(explicit) = explicit_project {
-        return Ok(slugify_project(explicit, max_slug));
+        return Ok((slugify_project(explicit, max_slug), ProjectSource::Fixed));
     }
     match try_current_project_for_agent(settings, settings.git.deadline(), agent) {
         Ok(found) => Ok(found),
         Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(Error::Timeout) => Ok(None),
+        Err(Error::Timeout) => Ok((None, ProjectSource::Unavailable)),
         Err(err) => Err(err),
     }
 }

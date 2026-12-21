@@ -1,7 +1,7 @@
 use super::{BoardCli, CONFIRM, MENU, Terminal, count, json_id, question, remote_ref_oid, triage};
 
 fn check_read_only(tty: &mut Terminal) {
-    for input in ["1\n", "reply\n"] {
+    for input in ["1\n", "reply\n", "ack\n", "snooze 30m\n"] {
         tty.send(input);
         let text = tty.until(MENU);
         assert!(!text.contains(CONFIRM), "{text:?}");
