@@ -13,6 +13,7 @@ pub(super) struct RequestHistory<'a> {
     projection: &'a BoardProjection,
     thread: &'a BoardThread,
     changed_replies: Vec<&'a AwaitOpRecord>,
+    mismatched: BTreeSet<EventId>,
     changes: Vec<(EventId, RetractState)>,
     change_counts: BTreeMap<EventId, u64>,
 }
@@ -54,7 +55,7 @@ impl<'a> RequestHistory<'a> {
         for &(uid, _) in &changes {
             *change_counts.entry(uid).or_default() += 1;
         }
-        let changed_replies = thread
+        let mut changed_replies: Vec<_> = thread
             .await_ops
             .iter()
             .filter(|op| {
@@ -62,10 +63,18 @@ impl<'a> RequestHistory<'a> {
                     && change_counts.contains_key(&op.event_id)
             })
             .collect();
+        let mismatched = if changed_replies.is_empty() {
+            BTreeSet::new()
+        } else {
+            let ids = projection.mismatched_answers(thread);
+            changed_replies.retain(|op| !ids.contains(&op.event_id));
+            ids
+        };
         Some(Self {
             projection,
             thread,
             changed_replies,
+            mismatched,
             changes,
             change_counts,
         })
@@ -165,7 +174,8 @@ impl<'a> RequestHistory<'a> {
     fn return_restorations(&self, handle: &str, answer: &ActionableTag) -> Option<u64> {
         let ancestry = self.projection.ancestry();
         let relevant = |op: &AwaitOpRecord| {
-            ancestry.reaches(answer.event_id, op.event_id)
+            !self.mismatched.contains(&op.event_id)
+                && ancestry.reaches(answer.event_id, op.event_id)
                 && (asks_for(op, handle, &answer.by) || removes_ask(op, &answer.by))
         };
         let changing: BTreeSet<_> = self

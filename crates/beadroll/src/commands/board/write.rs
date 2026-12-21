@@ -1,4 +1,8 @@
 mod awaiting;
+mod choice;
+mod guard;
+pub(crate) use choice::{choose, review_choice};
+pub(crate) use guard::reviewed_reply;
 
 use std::ffi::OsStr;
 
@@ -98,6 +102,7 @@ pub(super) fn execute_board_write<T>(
         &BoardProjection,
         &BoardBinding,
         &BoardIdentity,
+        &SelectedBoard,
     ) -> Result<BoardTxPlan<T>, Failure>,
 ) -> Result<ExecutedBoardWrite<T>, Failure> {
     let selected = select_board(ctx, board_flag)?;
@@ -117,7 +122,7 @@ pub(super) fn execute_board_write<T>(
                 if binding.replica != replica {
                     return Err(WriteFailure::ReplicaChanged(binding.replica));
                 }
-                build(proj, binding, &identity).map_err(WriteFailure::Command)
+                build(proj, binding, &identity, &selected).map_err(WriteFailure::Command)
             },
         );
         match result {
@@ -264,7 +269,7 @@ pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOut
         args.board.as_deref(),
         args.as_handle.as_deref(),
         args.write_mode,
-        |_, _, _| {
+        |_, _, _, _| {
             Ok(BoardTxPlan::Emit {
                 op: BoardOp::ThreadOpen {
                     channel: channel.clone(),
@@ -384,7 +389,7 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
         args.board.as_deref(),
         args.as_handle.as_deref(),
         args.write_mode,
-        |proj, binding, identity| {
+        |proj, binding, identity, _| {
             plan_reply_in_tx(
                 proj,
                 binding.prefix.as_str(),
@@ -400,6 +405,15 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
         },
     )?;
 
+    finish_reply(executed, |fields| {
+        MessageView::full(&args.body).with_fields(fields)
+    })
+}
+
+fn finish_reply(
+    executed: ExecutedBoardWrite<PlannedReply>,
+    attach: impl FnOnce(Fields) -> Fields,
+) -> Result<BoardCommandOutput, Failure> {
     let (fields, line) = emitted_message(&executed.outcome)?;
     let warnings = executed.warnings();
     let planned = executed.outcome.value;
@@ -428,11 +442,7 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    Ok(message_reply(
-        MessageView::full(&args.body).with_fields(fields),
-        line,
-        warnings,
-    ))
+    Ok(message_reply(attach(fields), line, warnings))
 }
 
 #[cfg(test)]

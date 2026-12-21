@@ -49,15 +49,18 @@ pub(crate) use read::read;
 pub(crate) use search::{SearchArgs, search};
 pub(crate) use snooze::{PendingCounts, snooze};
 pub(crate) use types::{
-    AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs,
-    FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs,
-    LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PendingView, PostArgs,
-    PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs,
-    RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard, SnoozeArgs,
-    StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
+    AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ChoiceArgs,
+    ConfigArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs,
+    LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PendingView,
+    PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget,
+    RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
+    SnoozeArgs, StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
-pub(crate) use write::{post, reply, update_awaiting, validate_ask_handles, validate_post_channel};
+pub(crate) use write::{
+    choose, post, reply, review_choice, reviewed_reply, update_awaiting, validate_ask_handles,
+    validate_post_channel,
+};
 
 use super::{ExitKind, Failure, Line, Outcome, Reply, Streamed};
 
@@ -212,6 +215,7 @@ pub(crate) fn select_board(
     let Some(entry) = registry.boards.get(&alias).cloned() else {
         return Err(not_joined_alias(&alias, &registry));
     };
+    ctx.detached.failpoints.hit("board.before-open");
     let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
     Ok(SelectedBoard {
         alias,

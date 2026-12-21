@@ -82,13 +82,8 @@ pub(super) fn validate_thread_messages(
         }
 
         validate_thread_roles(uid, thread, root_msg, messages, ancestry, &mut roles)?;
-        let retracted: BTreeSet<EventId> = thread
-            .message_order
-            .iter()
-            .copied()
-            .filter(|id| messages.get(id).is_some_and(BoardMessage::is_retracted))
-            .collect();
-        if recompute_awaiting(&thread.await_ops, &retracted, ancestry) != thread.awaiting {
+        let excluded = thread.excluded_await_ops(messages);
+        if recompute_awaiting(&thread.await_ops, &excluded, ancestry) != thread.awaiting {
             return Err(Unreadable("board awaiting mismatch"));
         }
     }

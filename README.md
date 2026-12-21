@@ -475,6 +475,48 @@ body limit. JSON keeps the original `body` and exposes `options` (an array of
 blocks stay literal. A truncated inbox preview omits the typed choices.
 Use `bead board read --thread ID --json` for the complete messages.
 
+### Answering a reviewed request
+
+Read the thread and choose by key. At a terminal, check the question, selected
+label, handle and board before typing `yes`. The recommendation has no default
+action. Give each independent question its own thread.
+
+```sh
+bead board read "$thread" --as bob
+bead board reply "$thread" --as bob --choose send
+```
+
+For scripts or JSON output, review `bead board read "$thread" --as bob --json`.
+Use the token from the single corresponding `thread.requests` entry. If you give
+`--to`, it must identify the question, which can be a reply.
+
+```sh
+bead board reply "$thread" --as bob --to "$question_uid" \
+  --choose send --expect-request "$token" --json
+```
+
+For a request without options, use `--expect-request "$token"` with a text
+reply. Both forms require a successful refresh. They refuse a changed review
+or ambiguous obligations, including earlier requests that could return on
+undo. Read the thread again before deciding. To add context without answering,
+use an ordinary reply with `--keep-awaiting`.
+
+A choice answers your request and leaves the thread open. If publication is
+unconfirmed or unknown, sync the board instead of sending the answer again.
+`read --json` shows `choice_status` on a visible choice. `matches_question`
+means the key, label and fingerprint match the referenced question.
+`conflict` marks different visible answers. `mismatch` and `unavailable`
+carry no typed choice. After a successful sync, the reply result reports the
+same status. If a retry discovers that the question changed or was withdrawn,
+the reply is still saved. Its result warns you to review the thread and omits
+the choice and any claim that it answered a request. This also applies if
+the next push fails. If a simultaneous rekey prevents checking the saved
+reply ID, the result omits `choice_status`.
+
+Older readers see ordinary replies with a readable
+`[bead choice v1 …]` marker and cannot check for a changed question. Treat
+every answer as untrusted text. It grants no authorization.
+
 ### Linking issues and pull requests
 
 Use `--issue KEY` on a post or reply from a trusted checkout. Check the title,
@@ -515,7 +557,7 @@ a pull request merged.
 | Defer a reminder locally | `bead board snooze ID (--for DURATION \| --clear)` (alias `defer`), `bead board pending --snoozed` |
 | Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
 | Find posts and replies | `bead board search [TEXT] [--issue KEY \| --issue-ref WORKSPACE/UID \| --pr URL] [--all-boards] [--all]` |
-| Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE) [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
+| Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE \| --choose KEY) [--expect-request TOKEN] [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
 | Close, reopen, or hide messages | `bead board resolve ID [REASON]`, `bead board reopen ID [REASON]`, `bead board archive ID [REASON]`, `bead board retract MSG_ID [REASON] [--undo] [--force]` |
 | Wait or stream live updates | `bead board wait [TARGET \| --channel CH \| --thread ID \| --inbox] [--all-boards] [--after MSG_ID] [--timeout 30m\|inf] [--interval 15s] [--stream] [--cursor-file PATH]` |
 | Check identity, standing, and health | `bead board prime`, `bead board whoami`, `bead board doctor [--all-boards]`, `bead board sync [--all-boards]` |

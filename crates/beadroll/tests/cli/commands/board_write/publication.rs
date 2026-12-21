@@ -7,7 +7,7 @@ use rustix::process::Signal;
 use super::super::board_fixture::{BoardCli, interrupt_board_during_git, make_ps_stub};
 use super::init_board_env;
 
-fn assert_publication_warning(
+pub(super) fn assert_publication_warning(
     run: &beadroll_test_support::Run,
     expected_publication: &str,
     expected_code: &str,

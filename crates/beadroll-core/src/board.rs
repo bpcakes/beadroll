@@ -2,6 +2,7 @@ pub mod ancestry;
 mod apply;
 pub mod awaiting;
 mod batch;
+pub mod choice;
 pub mod cursor;
 pub mod details;
 pub mod digest;
@@ -30,6 +31,8 @@ mod tests_admission;
 mod tests_awaiting;
 #[cfg(test)]
 mod tests_awaiting_scale;
+#[cfg(test)]
+mod tests_choice;
 #[cfg(test)]
 mod tests_details;
 #[cfg(test)]

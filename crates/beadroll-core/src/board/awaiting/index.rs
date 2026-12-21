@@ -39,10 +39,17 @@ pub(super) struct AwaitIndex<'a> {
     pub(super) explicit_add_groups: Vec<ExplicitAddGroup<'a>>,
 }
 
-pub(super) fn index_live_ops<'a>(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AwaitScope {
+    Current,
+    PotentialReturns,
+}
+
+pub(super) fn index_ops<'a>(
     ops: &'a [AwaitOpRecord],
-    retracted_messages: &BTreeSet<EventId>,
+    excluded: &BTreeSet<EventId>,
     ancestry: &BoardAncestry,
+    scope: AwaitScope,
 ) -> AwaitIndex<'a> {
     let mut global_by_chain: ChainList<EventId> = BTreeMap::new();
     let mut replace_by_chain: ChainList<(EventId, &'a [String])> = BTreeMap::new();
@@ -52,7 +59,7 @@ pub(super) fn index_live_ops<'a>(
     let mut explicit_add_groups: Vec<ExplicitAddGroup<'a>> = Vec::new();
 
     for op in ops {
-        if retracted_messages.contains(&op.event_id) {
+        if excluded.contains(&op.event_id) {
             continue;
         }
         let Some(node) = ancestry.get(op.event_id) else {
@@ -68,7 +75,7 @@ pub(super) fn index_live_ops<'a>(
                 await_add,
                 await_clear,
             } => {
-                if await_clear.is_clear() {
+                if scope == AwaitScope::Current && await_clear.is_clear() {
                     global_by_chain
                         .entry(chain)
                         .or_default()
@@ -83,7 +90,7 @@ pub(super) fn index_live_ops<'a>(
                             .or_default()
                             .push((pos, op));
                     }
-                    if answer.includes_auto() {
+                    if scope == AwaitScope::Current && answer.includes_auto() {
                         record_chain_tip(
                             auto_answers.entry(op.actor.name.as_str()).or_default(),
                             chain,

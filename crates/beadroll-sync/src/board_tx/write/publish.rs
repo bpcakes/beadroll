@@ -1,3 +1,4 @@
+use beadroll_core::board::choice::ChoiceReport;
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::Deadline;
@@ -19,9 +20,17 @@ impl BoardWriteTarget<'_> {
         self,
         seeded: Option<SeededTip>,
         deadline: Deadline,
+        observe: impl FnMut(&BoardBinding, Option<&BoardValidated>),
     ) -> Result<BoardExchangeOutcome<BoardValidated>, Box<BoardExchangeFailure>> {
         let mut validator = BoardStateValidator::for_alias(self.alias);
-        exchange_board_for(self.store, self.alias, &mut validator, seeded, deadline)
+        exchange_board_for(
+            self.store,
+            self.alias,
+            &mut validator,
+            seeded,
+            deadline,
+            observe,
+        )
     }
 }
 
@@ -34,6 +43,7 @@ pub(super) fn finish_noop<T>(
 ) -> BoardWriteOutcome<T> {
     let mut outcome = BoardWriteOutcome {
         value: output,
+        synced_choice: None,
         event_id: None,
         short_id: None,
         checkpoints: Vec::new(),
@@ -58,7 +68,7 @@ pub(super) fn finish_noop<T>(
         return outcome;
     }
     // A prior offline write may still need publishing even when this command was a no-op.
-    match target.exchange(req.seeded, req.effective_deadline) {
+    match target.exchange(req.seeded, req.effective_deadline, |_, _| {}) {
         Ok(ex) => {
             push_exchange_warnings(&mut outcome.warnings, ex.warnings, Code::Io);
             outcome.publication = ex.publication;
@@ -88,6 +98,7 @@ fn unconfirmed_append_outcome<T>(
 ) -> BoardWriteOutcome<T> {
     BoardWriteOutcome {
         value: output,
+        synced_choice: None,
         event_id: Some(appended.event_id),
         short_id: appended.short_id,
         checkpoints: appended.checkpoints,
@@ -126,7 +137,23 @@ pub(super) fn publish_after_append<T>(
         return unconfirmed_append_outcome(output, appended, warnings, Some(err));
     }
 
-    match target.exchange(seeded, effective_deadline) {
+    if mode == BoardWriteMode::RequirePull {
+        target
+            .store
+            .workspace()
+            .settings
+            .failpoints
+            .hit("board.before-required-exchange");
+    }
+    let mut synced_choice = None;
+    let exchanged = target.exchange(seeded, effective_deadline, |binding, state| {
+        synced_choice = state
+            .filter(|_| {
+                mode == BoardWriteMode::RequirePull && binding.replica == appended.binding.replica
+            })
+            .and_then(|state| observed_choice(state, appended.event_id));
+    });
+    match exchanged {
         Ok(ex) => {
             push_exchange_warnings(&mut warnings, ex.warnings, Code::Io);
             let same_replica = ex.binding.replica == appended.binding.replica;
@@ -162,6 +189,7 @@ pub(super) fn publish_after_append<T>(
                 .or(appended.short_id);
             BoardWriteOutcome {
                 value: output,
+                synced_choice,
                 event_id: Some(appended.event_id),
                 short_id: synced_short_id,
                 checkpoints: appended.checkpoints,
@@ -171,15 +199,27 @@ pub(super) fn publish_after_append<T>(
                 publish_error: None,
             }
         }
-        Err(fail) => failed_publish_outcome(output, appended, warnings, *fail),
+        Err(fail) => failed_publish_outcome(output, appended, warnings, *fail, synced_choice),
     }
+}
+
+fn observed_choice(state: &BoardValidated, id: EventId) -> Option<ChoiceReport> {
+    let projection = state.projection();
+    let message = projection.message(id)?;
+    message.reply_to?;
+    if message.is_retracted() {
+        return Some(ChoiceReport::Unavailable);
+    }
+    let thread = projection.thread(message.thread_uid)?;
+    projection.choices(thread).remove(&id)
 }
 
 fn failed_publish_outcome<T>(
     output: T,
     appended: AppendedMeta,
     mut warnings: Vec<BoardWriteWarning>,
-    fail: crate::board_sync::BoardExchangeFailure,
+    fail: BoardExchangeFailure,
+    synced_choice: Option<ChoiceReport>,
 ) -> BoardWriteOutcome<T> {
     push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
     let same_replica = fail
@@ -205,6 +245,7 @@ fn failed_publish_outcome<T>(
     // ID so callers fall back to the unambiguous full UUID rather than a potentially ambiguous ID.
     BoardWriteOutcome {
         value: output,
+        synced_choice,
         event_id: Some(appended.event_id),
         short_id: None,
         checkpoints: appended.checkpoints,

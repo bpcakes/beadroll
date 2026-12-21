@@ -1,4 +1,6 @@
+mod choices;
 mod list;
+use beadroll_core::board::choice::ChoiceReport;
 
 use std::ffi::{OsStr, OsString};
 
@@ -313,7 +315,7 @@ fn limit_notice(remaining: usize, one: &str, many: &str) -> Line {
     Line::from(format!("{remaining} not shown (--limit 0 shows all)"))
 }
 
-fn render_single_thread(
+pub(super) fn render_single_thread(
     alias: &str,
     snap: &ReadSnapshot,
     uid: EventId,
@@ -367,12 +369,18 @@ fn render_single_thread(
     }
 
     let requests = viewer.map(|viewer| viewer.read_requests(snap, thread, Some(&mut lines)));
+    let choices = projection.choices(thread);
     for &msg_uid in shown_uids {
         let Some(msg) = projection.message(msg_uid) else {
             continue;
         };
         message_values.push(render_message(
-            projection, prefix, msg, resolver, &mut lines,
+            projection,
+            prefix,
+            msg,
+            resolver,
+            choices.get(&msg_uid),
+            &mut lines,
         ));
     }
     if has_more {
@@ -411,6 +419,7 @@ fn render_message(
     prefix: &str,
     msg: &BoardMessage,
     resolver: Option<&LinkResolver<'_>>,
+    choice: Option<&ChoiceReport>,
     lines: &mut Vec<Line>,
 ) -> Value {
     let id = display_message_id(projection, prefix, msg.uid);
@@ -458,7 +467,11 @@ fn render_message(
             .with_some("retract_reason", head.reason.as_deref());
     } else {
         let view = MessageView::full(&msg.body).checking(resolver);
-        view.push_lines("    ", lines);
+        if let Some(report) = choice {
+            choices::present(report, &msg.body, &mut fields, lines);
+        } else {
+            view.push_lines("    ", lines);
+        }
         fields = fields
             .with("body", msg.body.as_str())
             .with("mentions", msg.mentions.clone());

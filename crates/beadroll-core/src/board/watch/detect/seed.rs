@@ -303,7 +303,8 @@ fn seed_inbox_thread_state(
             .filter(|op| !is_unseen_event(cursor, coverage, thread.uid, op.event_id))
             .cloned()
             .collect();
-        let seen_awaiting = recompute_awaiting(&seen_ops, &state.retracted_messages, ancestry);
+        let excluded = thread.excluded_await_ops(projection.messages());
+        let seen_awaiting = recompute_awaiting(&seen_ops, &excluded, ancestry);
         let seen_frontier = maximal_ids(ancestry, seen_ops.iter().map(|op| op.event_id));
         state.awaiting = snapshot_awaiting_from(
             &seen_awaiting,

@@ -47,7 +47,7 @@ pub fn assert_projection(proj: &BoardProjection, case: &str) {
         );
         assert_antichain(ancestry, &thread.status_heads, "status_heads");
         assert_antichain(ancestry, &thread.kind_heads, "kind_heads");
-        let mut retracted = BTreeSet::new();
+        let mut retracted = super::choice::mismatched_answers(thread, proj.messages());
         for &uid in &thread.message_order {
             let msg = &proj.messages()[&uid];
             assert_eq!(msg.thread_uid, thread.uid);

@@ -1,4 +1,4 @@
-use beadroll_test_support::Gate;
+use beadroll_test_support::{Gate, json_id};
 
 use super::*;
 
@@ -212,4 +212,93 @@ fn retracting_a_concurrent_clear_that_never_saw_the_request_leaves_it_snoozed() 
     peer.expect_json(["board", "retract", message, "--as", "alice"]);
     cli.expect_json(["board", "sync"]);
     check_counts(&cli, 0, 1);
+}
+
+fn mismatched_choice(cli: &BoardCli<'_>, id: &str, question: &str, handle: &str) -> String {
+    let body = format!(
+        "Choice: ship \"Publish\"\n[bead choice v1 {}]",
+        "0".repeat(64)
+    );
+    json_id(&cli.expect_json([
+        "board",
+        "reply",
+        id,
+        &body,
+        "--to",
+        question,
+        "--as",
+        handle,
+        "--offline",
+    ]))
+}
+
+#[test]
+fn retracting_or_restoring_a_mismatched_choice_leaves_the_original_request_snoozed() {
+    let sandbox = crate::sandbox();
+    let (cli, id) = pending_board(&sandbox);
+    snooze(&cli, &id);
+    let ignored = mismatched_choice(&cli, &id, &id, "bob");
+    let read = cli.expect_json(["board", "read", &id, "--local"]);
+    assert_eq!(
+        read["thread"]["messages"][1]["choice_status"].as_str(),
+        Some("mismatch")
+    );
+    check_counts(&cli, 0, 1);
+    let retract = ["board", "retract", &ignored, "--as", "bob", "--offline"];
+    cli.expect_json(retract);
+    check_counts(&cli, 0, 1);
+    cli.expect_json(retract.into_iter().chain(["--undo"]));
+    check_counts(&cli, 0, 1);
+}
+
+#[test]
+fn restoring_an_ask_wakes_its_return_despite_a_mismatched_choice_before_the_real_answer() {
+    let sandbox = crate::sandbox();
+    let (cli, id) = pending_board(&sandbox);
+    cli.expect_json(["board", "ask", &id, "--clear", "--as", "alice", "--offline"]);
+    let question = json_id(&cli.expect_json([
+        "board",
+        "reply",
+        &id,
+        "Publish?",
+        "--option",
+        "ship=Publish",
+        "--option",
+        "hold=Hold",
+        "--as",
+        "bob",
+        "--ask",
+        "alice",
+        "--offline",
+    ]));
+    mismatched_choice(&cli, &id, &question, "alice");
+    let read = cli.expect_json(["board", "read", &id, "--as", "alice", "--local"]);
+    assert_eq!(
+        read["thread"]["messages"][2]["choice_status"].as_str(),
+        Some("mismatch")
+    );
+    let token = read["thread"]["requests"][0]["token"].as_str().unwrap();
+    cli.expect_json([
+        "board",
+        "reply",
+        &id,
+        "--as",
+        "alice",
+        "--choose",
+        "ship",
+        "--expect-request",
+        token,
+    ]);
+    let pending = cli.expect_json(PENDING);
+    assert_eq!(
+        pending["items"][0]["requests"][0]["handoff"].as_str(),
+        Some("auto")
+    );
+    snooze(&cli, &id);
+    check_counts(&cli, 0, 1);
+    let retract = ["board", "retract", &question, "--as", "bob", "--offline"];
+    cli.expect_json(retract);
+    check_counts(&cli, 0, 0);
+    cli.expect_json(retract.into_iter().chain(["--undo"]));
+    check_counts(&cli, 1, 0);
 }

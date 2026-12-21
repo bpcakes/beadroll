@@ -25,7 +25,7 @@ pub(crate) fn update_awaiting(
         args.board.as_deref(),
         args.as_handle.as_deref(),
         args.write_mode,
-        |proj, binding, identity| {
+        |proj, binding, identity, _| {
             let prefix = binding.prefix.as_str();
             let thread_uid = resolve_thread_in_tx(proj, prefix, &args.thread_id)?;
             ensure_unretracted_root(proj, prefix, thread_uid)?;

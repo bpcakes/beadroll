@@ -248,6 +248,15 @@ pub(crate) struct PostArgs {
 }
 
 #[derive(Debug)]
+pub(crate) struct ChoiceArgs {
+    pub(crate) board: Option<String>,
+    pub(crate) as_handle: Option<OsString>,
+    pub(crate) thread_id: String,
+    pub(crate) reply_to: Option<String>,
+    pub(crate) key: String,
+}
+
+#[derive(Debug)]
 pub(crate) struct ReplyArgs {
     pub(crate) thread_id: String,
     pub(crate) body: String,

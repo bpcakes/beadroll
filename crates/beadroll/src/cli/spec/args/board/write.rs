@@ -72,6 +72,15 @@ pub(super) const BOARD_POST: &[ArgSpec] = &[
 ];
 
 pub(super) const BOARD_REPLY: &[ArgSpec] = &[
+    opt(&["--choose"], "choose")
+        .once()
+        .metavar("KEY")
+        .exclusive_group("body_source")
+        .help("answer the unique pending question using its option key (requires a fresh pull)"),
+    opt(&["--expect-request"], "expect_request")
+        .once()
+        .metavar("TOKEN")
+        .help("require the reviewed request token from pending --json or read --as HANDLE --json"),
     THREAD_ID,
     BODY_TEXT,
     BOARD_OPT,

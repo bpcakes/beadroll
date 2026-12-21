@@ -1,10 +1,18 @@
-use beadroll_core::board::MessageDetails;
+use beadroll_core::board::{MessageDetails, QuestionOption};
+use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
 
 use super::links::{LinkResolver, link_line, link_value};
 use super::preview::first_line_preview;
 use crate::cli::visible_multiline;
 use crate::commands::{Line, Tone};
+
+pub(super) fn choice_fields(question: EventId, option: &QuestionOption) -> Fields {
+    Fields::new()
+        .with("question_uid", question)
+        .with("key", option.key.as_str())
+        .with("label", option.label.as_str())
+}
 
 pub(super) struct MessageView<'a> {
     text: &'a str,
