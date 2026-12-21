@@ -60,6 +60,19 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
 }
 
 #[test]
+fn ready_stops_at_fifty_lines_and_gives_programs_every_issue() {
+    let (_sandbox, a) = with_open_issues(52);
+    let page = lines(&a, &["ready"]);
+    assert_eq!(page.len(), 51, "{page:#?}");
+    assert_eq!(page.last(), Some(&not_shown(2, "issue")));
+    for args in [&["ready", "--limit", "0"][..], &["ready", "--limit", "52"]] {
+        assert_eq!(lines(&a, args).len(), 52, "{args:?}");
+    }
+    let ready = a.expect_json(["ready"]);
+    assert_eq!(ready.as_array().map(|items| items.len()), Some(52));
+}
+
+#[test]
 fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
     let (_sandbox, a) = with_open_issues(3);
     let ready = lines(&a, &["ready", "--limit", "1"]);

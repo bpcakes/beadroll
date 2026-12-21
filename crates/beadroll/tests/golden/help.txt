@@ -1077,7 +1077,8 @@ Options:
       --max-priority <P>       at most this priority (0 is highest; 2 means
                                P0-P2)
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
-      --limit <N>              at most N issues (default: all)
+      --limit <N>              at most N issues (default 50, or all with --json;
+                               0 lists all)
       --sort <ORDER>           priority (default), leverage, epic-finish, or
                                recent
       --uncontested            skip epics where someone else holds an open issue
@@ -1733,7 +1734,8 @@ Options:
           only issues assigned to
           ASSIGNEE
       --limit <N>
-          at most N issues (default:
+          at most N issues (default 50,
+          or all with --json; 0 lists
           all)
       --sort <ORDER>
           priority (default), leverage,

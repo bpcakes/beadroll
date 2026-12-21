@@ -182,7 +182,8 @@ fn numbers_are_whole_numbers_and_defaults_apply() {
     let ns = parsed(&["list", "--limit", " 10 "]);
     assert_eq!(ns.int("limit"), Some(&Int::from(10)));
     assert_eq!(parsed(&["list"]).int("limit"), Some(&Int::from(50)));
-    assert_eq!(parsed(&["ready"]).int("limit"), Some(&Int::from(0)));
+    assert_eq!(parsed(&["search", "t"]).int("limit"), Some(&Int::from(0)));
+    assert_eq!(parsed(&["ready"]).int("limit"), None);
     assert_eq!(parsed(&["log"]).int("limit"), Some(&Int::from(30)));
     assert_eq!(parsed(&["create", "t"]).int("estimate"), None);
     assert!(usage(&["list", "-a", "--limit", "x"]).contains("not a whole number"));

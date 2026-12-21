@@ -5,7 +5,7 @@ use super::{
 };
 use crate::commands::{CountBy, Layout};
 
-const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] {
+const fn filters(limit: Option<&'static str>, limit_help: &'static str) -> [ArgSpec; 5] {
     [
         opt(&["-t", "--type"], "type")
             .append()
@@ -16,14 +16,19 @@ const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] 
         opt(&["-p", "--priority"], "priority").help("only this priority, 0 to 4"),
         opt(&["--assignee"], "assignee").help("only issues assigned to ASSIGNEE"),
         opt(&["--limit"], "limit")
-            .int(Some(limit))
+            .int(limit)
             .metavar("N")
             .help(limit_help),
     ]
 }
 
-const LIST_FILTERS: [ArgSpec; 5] = filters("50", "at most N issues (default 50; 0 lists all)");
-const READY_FILTERS: [ArgSpec; 5] = filters("0", "at most N issues (default: all)");
+const LIST_FILTERS: [ArgSpec; 5] =
+    filters(Some("50"), "at most N issues (default 50; 0 lists all)");
+const READY_FILTERS: [ArgSpec; 5] = filters(
+    None,
+    "at most N issues (default 50, or all with --json; 0 lists all)",
+);
+const SEARCH_FILTERS: [ArgSpec; 5] = filters(Some("0"), "at most N issues (default: all)");
 
 pub(in super::super) const SHOW: &[ArgSpec] = &[
     IDS,
@@ -169,14 +174,14 @@ pub(in super::super) const SEARCH: &[ArgSpec] = &[
     opt(&["-s", "--status"], "status")
         .append()
         .help("only these statuses (repeat it or use commas)"),
-    READY_FILTERS[0],
-    READY_FILTERS[1],
+    SEARCH_FILTERS[0],
+    SEARCH_FILTERS[1],
     LABEL_ANY,
     EXCLUDE_LABEL,
-    READY_FILTERS[2],
+    SEARCH_FILTERS[2],
     MAX_PRIORITY,
-    READY_FILTERS[3],
-    READY_FILTERS[4],
+    SEARCH_FILTERS[3],
+    SEARCH_FILTERS[4],
     opt(&["--epic"], "epic")
         .once()
         .issue_ref()

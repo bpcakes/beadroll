@@ -167,6 +167,10 @@ issues are allowed, running on an already-closed issue records the link if it is
 missing, and with `--offline` a concurrent remote takeover can leave the link
 active while replay ignores the close.
 
+`bead ready` prints the first 50 issues and says how many it left out. Use
+`--limit 0` to print them all. With `--json` it returns every ready issue
+unless you pass `--limit`.
+
 Label filters (`-l` / `--label` for AND, `--label-any` for OR, and
 `--exclude-label` to skip) work across `list`, `count`, `ready`, `search`, and
 `claim --next`. Each accepts comma-separated or repeated values and supports
