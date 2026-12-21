@@ -44,7 +44,7 @@ fn hash_message(hash: &mut Sha256, thread: &BoardThread, message: &BoardMessage)
     field(hash, message.actor.project.as_deref().unwrap_or_default());
     field(hash, &message.body);
     let recipients = request_op(thread, message.uid)
-        .map(requested_handles)
+        .map(AwaitOpKind::requested_handles)
         .unwrap_or_default();
     field(hash, &recipients.len().to_string());
     for handle in recipients {
@@ -136,16 +136,6 @@ pub enum ChoiceReport {
     Mismatch,
 }
 
-fn requested_handles(kind: &AwaitOpKind) -> &[String] {
-    match kind {
-        AwaitOpKind::ThreadOpen { awaiting } => awaiting,
-        AwaitOpKind::MessageAdd { await_add, .. } | AwaitOpKind::ThreadAwait { await_add, .. } => {
-            await_add
-        }
-        AwaitOpKind::ThreadClose => &[],
-    }
-}
-
 impl BoardProjection {
     /// Any message, including a previous answer or clear, can later be retracted.
     /// Only permanent thread operations can permanently discharge a different ask.
@@ -175,7 +165,7 @@ impl BoardProjection {
                 clears.then_some(op.event_id)
             }));
         thread.await_ops.iter().any(|op| {
-            let adds = requested_handles(&op.kind);
+            let adds = op.kind.requested_handles();
             op.event_id != request
                 && adds.iter().any(|entry| entry == handle)
                 && self

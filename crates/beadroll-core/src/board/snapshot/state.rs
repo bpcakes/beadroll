@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use super::super::ancestry::{BoardAncestry, PlacedKind};
 use super::super::awaiting::{AwaitOpKind, AwaitOpRecord, AwaitTag, ThreadAwaiting};
-use super::super::event::{ActorMeta, AwaitAnswerKind, ClearAwaiting, ThreadStatus};
+use super::super::event::{ActorMeta, AwaitAnswerKind, ClearAwaiting, RetractState, ThreadStatus};
 use super::super::grammar::is_valid_board_channel;
 use super::super::manifest::is_valid_board_handle;
-use super::super::state::{BoardThread, KindHead, StatusHead};
+use super::super::state::{BoardThread, KindHead, MessageRetraction, StatusHead};
 use crate::id::EventId;
 use crate::projection::codec::{Reader, Unreadable, Writer};
 use crate::state::IdMap;
@@ -22,6 +22,12 @@ pub(super) fn write_thread(w: &mut Writer, thread: &BoardThread) {
     w.text(&thread.opening_kind);
     w.ids(thread.message_order.iter());
     w.byte(u8::from(thread.had_branch));
+    w.count(thread.retractions.len());
+    for op in &thread.retractions {
+        w.id(op.event_id);
+        w.id(op.message_uid);
+        w.byte(u8::from(op.state.is_retracted()));
+    }
 
     write_id_map(w, &thread.status_heads, |w, head| {
         w.byte(match head.status {
@@ -107,6 +113,18 @@ pub(super) fn read_thread(
         return Err(Unreadable("board thread root order"));
     }
     let had_branch = r.flag()?;
+    let retractions = r.list(|r| {
+        let event_id = r.id()?;
+        let message_uid = r.id()?;
+        if !is_applied(ancestry, event_id) || !ancestry.reaches(event_id, message_uid) {
+            return Err(Unreadable("board retraction event"));
+        }
+        Ok(MessageRetraction {
+            event_id,
+            message_uid,
+            state: read_retract_state(r)?,
+        })
+    })?;
 
     let status_heads =
         read_register_heads(r, ancestry, uid, TargetRelation::AtOrAfter, |r, id| {
@@ -160,11 +178,20 @@ pub(super) fn read_thread(
         channel,
         opening_kind,
         message_order,
+        retractions,
         had_branch,
         status_heads,
         kind_heads,
         awaiting,
         await_ops,
+    })
+}
+
+pub(super) fn read_retract_state(r: &mut Reader<'_>) -> Result<RetractState, Unreadable> {
+    Ok(if r.flag()? {
+        RetractState::Retracted
+    } else {
+        RetractState::Active
     })
 }
 

@@ -19,7 +19,7 @@ use state::{read_thread, write_thread};
 use validate::validate_thread_messages;
 
 const MAGIC: &[u8; 4] = b"BRBD";
-pub const BOARD_PROJECTION_ENCODING: u32 = 2;
+pub const BOARD_PROJECTION_ENCODING: u32 = 3;
 const HEADER_LEN: usize = 4 + 4 + 16;
 
 struct ReplicaMetadata {

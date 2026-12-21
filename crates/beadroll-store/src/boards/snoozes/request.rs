@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{
-    ActionableTag, AwaitAnswerKind, AwaitOpKind, AwaitOpRecord, BoardProjection, BoardThread,
-    HandoffKind, maximal_ids,
+    ActionableTag, AwaitAnswerKind, AwaitOpKind, AwaitOpRecord, BoardChainId, BoardProjection,
+    BoardThread, HandoffKind, RetractState, maximal_ids,
 };
 use beadroll_core::id::EventId;
 use sha2::{Digest as _, Sha256};
@@ -15,6 +15,8 @@ pub(super) struct RequestHistory<'a> {
     changed_replies: Vec<&'a AwaitOpRecord>,
     mismatched: BTreeSet<EventId>,
 }
+
+type LiveChains = BTreeMap<BoardChainId, BTreeMap<u32, EventId>>;
 
 impl<'a> RequestHistory<'a> {
     pub(super) fn new(projection: &'a BoardProjection, uid: EventId) -> Option<Self> {
@@ -88,6 +90,11 @@ impl<'a> RequestHistory<'a> {
             }
         }
         for tag in tags {
+            if tag.handoff == HandoffKind::Auto
+                && let Some(id) = self.restored_return(handle, tag)
+            {
+                include_event(&mut hash, projection, b'r', id);
+            }
             include_event(&mut hash, projection, b'a', tag.event_id);
             include_tag(&mut hash, tag);
         }
@@ -95,16 +102,15 @@ impl<'a> RequestHistory<'a> {
     }
 
     // Undo can bring back exactly the same tag. Track only replies that
-    // observed and removed it, or supplied the ask behind an automatic return.
+    // observed the tag and could remove it.
     fn reactivations(&self, handle: &str, tags: &[ActionableTag]) -> BTreeSet<EventId> {
         let ancestry = self.projection.ancestry();
         let mut changed = BTreeSet::new();
-        let mut asks = BTreeMap::<&str, Vec<EventId>>::new();
         for op in &self.changed_replies {
             let AwaitOpKind::MessageAdd {
                 await_answer,
                 await_clear,
-                await_add,
+                ..
             } = &op.kind
             else {
                 continue;
@@ -128,78 +134,109 @@ impl<'a> RequestHistory<'a> {
             {
                 changed.insert(op.event_id);
             }
-            // Only a live ask can sustain a return, even if this reply also removed a tag.
-            if own && !await_add.is_empty() && self.live_reply(op.event_id) {
-                for recipient in await_add {
-                    asks.entry(recipient).or_default().push(op.event_id);
-                }
-            }
-        }
-        if asks.is_empty() {
-            return changed;
-        }
-        for tag in tags.iter().filter(|tag| tag.handoff == HandoffKind::Auto) {
-            let Some(candidates) = asks.get(tag.by.as_str()) else {
-                continue;
-            };
-            let mut removals = None;
-            for &ask in candidates {
-                if changed.contains(&ask) || !ancestry.reaches(tag.event_id, ask) {
-                    continue;
-                }
-                let prior = removals.get_or_insert_with(|| self.prior_removals(tag));
-                if !prior.iter().any(|&id| ancestry.reaches(id, ask)) {
-                    changed.insert(ask);
-                }
-            }
         }
         changed
     }
 
-    fn live_reply(&self, id: EventId) -> bool {
-        self.projection
-            .message(id)
-            .is_some_and(|msg| !msg.is_retracted())
-    }
-
-    // A reply only returns an ask it observed before any other live answer,
-    // clear or replacement retired that ask. Concurrent removals do not count.
-    fn prior_removals(&self, answer: &ActionableTag) -> Vec<EventId> {
+    // An answer returns to each requester once, even if it answered several asks.
+    // Only losing the last supporting ask and gaining one back restarts that return.
+    fn restored_return(&self, handle: &str, answer: &ActionableTag) -> Option<EventId> {
         let ancestry = self.projection.ancestry();
-        maximal_ids(
-            ancestry,
-            self.thread.await_ops.iter().filter_map(|op| {
-                if self.mismatched.contains(&op.event_id)
-                    || !ancestry.reaches(answer.event_id, op.event_id)
-                {
-                    return None;
+        let relevant = |op: &AwaitOpRecord| {
+            !self.mismatched.contains(&op.event_id)
+                && ancestry.reaches(answer.event_id, op.event_id)
+                && (asks_for(op, handle, &answer.by) || removes_ask(op, &answer.by))
+        };
+        let changing: BTreeSet<_> = self
+            .changed_replies
+            .iter()
+            .filter(|op| relevant(op))
+            .map(|op| op.event_id)
+            .collect();
+        if changing.is_empty() {
+            return None;
+        }
+        let mut asks = BTreeSet::new();
+        let mut live = LiveChains::new();
+        for op in self.thread.await_ops.iter().filter(|op| relevant(op)) {
+            let node = ancestry.get(op.event_id)?;
+            live.entry(node.chain)
+                .or_default()
+                .insert(node.pos, op.event_id);
+            if asks_for(op, handle, &answer.by) {
+                asks.insert(op.event_id);
+            }
+        }
+        // A return survives if any maximal operation is an ask. Only the last
+        // live operation on each causal chain can be maximal.
+        let supported = |live: &LiveChains| {
+            let tips = live
+                .values()
+                .filter_map(|chain| chain.last_key_value().map(|(_, &id)| id));
+            maximal_ids(ancestry, tips)
+                .iter()
+                .any(|id| asks.contains(id))
+        };
+        let mut active = supported(&live);
+        let mut restored = None;
+        let mut registers = BTreeMap::<EventId, BTreeMap<EventId, RetractState>>::new();
+        for change in &self.thread.retractions {
+            let uid = change.message_uid;
+            if !changing.contains(&uid) {
+                continue;
+            }
+            let heads = registers.entry(uid).or_default();
+            heads.retain(|&id, _| !ancestry.reaches(change.event_id, id));
+            heads.insert(change.event_id, change.state);
+            let node = ancestry.get(uid)?;
+            let chain = live.get_mut(&node.chain)?;
+            let changed = match heads.last_key_value() {
+                Some((_, RetractState::Retracted)) => chain.remove(&node.pos).is_some(),
+                _ => chain.insert(node.pos, uid).is_none(),
+            };
+            if changed {
+                let next = supported(&live);
+                if !active && next {
+                    restored = Some(change.event_id);
                 }
-                let removes = match &op.kind {
-                    AwaitOpKind::ThreadOpen { .. } => false,
-                    AwaitOpKind::ThreadClose => true,
-                    AwaitOpKind::ThreadAwait {
-                        await_clear,
-                        await_replace,
-                        ..
-                    } => {
-                        await_clear.is_clear()
-                            || await_replace
-                                .as_ref()
-                                .is_some_and(|keep| !keep.contains(&answer.by))
-                    }
-                    AwaitOpKind::MessageAdd {
-                        await_clear,
-                        await_answer,
-                        ..
-                    } => {
-                        (await_clear.is_clear()
-                            || (op.actor.name == answer.by
-                                && await_answer.is_some_and(|kind| kind.includes_explicit())))
-                            && self.live_reply(op.event_id)
-                    }
-                };
-                removes.then_some(op.event_id)
-            }),
-        )
+                active = next;
+            }
+        }
+        restored
+    }
+}
+
+fn asks_for(op: &AwaitOpRecord, requester: &str, recipient: &str) -> bool {
+    op.actor.name == requester
+        && op
+            .kind
+            .requested_handles()
+            .iter()
+            .any(|handle| handle == recipient)
+}
+
+fn removes_ask(op: &AwaitOpRecord, recipient: &str) -> bool {
+    match &op.kind {
+        AwaitOpKind::ThreadOpen { .. } => false,
+        AwaitOpKind::ThreadClose => true,
+        AwaitOpKind::ThreadAwait {
+            await_clear,
+            await_replace,
+            ..
+        } => {
+            await_clear.is_clear()
+                || await_replace
+                    .as_ref()
+                    .is_some_and(|keep| !keep.iter().any(|h| h == recipient))
+        }
+        AwaitOpKind::MessageAdd {
+            await_clear,
+            await_answer,
+            ..
+        } => {
+            await_clear.is_clear()
+                || (op.actor.name == recipient
+                    && await_answer.is_some_and(|kind| kind.includes_explicit()))
+        }
     }
 }
