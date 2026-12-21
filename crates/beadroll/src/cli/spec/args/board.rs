@@ -187,6 +187,10 @@ const BOARD_HOOK: &[ArgSpec] = &[
         .help("total wall-clock budget up to 24h (e.g. 500ms, 8s, 1m30s)"),
 ];
 
+const CHANNEL_FILTER: ArgSpec = opt(&["--channel"], "channel")
+    .once()
+    .metavar("CH")
+    .help("filter by exact channel path");
 const PENDING_KIND: ArgSpec = opt(&["--kind"], "kind")
     .append()
     .metavar("KIND")
@@ -196,6 +200,7 @@ const BOARD_TRIAGE: &[ArgSpec] = &[
     BOARD_OPT_MULTI,
     ALL_BOARDS_FLAG,
     AS_OPT,
+    CHANNEL_FILTER,
     PENDING_KIND,
     LOCAL_FLAG.help("review cached requests without contacting the remote or posting replies"),
 ];
@@ -204,6 +209,7 @@ const BOARD_PENDING: &[ArgSpec] = &[
     BOARD_OPT_MULTI,
     ALL_BOARDS_FLAG,
     AS_OPT,
+    CHANNEL_FILTER,
     PENDING_KIND,
     flag(&["--snoozed"], "snoozed")
         .help("show only your locally snoozed requests and when they wake"),

@@ -1,5 +1,5 @@
 use super::super::super::{Nargs, flag, positional};
-use super::{ALL_BOARDS_FLAG, ArgSpec, BOARD_OPT_MULTI, FIELDS, LOCAL_FLAG, opt};
+use super::{ALL_BOARDS_FLAG, ArgSpec, BOARD_OPT_MULTI, CHANNEL_FILTER, FIELDS, LOCAL_FLAG, opt};
 
 pub(super) const BOARD_SEARCH: &[ArgSpec] = &[
     positional("text", Nargs::Optional)
@@ -22,10 +22,7 @@ pub(super) const BOARD_SEARCH: &[ArgSpec] = &[
         .help("find links to a full HTTPS pull request URL"),
     BOARD_OPT_MULTI,
     ALL_BOARDS_FLAG,
-    opt(&["--channel"], "channel")
-        .once()
-        .metavar("CH")
-        .help("search only this channel"),
+    CHANNEL_FILTER,
     opt(&["--kind"], "kind")
         .append()
         .metavar("KIND")

@@ -233,6 +233,19 @@ pub(super) fn channels(ns: &Namespace) -> Result<ChannelsArgs, Failure> {
     })
 }
 
+fn channel_filter(ns: &Namespace) -> Result<Option<String>, Failure> {
+    let channel = opt_text(ns, "channel", "--channel")?;
+    if let Some(ch) = &channel
+        && !is_valid_board_channel(ch)
+    {
+        return Err(Failure::new(
+            Code::InvalidChannel,
+            format!("invalid channel name {ch:?}"),
+        ));
+    }
+    Ok(channel)
+}
+
 fn parse_kinds(ns: &Namespace) -> Result<Vec<String>, Failure> {
     let mut kinds = Vec::new();
     for raw in ns.texts("kind") {
@@ -288,6 +301,7 @@ pub(super) fn pending(ns: &Namespace) -> Result<PendingArgs, Failure> {
         },
         select: parse_board_select(ns)?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+        channel: channel_filter(ns)?,
         kinds: parse_kinds(ns)?,
         pull: pull_mode(ns),
     })
@@ -350,15 +364,7 @@ pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, F
             "search TEXT must not be blank",
         ));
     }
-    let channel = opt_text(ns, "channel", "--channel")?;
-    if let Some(ch) = &channel
-        && !is_valid_board_channel(ch)
-    {
-        return Err(Failure::new(
-            Code::InvalidChannel,
-            format!("invalid channel name {ch:?}"),
-        ));
-    }
+    let channel = channel_filter(ns)?;
     let target = if let Some(raw) = ns.text("issue_ref") {
         Some(links::issue_ref(raw)?)
     } else if let Some(raw) = ns.text("pr") {

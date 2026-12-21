@@ -210,6 +210,7 @@ pub(crate) struct PendingArgs {
     pub(crate) view: PendingView,
     pub(crate) select: BoardSelect,
     pub(crate) as_handle: Option<OsString>,
+    pub(crate) channel: Option<String>,
     pub(crate) kinds: Vec<String>,
     pub(crate) pull: PullMode,
 }
