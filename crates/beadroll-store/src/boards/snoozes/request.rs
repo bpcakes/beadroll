@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{
-    ActionableTag, AwaitAnswerKind, AwaitOpKind, AwaitOpRecord, BoardChainId, BoardProjection,
-    BoardThread, HandoffKind, RetractState, maximal_ids,
+    ActionableTag, AwaitAnswerKind, AwaitOpKind, AwaitOpRecord, BoardAncestry, BoardChainId,
+    BoardProjection, BoardThread, HandoffKind, RetractState, maximal_ids,
 };
 use beadroll_core::id::EventId;
 use sha2::{Digest as _, Sha256};
@@ -13,9 +13,35 @@ pub(super) struct RequestHistory<'a> {
     projection: &'a BoardProjection,
     thread: &'a BoardThread,
     changed_replies: Vec<&'a AwaitOpRecord>,
+    changes: Vec<(EventId, RetractState)>,
+    change_counts: BTreeMap<EventId, u64>,
 }
 
 type LiveChains = BTreeMap<BoardChainId, BTreeMap<u32, EventId>>;
+
+// Concurrent restores can have different IDs on each replica while describing
+// the same transition. Only actual changes to the winning state affect a snooze.
+fn visibility_changes(
+    thread: &BoardThread,
+    ancestry: &BoardAncestry,
+) -> Vec<(EventId, RetractState)> {
+    let mut registers = BTreeMap::<EventId, BTreeMap<EventId, RetractState>>::new();
+    let mut changes = Vec::new();
+    for change in &thread.retractions {
+        let heads = registers.entry(change.message_uid).or_default();
+        let before = heads
+            .last_key_value()
+            .map_or(RetractState::Active, |(_, &state)| state);
+        heads.retain(|&id, _| !ancestry.reaches(change.event_id, id));
+        heads.insert(change.event_id, change.state);
+        if let Some((_, &after)) = heads.last_key_value()
+            && before != after
+        {
+            changes.push((change.message_uid, after));
+        }
+    }
+    changes
+}
 
 impl<'a> RequestHistory<'a> {
     pub(super) fn new(projection: &'a BoardProjection, uid: EventId) -> Option<Self> {
@@ -23,20 +49,25 @@ impl<'a> RequestHistory<'a> {
         if projection.root_retracted(uid) {
             return None;
         }
+        let changes = visibility_changes(thread, projection.ancestry());
+        let mut change_counts = BTreeMap::new();
+        for &(uid, _) in &changes {
+            *change_counts.entry(uid).or_default() += 1;
+        }
         let changed_replies = thread
             .await_ops
             .iter()
             .filter(|op| {
                 matches!(op.kind, AwaitOpKind::MessageAdd { .. })
-                    && projection
-                        .message(op.event_id)
-                        .is_some_and(|msg| !msg.retract_heads.is_empty())
+                    && change_counts.contains_key(&op.event_id)
             })
             .collect();
         Some(Self {
             projection,
             thread,
             changed_replies,
+            changes,
+            change_counts,
         })
     }
 
@@ -74,17 +105,17 @@ impl<'a> RequestHistory<'a> {
             .chain(sources)
             .chain(self.reactivations(handle, tags))
         {
-            if let Some(message) = projection.message(id) {
-                for (&head, _) in &message.retract_heads {
-                    include_event(&mut hash, projection, b'r', head);
-                }
+            if let Some(count) = self.change_counts.get(&id) {
+                include_event(&mut hash, projection, b'r', id);
+                hash.update(count.to_be_bytes());
             }
         }
         for tag in tags {
             if tag.handoff == HandoffKind::Auto
-                && let Some(id) = self.restored_return(handle, tag)
+                && let Some(count) = self.return_restorations(handle, tag)
             {
-                include_event(&mut hash, projection, b'r', id);
+                hash.update(b"w");
+                hash.update(count.to_be_bytes());
             }
             include_event(&mut hash, projection, b'a', tag.event_id);
             include_tag(&mut hash, tag);
@@ -131,7 +162,7 @@ impl<'a> RequestHistory<'a> {
 
     // An answer returns to each requester once, even if it answered several asks.
     // Only losing the last supporting ask and gaining one back restarts that return.
-    fn restored_return(&self, handle: &str, answer: &ActionableTag) -> Option<EventId> {
+    fn return_restorations(&self, handle: &str, answer: &ActionableTag) -> Option<u64> {
         let ancestry = self.projection.ancestry();
         let relevant = |op: &AwaitOpRecord| {
             ancestry.reaches(answer.event_id, op.event_id)
@@ -168,31 +199,25 @@ impl<'a> RequestHistory<'a> {
                 .any(|id| asks.contains(id))
         };
         let mut active = supported(&live);
-        let mut restored = None;
-        let mut registers = BTreeMap::<EventId, BTreeMap<EventId, RetractState>>::new();
-        for change in &self.thread.retractions {
-            let uid = change.message_uid;
+        let mut restored = 0;
+        for &(uid, state) in &self.changes {
             if !changing.contains(&uid) {
                 continue;
             }
-            let heads = registers.entry(uid).or_default();
-            heads.retain(|&id, _| !ancestry.reaches(change.event_id, id));
-            heads.insert(change.event_id, change.state);
             let node = ancestry.get(uid)?;
             let chain = live.get_mut(&node.chain)?;
-            let changed = match heads.last_key_value() {
-                Some((_, RetractState::Retracted)) => chain.remove(&node.pos).is_some(),
-                _ => chain.insert(node.pos, uid).is_none(),
-            };
-            if changed {
-                let next = supported(&live);
-                if !active && next {
-                    restored = Some(change.event_id);
-                }
-                active = next;
+            if state.is_retracted() {
+                chain.remove(&node.pos);
+            } else {
+                chain.insert(node.pos, uid);
             }
+            let next = supported(&live);
+            if !active && next {
+                restored += 1;
+            }
+            active = next;
         }
-        restored
+        (restored != 0).then_some(restored)
     }
 }
 
