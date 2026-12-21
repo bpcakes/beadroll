@@ -353,6 +353,18 @@ and a warning goes to stderr (`{"warning": {"code", "message"}}` under `--json`)
 Do not repeat a successful write because of that warning; follow its repair
 instructions.
 
+The top level of a `--json` answer depends on the command:
+
+- **An array:** `ready`, `search`, `blocked`, `log`, `machines`, `comments ID`
+  and `show`, and the commands that change issues by ID (`claim`, `update`,
+  `close`, `reopen`, `delete` and `release`), with one item per issue.
+- **An object:** the other commands. Those that list things keep the array under
+  a key, such as `issues` for `list`, `stale` and `landed`, `claims` for `claims`
+  and `findings` for `lint`. `create` answers with the new issue itself.
+
+A bare array cannot say that a limit cut it short. `log` returns the last 30
+events unless you pass `--limit 0`.
+
 A program that shows a tracker reads it with `bead snapshot --json`: what
 `bead info` says of where it lives and syncs, the journal's `frontier`, and
 every issue as `bead show` details it (without the checkout-derived `merged`
