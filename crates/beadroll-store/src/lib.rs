@@ -55,8 +55,8 @@ pub use boards::{
 };
 pub use boards::{PinnedBoardEvents, pin_board_events};
 pub use discover::{
-    derived_shaped, find_workspace, moved_workspaces, origin_name, tracked_config_warning,
-    workspaces_named,
+    derived_shaped, find_local_workspace, find_workspace, moved_workspaces, origin_name,
+    tracked_config_warning, workspaces_named,
 };
 pub use elsewhere::{Elsewhere, elsewhere};
 pub use error::{Error, git_code};

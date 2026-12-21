@@ -17,10 +17,10 @@ use rustix::io::Errno;
 
 use super::args::{force_mode, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
-use crate::commands::Failure;
 use crate::commands::board::{
     AwaitAction, AwaitArgs, BoardContext, PostArgs, ReplyArgs, RetractArgs, StatusTransitionArgs,
 };
+use crate::commands::{Failure, OutputMode};
 
 fn write_mode(ns: &Namespace) -> BoardWriteMode {
     if ns.flag("offline") {
@@ -233,7 +233,7 @@ fn invalid_details(error: DetailsError) -> Failure {
     }
 }
 
-fn message_body(ns: &Namespace, ctx: &BoardContext) -> Result<String, Failure> {
+fn message_body(ns: &Namespace, ctx: &BoardContext, output: OutputMode) -> Result<String, Failure> {
     let mut details = MessageDetails::default();
     for raw in ns.texts("option") {
         let value = utf8(raw, "--option")?;
@@ -247,20 +247,34 @@ fn message_body(ns: &Namespace, ctx: &BoardContext) -> Result<String, Failure> {
     }
     details.recommend = opt_text(ns, "recommend", "--recommend")?;
     details.validate().map_err(invalid_details)?;
+    let (links, review) = super::links::message_links(ns, ctx, output)?;
+    if !links.is_empty() {
+        details.links = links;
+        details.validate().map_err(invalid_details)?;
+    }
     let body = read_body(ns, &ctx.original.cwd, &ctx.detached.git)?;
-    details.append_to(body).map_err(invalid_details)
+    let body = details.append_to(body).map_err(invalid_details)?;
+    super::links::confirm_links(ctx, review)?;
+    Ok(body)
 }
 
-pub(super) fn post(ns: &Namespace, ctx: &BoardContext) -> Result<PostArgs, Failure> {
+pub(super) fn post(
+    ns: &Namespace,
+    ctx: &BoardContext,
+    output: OutputMode,
+) -> Result<PostArgs, Failure> {
     let channel = opt_text(ns, "channel", "CHANNEL")?
         .ok_or_else(|| Failure::new(Code::Usage, "missing required CHANNEL"))?;
-    let body = message_body(ns, ctx)?;
     let kind = parse_kind_opt(ns, DEFAULT_THREAD_KIND)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
+    if !ns.texts("issue").is_empty() {
+        crate::commands::board::validate_post_channel(&channel)?;
+        crate::commands::board::validate_ask_handles(&ask, "--ask")?;
+    }
     Ok(PostArgs {
         channel,
-        body,
         board: opt_text(ns, "board", "--board")?,
+        body: message_body(ns, ctx, output)?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         kind,
         ask,
@@ -268,9 +282,12 @@ pub(super) fn post(ns: &Namespace, ctx: &BoardContext) -> Result<PostArgs, Failu
     })
 }
 
-pub(super) fn reply(ns: &Namespace, ctx: &BoardContext) -> Result<ReplyArgs, Failure> {
+pub(super) fn reply(
+    ns: &Namespace,
+    ctx: &BoardContext,
+    output: OutputMode,
+) -> Result<ReplyArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
-    let body = message_body(ns, ctx)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
     let await_mode = match (ns.flag("keep_awaiting"), ns.flag("clear_awaiting")) {
         (true, true) => {
@@ -289,10 +306,13 @@ pub(super) fn reply(ns: &Namespace, ctx: &BoardContext) -> Result<ReplyArgs, Fai
         }
         other => other,
     };
+    if !ns.texts("issue").is_empty() {
+        crate::commands::board::validate_ask_handles(&ask, "--ask")?;
+    }
     Ok(ReplyArgs {
         thread_id,
-        body,
         board: opt_text(ns, "board", "--board")?,
+        body: message_body(ns, ctx, output)?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         reply_to,
         ask,

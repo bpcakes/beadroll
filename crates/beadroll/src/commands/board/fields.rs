@@ -63,6 +63,7 @@ pub(crate) const PENDING: ProjectionSpec = ProjectionSpec::array_key(
         "author",
         "options",
         "recommend",
+        "links",
     ]],
 );
 
@@ -88,6 +89,7 @@ pub(crate) const INBOX: ProjectionSpec = ProjectionSpec::array_key(
         "body",
         "options",
         "recommend",
+        "links",
     ]],
 );
 
@@ -110,6 +112,7 @@ const SUMMARY: &[&str] = &[
     "body",
     "options",
     "recommend",
+    "links",
 ];
 const DETAIL: &[&str] = &["messages", "total_messages", "has_more", "status_reason"];
 

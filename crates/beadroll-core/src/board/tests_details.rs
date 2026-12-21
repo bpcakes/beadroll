@@ -155,3 +155,32 @@ fn options_count_toward_the_encoded_event_limit_including_the_final_newline() {
         })
     );
 }
+
+#[test]
+fn link_blocks_require_canonical_order_bounded_unique_targets_and_no_mentions() {
+    use super::{BoardLink, details::MAX_LINKS};
+    const PAIR: &str = "team/01a1498a-18af-7aca-88bf-3c1e02664c46";
+    for mut details in [MessageDetails::default(), question()] {
+        details.links.push(BoardLink::issue_ref(PAIR).unwrap());
+        for n in 1..MAX_LINKS {
+            details.links.push(
+                BoardLink::pull_request(&format!("https://example.org/o/r/pull/{n}")).unwrap(),
+            );
+        }
+        let body = details.append_to("Question".to_owned()).unwrap();
+        assert_eq!(
+            MessageDetails::parse(&body),
+            Some(("Question", details.clone()))
+        );
+        assert!(extract_mentions(&body).is_empty());
+        let other = BoardLink::parse(&format!("issue {PAIR} old-id")).unwrap();
+        details.links.push(other);
+        assert_eq!(details.validate(), Err(DetailsError::LinkCount));
+        details.links.remove(1);
+        assert_eq!(details.validate(), Err(DetailsError::DuplicateLink));
+    }
+    let body = format!(
+        "Body\n\n[bead board v1]\nissue {PAIR}\noption a \"A\"\noption b \"B\"\n[/bead board]"
+    );
+    assert!(MessageDetails::parse(&body).is_none());
+}

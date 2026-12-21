@@ -14,9 +14,9 @@ use crate::settings::{Settings, normalize_path};
 use crate::workspace::configured_url;
 
 pub const MAX_HANDLE_BYTES: usize = 64;
-const MAX_CONFIG_BYTES: usize = 65_536;
+pub(crate) const MAX_CONFIG_BYTES: usize = 65_536;
 
-fn read_bounded_regular_file(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_bounded_regular_file(path: &Path) -> Option<Vec<u8>> {
     let (file, meta) = open_regular(path, "project config").ok()?;
     if meta.len() > MAX_CONFIG_BYTES as u64 {
         return None;

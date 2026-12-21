@@ -8,6 +8,7 @@ pub mod digest;
 pub mod event;
 pub mod grammar;
 pub mod journal;
+mod link;
 pub mod manifest;
 #[cfg(any(test, feature = "board-oracle"))]
 #[doc(hidden)]
@@ -74,6 +75,7 @@ pub use grammar::{
     looks_like_thread_id, short_id_digest,
 };
 pub use journal::BoardJournal;
+pub use link::BoardLink;
 pub use manifest::{
     BOARD_FORMAT, BOARD_KIND_CURRENT, BOARD_KIND_DRAFT, BOARD_KIND_FROZEN, BoardManifest,
     BoardManifestError, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, board_store_id,

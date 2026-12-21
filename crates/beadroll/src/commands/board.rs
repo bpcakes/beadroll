@@ -7,6 +7,7 @@ mod hook;
 mod identity;
 mod inbox;
 mod lifecycle;
+mod links;
 mod onboard;
 mod ops;
 mod overview;
@@ -37,6 +38,7 @@ pub(crate) use hook::hook;
 pub(crate) use identity::{BoardContext, derive_identity, derive_identity_with_deadline};
 pub(crate) use inbox::inbox;
 pub(crate) use lifecycle::{archive, reopen, resolve, retract};
+pub(crate) use links::select_issues;
 pub(crate) use onboard::{BOARD_SANDBOX_HINT, onboard};
 pub(crate) use ops::{rekey, sync, whoami};
 pub(crate) use overview::{channels, prime};
@@ -51,7 +53,7 @@ pub(crate) use types::{
     StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
-pub(crate) use write::{post, reply, update_awaiting};
+pub(crate) use write::{post, reply, update_awaiting, validate_ask_handles, validate_post_channel};
 
 use super::{ExitKind, Failure, Line, Outcome, Reply, Streamed};
 

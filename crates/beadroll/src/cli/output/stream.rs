@@ -311,6 +311,64 @@ impl BoundedStderr {
     }
 }
 
+pub(crate) fn confirm(env: &Env, review: String, question: &str) -> Result<Option<bool>, Failure> {
+    let stderr = io::stderr();
+    let mut writer = CancellableFdWriter::new(stderr.as_fd())?;
+    if writer.write_all(stderr.as_fd(), env, review.into_bytes())? == StreamWrite::Closed {
+        return Ok(None);
+    }
+    drop(writer);
+    // A pasted answer or a previous command must not confirm an unseen selection.
+    rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)
+        .map_err(|error| beadroll_git::IoError::bare(&io::Error::from(error)))?;
+    Ok(prompt(env, question.to_owned())?.map(|answer| answer == "yes"))
+}
+
+pub(crate) fn prompt(env: &Env, text: String) -> Result<Option<String>, Failure> {
+    let stderr = io::stderr();
+    let mut writer = CancellableFdWriter::new(stderr.as_fd())?;
+    if writer.write_all(stderr.as_fd(), env, text.into_bytes())? == StreamWrite::Closed {
+        return Ok(None);
+    }
+    let stdin = io::stdin();
+    let modes = rustix::termios::tcgetattr(&stdin)
+        .map_err(|error| beadroll_git::IoError::bare(&io::Error::from(error)))?;
+    let canonical = modes
+        .local_modes
+        .contains(rustix::termios::LocalModes::ICANON);
+    let mut line = [0u8; 4096];
+    let mut used = 0;
+    while used < line.len() {
+        env.wait_fd(&stdin, PollFlags::IN)
+            .map_err(beadroll_store::Error::from)?;
+        match rustix::io::read(&stdin, &mut line[used..]) {
+            Ok(0) => return Ok(None),
+            Ok(n) => {
+                used += n;
+                if let Some(answer) = line[..used].strip_suffix(b"\n") {
+                    let answer = answer.strip_suffix(b"\r").unwrap_or(answer);
+                    let answer = std::str::from_utf8(answer)
+                        .map_err(|_| Failure::new(Code::Validation, "input must be valid UTF-8"))?;
+                    return Ok(Some(answer.to_owned()));
+                }
+                // A short canonical record ending in Ctrl-D is a complete, cancelled response.
+                if canonical && used < line.len() {
+                    return Ok(None);
+                }
+            }
+            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(err) => match hung_up_fd(io::Error::from(err), stdin.as_fd()) {
+                Unwritten::Gone => return Ok(None),
+                Unwritten::Failed(error) => return Err(beadroll_git::IoError::bare(&error).into()),
+            },
+        }
+    }
+    Err(Failure::new(
+        Code::Validation,
+        "terminal response is too long",
+    ))
+}
+
 struct StdoutSink {
     git_env: Env,
     format: Format,

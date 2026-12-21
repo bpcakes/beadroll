@@ -13,6 +13,7 @@ use beadroll_core::time::event_time;
 use beadroll_store::{BoardIdentity, BoardIdentityMode};
 
 use super::details::MessageView;
+use super::links::LinkResolver;
 use super::preview::kind_tone;
 use super::requests::{RequestViewer, read_for_viewer};
 use super::{
@@ -107,11 +108,13 @@ pub(crate) fn read(
         }
         ReadTarget::All => None,
     };
+    let resolver = args.resolve_links.then(|| LinkResolver::new(ctx));
     let list = |channel: Option<&str>| {
         render_thread_list(
             &selected.alias,
             &snap,
             ThreadListQuery {
+                resolver: resolver.as_ref(),
                 channel,
                 viewer: viewer.as_ref(),
                 kinds: &args.kinds,
@@ -121,10 +124,15 @@ pub(crate) fn read(
         )
     };
     let reply = match target {
-        Some(TargetMatch::Thread(uid)) => {
-            render_single_thread(&selected.alias, &snap, uid, args.limit, viewer.as_ref())?
-                .projected(columns, fields::THREAD.target)
-        }
+        Some(TargetMatch::Thread(uid)) => render_single_thread(
+            &selected.alias,
+            &snap,
+            uid,
+            args.limit,
+            viewer.as_ref(),
+            resolver.as_ref(),
+        )?
+        .projected(columns, fields::THREAD.target),
         Some(TargetMatch::Channel(channel)) => {
             list(Some(&channel)).projected(columns, fields::READ.target)
         }
@@ -311,6 +319,7 @@ fn render_single_thread(
     uid: EventId,
     limit: Option<usize>,
     viewer: Option<&RequestViewer>,
+    resolver: Option<&LinkResolver<'_>>,
 ) -> Result<Reply, Failure> {
     let prefix = snap.binding.prefix.as_str();
     let projection = &snap.projection;
@@ -362,7 +371,9 @@ fn render_single_thread(
         let Some(msg) = projection.message(msg_uid) else {
             continue;
         };
-        message_values.push(render_message(projection, prefix, msg, &mut lines));
+        message_values.push(render_message(
+            projection, prefix, msg, resolver, &mut lines,
+        ));
     }
     if has_more {
         lines.push(limit_notice(
@@ -399,6 +410,7 @@ fn render_message(
     projection: &BoardProjection,
     prefix: &str,
     msg: &BoardMessage,
+    resolver: Option<&LinkResolver<'_>>,
     lines: &mut Vec<Line>,
 ) -> Value {
     let id = display_message_id(projection, prefix, msg.uid);
@@ -445,7 +457,7 @@ fn render_message(
             .with("retracted_at", retracted_at)
             .with_some("retract_reason", head.reason.as_deref());
     } else {
-        let view = MessageView::full(&msg.body);
+        let view = MessageView::full(&msg.body).checking(resolver);
         view.push_lines("    ", lines);
         fields = fields
             .with("body", msg.body.as_str())

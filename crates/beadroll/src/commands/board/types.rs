@@ -181,6 +181,7 @@ pub(crate) struct ChannelsArgs {
 
 #[derive(Debug)]
 pub(crate) struct ReadArgs {
+    pub(crate) resolve_links: bool,
     pub(crate) target: ReadTarget,
     pub(crate) board: Option<String>,
     pub(crate) as_handle: Option<OsString>,

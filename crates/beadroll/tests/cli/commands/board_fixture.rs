@@ -237,3 +237,67 @@ pub(super) fn make_bare_remote_with_format(
     }
     remote
 }
+
+pub(super) fn confirm_at_terminal(
+    cli: &BoardCli<'_>,
+    args: &[&str],
+    answer: Option<&str>,
+    expected: i32,
+) -> (String, String) {
+    use beadroll_test_support::{exited_within, wait_until};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use std::fs::{File, OpenOptions};
+    use std::io::{ErrorKind, Read as _, Write as _};
+    use std::process::Stdio;
+
+    let (master, path) = super::fixtures::make_pty_pair();
+    let mut master = File::from(master);
+    fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
+    let slave = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let mut cmd = cli.cmd(args).command();
+    cmd.stdin(slave.try_clone().unwrap())
+        .stderr(slave.try_clone().unwrap())
+        .stdout(Stdio::piped());
+    master.write_all(b"yes\n").unwrap();
+    let mut child = ReapOnDrop::new(cmd.spawn().unwrap());
+    let mut terminal = Vec::new();
+    let mut read = |file: &mut File| {
+        let mut buf = [0; 4096];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => terminal.extend_from_slice(&buf[..n]),
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => panic!("read board prompt: {err}"),
+            }
+        }
+        String::from_utf8_lossy(&terminal).into_owned()
+    };
+    let limit = Duration::from_secs(10);
+    if let Some(answer) = answer {
+        wait_until("confirmation", limit, || {
+            read(&mut master).contains("Type yes") || child.as_mut().try_wait().unwrap().is_some()
+        });
+        let shown = read(&mut master);
+        assert!(shown.contains("Type yes"), "{shown}");
+        master.write_all(answer.as_bytes()).unwrap();
+    }
+    let status = exited_within(child.as_mut(), limit).unwrap();
+    let shown = read(&mut master);
+    assert_eq!(status.code(), Some(expected), "{shown}");
+    assert_eq!(shown.contains("Type yes"), answer.is_some(), "{shown}");
+    let mut id = String::new();
+    child
+        .as_mut()
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut id)
+        .unwrap();
+    (id.trim().to_owned(), shown)
+}

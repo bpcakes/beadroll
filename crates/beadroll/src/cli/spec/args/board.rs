@@ -225,6 +225,9 @@ const BOARD_CHANNELS: &[ArgSpec] = &[
 ];
 
 const BOARD_READ: &[ArgSpec] = &[
+    flag(&["--resolve-links"], "resolve_links").help(
+        "check issue UUIDs in this checkout only if the workspace matches (never fetch links)",
+    ),
     positional("target", Nargs::Optional)
         .metavar("TARGET")
         .exclusive_group("read_target")

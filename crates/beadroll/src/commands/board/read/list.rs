@@ -12,6 +12,7 @@ const DEFAULT_READ_LIST_LIMIT: usize = 20;
 
 pub(super) struct ThreadListQuery<'a> {
     pub(super) channel: Option<&'a str>,
+    pub(super) resolver: Option<&'a super::LinkResolver<'a>>,
     pub(super) viewer: Option<&'a RequestViewer>,
     pub(super) kinds: &'a [String],
     pub(super) scope: ListScope,
@@ -63,7 +64,7 @@ pub(super) fn render_thread_list(
             snap,
             thread,
             latest_at_ms,
-            query.viewer,
+            &query,
             &mut lines,
         ));
     }
@@ -97,9 +98,10 @@ fn push_thread_summary(
     snap: &ReadSnapshot,
     thread: &BoardThread,
     latest_at_ms: u64,
-    viewer: Option<&RequestViewer>,
+    query: &ThreadListQuery<'_>,
     lines: &mut Vec<Line>,
 ) -> Value {
+    let viewer = query.viewer;
     let projection = &snap.projection;
     let prefix = snap.binding.prefix.as_str();
     let short_id = display_thread_id(projection, prefix, thread.uid);
@@ -159,8 +161,11 @@ fn push_thread_summary(
     if root_retracted {
         lines.push(Line::from("    [retracted]"));
     } else if let Some(root_msg) = root {
-        let view = MessageView::full(&root_msg.body);
+        let view = MessageView::full(&root_msg.body).checking(query.resolver);
         lines.push(view.preview("    "));
+        if query.resolver.is_some() {
+            view.push_links("    ", lines);
+        }
         row = view.with_fields(row);
     }
     row.into_value()

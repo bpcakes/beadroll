@@ -183,8 +183,24 @@ pub(crate) fn anchored(origin: &OsStr, root: Option<&Path>) -> OsString {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Discovery {
+    Workspace,
+    BoardLookup,
+}
+
 pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
-    let early = may_read_committed(settings).then(|| committed_query(settings));
+    discover_with(settings, Discovery::Workspace)
+}
+
+pub fn find_local_workspace(settings: &Settings) -> Result<Workspace, Error> {
+    let local = Arc::new(settings.clone().without_lazy_fetch()?);
+    discover_with(&local, Discovery::BoardLookup)
+}
+
+fn discover_with(settings: &Arc<Settings>, mode: Discovery) -> Result<Workspace, Error> {
+    let early = (mode == Discovery::Workspace && may_read_committed(settings))
+        .then(|| committed_query(settings));
     let (origin_urls, committed) = settings.checkout.origin_urls(&settings.git, early);
     let root: Option<PathBuf> = settings
         .toplevel()?
@@ -202,9 +218,17 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     let config = match &tracked_file {
         Some(file) if file.exists() => {
             let shown = file.display().to_string();
-            let bytes = std::fs::read(file).map_err(|error| IoError::at(&error, file))?;
+            let bytes = match mode {
+                Discovery::Workspace => std::fs::read(file).map_err(|error| IoError::at(&error, file))?,
+                Discovery::BoardLookup => crate::project::read_bounded_regular_file(file).ok_or_else(|| {
+                    Error::Config(format!(
+                        "{shown} must be a readable regular file of at most 64 KiB for local issue lookup"
+                    ))
+                })?,
+            };
             Configuration::read(&bytes).map_err(|error| Error::Config(error.message(&shown)))?
         }
+        _ if mode == Discovery::BoardLookup => committed::offline_committed_config(settings, mode)?,
         _ => committed_config(
             settings,
             committed.unwrap_or_else(|| committed_query(settings).run()),

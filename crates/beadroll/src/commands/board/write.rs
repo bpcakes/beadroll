@@ -40,7 +40,7 @@ pub(super) struct ExecutedBoardWrite<T> {
     pub(super) outcome: BoardWriteOutcome<T>,
 }
 
-pub(super) fn validate_ask_handles(
+pub(crate) fn validate_ask_handles(
     raw: &[String],
     flag_label: &str,
 ) -> Result<Vec<String>, Failure> {
@@ -239,16 +239,21 @@ fn message_reply(fields: Fields, line: Line, warnings: BoardWarnings) -> BoardCo
     )
 }
 
-pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOutput, Failure> {
-    if !is_valid_board_channel(&args.channel) {
+pub(crate) fn validate_post_channel(channel: &str) -> Result<(), Failure> {
+    if !is_valid_board_channel(channel) {
         return Err(Failure::new(
             Code::InvalidChannel,
             format!(
                 "invalid board channel {:?}; use lowercase [a-z0-9._-] segments separated by / (no leading #)",
-                args.channel
+                channel
             ),
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOutput, Failure> {
+    validate_post_channel(&args.channel)?;
     let awaiting = validate_ask_handles(&args.ask, "--ask")?;
     let channel = args.channel;
     let kind = args.kind;
