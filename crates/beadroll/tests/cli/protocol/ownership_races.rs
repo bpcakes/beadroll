@@ -1,7 +1,9 @@
 use std::sync::Barrier;
 
 use crate::commands::fixtures::set_stamps;
-use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json_member, parse_json, pool_map};
+use beadroll_test_support::{
+    Json, Machine, Run, Sandbox, code, json, json_member, parse_json, pool_map,
+};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     set_up_with(sandbox, Machine::new)
@@ -175,6 +177,41 @@ fn provisional_release_and_same_thread_online_upgrade() {
     let issue = &claimed[0];
     assert_eq!(issue["claim"]["generation"].as_i64(), Some(1));
     assert!(issue.get("provisional_claims").is_none(), "{issue:?}");
+}
+
+#[test]
+fn sync_names_an_offline_claim_that_lost_until_it_is_dropped() {
+    let sandbox = crate::sandbox();
+    let (a, key) = set_up(&sandbox);
+    a.sync();
+    let b = Machine::new(&sandbox, "winner").synced();
+    a.bead(["claim", &key, "--offline"]);
+    let before = a.expect_json(["sync"]);
+    assert!(before.get("offline_claims_lost").is_none(), "{before:?}");
+    b.sync();
+    b.bead(["claim", &key]);
+    let holder = b.show(&key)["claim"]["owner"].as_str().unwrap().to_owned();
+
+    let synced = a.expect_json(["sync"]);
+    assert_eq!(
+        synced["offline_claims_lost"],
+        json!([{"id": (key.as_str()), "owner": (holder.as_str())}])
+    );
+    let told = a.run(["sync"]);
+    told.assert_ok();
+    assert!(
+        told.stdout.contains(&format!(
+            "{key} is held by {holder}: your offline claim did not win (drop it: bead release {key})"
+        )),
+        "{}",
+        told.stdout
+    );
+    let winner = b.expect_json(["sync"]);
+    assert!(winner.get("offline_claims_lost").is_none(), "{winner:?}");
+
+    a.bead(["release", &key]);
+    let after = a.expect_json(["sync"]);
+    assert!(after.get("offline_claims_lost").is_none(), "{after:?}");
 }
 
 fn claimed_by_owner(sandbox: &Sandbox) -> (Machine, String) {

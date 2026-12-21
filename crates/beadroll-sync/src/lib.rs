@@ -34,9 +34,9 @@ pub use ownership::{
 };
 pub use receipts::{Accepted, AttemptDep, AttemptEvent};
 pub use synchronise::{
-    ExchangeOutcome, NetworkMode, ROUNDS, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced,
-    destination, publish_exchange_at, publish_exchange_to, publish_soon, publish_soon_at,
-    publish_soon_to, synchronise, synchronise_into,
+    ExchangeOutcome, NetworkMode, Outclaimed, ROUNDS, SyncAttempt, SyncFailureKind,
+    SyncSideEffects, Synced, destination, publish_exchange_at, publish_exchange_to, publish_soon,
+    publish_soon_at, publish_soon_to, synchronise, synchronise_into,
 };
 pub use tx::{
     Attempt, BoardValidated, Emitter, Minted, OwnershipAttempt, Spent, Tx, locked, writing,

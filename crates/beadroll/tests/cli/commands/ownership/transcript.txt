@@ -66,6 +66,7 @@ exit 0
 
 $ bead sync
 Synced with <ROOT>/origin.git: pulled 1, pushed 1 event(s)
+  ! ow-4 is held by codex:own-a-thread-0001@<MACHINE1>: your offline claim did not win (drop it: bead release ow-4)
 exit 0
 
 $ bead sync
