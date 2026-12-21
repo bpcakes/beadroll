@@ -12,6 +12,11 @@ pub(crate) const BOARD_OVERVIEW: &[Block<'static>] = &[
         ),
         row(
             "",
+            "snooze ID",
+            "defer locally with --for 1h (alias: defer)",
+        ),
+        row(
+            "",
             "inbox [--peek]",
             "show unread items (--peek keeps them unread)",
         ),

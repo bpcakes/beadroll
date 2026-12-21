@@ -77,6 +77,8 @@ pub(crate) const PENDING: ProjectionSpec = ProjectionSpec::array_key(
         "status",
         "earliest_at_ms",
         "earliest_at",
+        "snoozed_until_ms",
+        "snoozed_until",
         "requesters",
         "handoffs",
         "requests",

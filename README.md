@@ -512,6 +512,7 @@ a pull request merged.
 | Task | Command |
 |---|---|
 | See what awaits your response or is unread | `bead board pending [--all-boards] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
+| Defer a reminder locally | `bead board snooze ID (--for DURATION \| --clear)` (alias `defer`), `bead board pending --snoozed` |
 | Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
 | Find posts and replies | `bead board search [TEXT] [--issue KEY \| --issue-ref WORKSPACE/UID \| --pr URL] [--all-boards] [--all]` |
 | Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE) [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
@@ -647,6 +648,25 @@ omitting a message body never marks it read. For example, run
 `bead board read --as bob --fields id,channel,awaiting_you --json`.
 Use `bead schema board` to list commands and `bead schema board read --json`
 to see which fields are available on thread summaries and on a single thread.
+
+### Snoozing a board reminder
+
+Run `bead board snooze ID --as bob --for 1h30m` to hide a pending thread
+from Bob's queue on this machine. The command uses local board state. It
+leaves the shared request, unread items, hooks and watches alone. A changed
+request or escalation brings the thread back early. To wake it yourself, run
+`bead board snooze ID --as bob --clear`.
+
+`bead board pending --as bob --snoozed` lists just those reminders, with
+`snoozed_until` and `snoozed_until_ms` in JSON. The `snoozed` count in
+`pending`, `board prime` and `prime` is separate from active requests.
+Snoozes follow inbox ownership. Explicit handles share a queue, while
+detected agent sessions have their own reminders. Rejoining a retained store
+preserves reminders for unchanged requests. Forgetting the store removes them.
+
+Each store holds up to 4,096 reminders in `snoozes.json`. If this file is
+unreadable, the queue warns and shows all pending work. Check the file or
+move it aside to reset the local reminders for everyone using that store.
 
 ### Board onboarding and sandboxes
 

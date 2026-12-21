@@ -21,6 +21,7 @@ pub(super) fn remove_store_temp(dir: &OwnedFd, name: &str) {
                 | layout::BOARD_UNCERTAIN_PUSH
                 | layout::BOARD_PUBLICATION_DIRTY
                 | layout::BOARD_HOOK_PULL_ATTEMPT
+                | layout::BOARD_SNOOZES
                 | layout::BOARD_PROJECTION
         )
     });

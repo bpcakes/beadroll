@@ -7,7 +7,8 @@ use super::super::{
 use super::FIELDS;
 use crate::commands::board::fields;
 use write::{
-    BOARD_ASK, BOARD_ESCALATE, BOARD_POST, BOARD_REPLY, BOARD_RETRACT, BOARD_STATUS_TRANSITION,
+    BOARD_ASK, BOARD_ESCALATE, BOARD_POST, BOARD_REPLY, BOARD_RETRACT, BOARD_SNOOZE,
+    BOARD_STATUS_TRANSITION,
 };
 
 const OBJECT_FORMATS: &[&str] = &["sha1", "sha256"];
@@ -194,6 +195,8 @@ const BOARD_PENDING: &[ArgSpec] = &[
         .append()
         .metavar("KIND")
         .help("filter pending threads by kind (repeat or use commas)"),
+    flag(&["--snoozed"], "snoozed")
+        .help("show only your locally snoozed requests and when they wake"),
     FIELDS.help("keep JSON fields per item (repeat or use commas). Select requests for handoffs, source message UIDs and review tokens"),
     LOCAL_FLAG,
 ];
@@ -306,7 +309,7 @@ const fn sub(id: BoardCommand, help: &'static str, args: &'static [ArgSpec]) -> 
     command(CommandId::BoardSub(id), help, args)
 }
 
-pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 27] = [
+pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 28] = [
     sub(
         BoardCommand::Init,
         "initialize a new board on a Git remote",
@@ -380,6 +383,17 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 27] = [
     )
     .project_target(fields::PENDING)
     .aliases(&["queue"]),
+    sub(
+        BoardCommand::Snooze,
+        "defer a pending thread on this machine without answering it or marking it read",
+        BOARD_SNOOZE,
+    )
+    .aliases(&["defer"])
+    .usage("bead board snooze [OPTIONS] <THREAD_ID> <--for <DURATION>|--clear>")
+    .required_groups(&["snooze_action"])
+    .epilog(&[crate::cli::layout::Block::Text(
+        "Uses local board state. A new request or a change of kind wakes the thread early. Review reminders with bead board pending --snoozed.",
+    )]),
     sub(
         BoardCommand::Prime,
         "board workflow, no-secrets reminder, and local standing counts",

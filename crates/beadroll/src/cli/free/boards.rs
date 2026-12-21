@@ -14,7 +14,7 @@ use beadroll_store::{
 };
 
 use crate::cli::env;
-use crate::commands::board::BOARD_SANDBOX_HINT;
+use crate::commands::board::{BOARD_SANDBOX_HINT, PendingCounts};
 
 const PRIME_PROJECT_TIMEOUT: Duration = Duration::from_secs(2);
 const PRIME_HARNESS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -27,7 +27,7 @@ pub(super) struct BoardSummaryEntry {
 }
 
 struct BoardCounts {
-    pending: usize,
+    pending: PendingCounts,
     unread: usize,
     open_threads: usize,
 }
@@ -46,7 +46,12 @@ impl From<BoardSummaryEntry> for Value {
             .with("available", entry.counts.is_some());
         if let Some(counts) = entry.counts {
             fields = fields
-                .with("pending", counts.pending as i64)
+                .with("pending", counts.pending.active as i64)
+                .with("snoozed", counts.pending.snoozed as i64)
+                .with_some(
+                    "snoozes_unavailable",
+                    counts.pending.unavailable.then_some(true),
+                )
                 .with("unread", counts.unread as i64)
                 .with("open_threads", counts.open_threads as i64);
         }
@@ -135,8 +140,10 @@ pub(super) fn summarize_joined_boards(
         let counts = read_board_counts(&scan, alias, entry);
         match &counts {
             Some(c) => parts.push(format!(
-                "{alias} ({} pending, {} unread)",
-                c.pending, c.unread
+                "{alias} ({} pending{}, {} unread)",
+                c.pending.active,
+                c.pending.note(),
+                c.unread
             )),
             None => parts.push(format!("{alias} (unavailable)")),
         }
@@ -192,7 +199,7 @@ fn read_board_counts(
         scan.nearest,
     )
     .ok()?;
-    let pending = projection.pending_for(&identity.actor.name).len();
+    let pending = PendingCounts::read(&store, &projection, &identity.caller, scan.now_ms);
     let open_threads = projection
         .threads()
         .iter()

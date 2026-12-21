@@ -14,6 +14,7 @@ mod reattach;
 mod registry;
 mod rekey;
 mod requests;
+mod snoozes;
 mod staging;
 mod sweep;
 mod wait_cursor;
@@ -66,6 +67,7 @@ pub use rekey::{
     rekey_cleanup_dir_name, rekey_stage_dir_name, stage_rekey_locked,
 };
 pub use requests::{BoardRequestScope, BoardRequestTokens};
+pub use snoozes::BoardSnoozes;
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 pub use wait_cursor::{LockedCursorFile, PinnedCursorDir};
 

@@ -28,6 +28,13 @@ pub struct KindHead {
     pub at_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageRetraction {
+    pub event_id: EventId,
+    pub message_uid: EventId,
+    pub state: RetractState,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetractHead {
     pub state: RetractState,
@@ -155,6 +162,8 @@ pub struct BoardThread {
     pub channel: String,
     pub opening_kind: String,
     pub message_order: Vec<EventId>,
+    /// All applied withdrawals and restores in causal order, including superseded changes.
+    pub retractions: Vec<MessageRetraction>,
     pub had_branch: bool,
     pub status_heads: IdMap<StatusHead>,
     pub kind_heads: IdMap<KindHead>,
@@ -163,6 +172,22 @@ pub struct BoardThread {
 }
 
 impl BoardThread {
+    pub(crate) fn reordered_retraction_ids(
+        &self,
+        ancestry: &BoardAncestry,
+    ) -> Option<Vec<EventId>> {
+        if self
+            .retractions
+            .windows(2)
+            .all(|pair| matches!(pair, [a, b] if ancestry.reaches(b.event_id, a.event_id)))
+        {
+            return None;
+        }
+        let ids: Vec<_> = self.retractions.iter().map(|op| op.event_id).collect();
+        let ordered = ancestry.poset_order(&ids);
+        (ordered != ids).then_some(ordered)
+    }
+
     pub fn status_winner(&self) -> Option<(EventId, &StatusHead)> {
         self.status_heads.last().map(|(&id, head)| (id, head))
     }

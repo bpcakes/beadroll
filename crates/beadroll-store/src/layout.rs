@@ -43,6 +43,7 @@ pub const BOARD_HOOK_PULL_ATTEMPT: &str = "hook-pull-attempt";
 pub const BOARD_OWNER_LOCK: &str = ".owner.lock";
 
 pub const BOARD_CURSORS: &str = "cursors";
+pub const BOARD_SNOOZES: &str = "snoozes.json";
 
 pub const BOARD_PROJECTION: &str = "board-projection";
 

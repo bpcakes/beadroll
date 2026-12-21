@@ -2,8 +2,8 @@ use beadroll_core::board::{BoardCaller, BoardCursor, BoardInboxDelta};
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardStore, commit_board_inbox_delivery_locked};
 
+use super::with_locked_board_projection;
 use crate::error::Error;
-use crate::tx::with_board_lock_deferred;
 
 /// Commit a board inbox delivery (or refresh `last_used_ms` on an empty delivery) under `ws.lock`,
 /// guaranteeing that any loaded `BoardProjection` and replay `BoardJournal` drop strictly outside
@@ -17,13 +17,7 @@ pub fn commit_board_inbox(
     lock_deadline: Deadline,
     cancel: Option<&Cancel>,
 ) -> Result<BoardCursor, Error> {
-    with_board_lock_deferred(store, lock_deadline, cancel, |ws_lock, deferred| {
-        let proj_guard = deferred.board_projection_locked(ws_lock)?;
-        let Some(projection) = proj_guard.as_ref() else {
-            return Err(Error::Validation(
-                "missing board projection under ws.lock".to_owned(),
-            ));
-        };
+    with_locked_board_projection(store, lock_deadline, cancel, |ws_lock, projection| {
         let persisted = commit_board_inbox_delivery_locked(
             ws_lock,
             projection,

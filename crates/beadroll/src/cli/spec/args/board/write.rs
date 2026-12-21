@@ -141,3 +141,17 @@ pub(super) const BOARD_RETRACT: &[ArgSpec] = &[
     flag(&["--force"], "force").help("retract or restore a message authored by a different handle"),
     OFFLINE_FLAG,
 ];
+
+pub(super) const BOARD_SNOOZE: &[ArgSpec] = &[
+    THREAD_ID,
+    BOARD_OPT,
+    AS_OPT,
+    opt(&["--for"], "duration")
+        .once()
+        .metavar("DURATION")
+        .exclusive_group("snooze_action")
+        .help("defer a pending reminder for a positive duration such as 30m, 1h30m or 1d"),
+    flag(&["--clear"], "clear")
+        .exclusive_group("snooze_action")
+        .help("clear your local reminder for this thread"),
+];

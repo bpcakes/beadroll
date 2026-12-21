@@ -72,6 +72,16 @@ pub enum AwaitOpKind {
     ThreadClose,
 }
 
+impl AwaitOpKind {
+    pub fn requested_handles(&self) -> &[String] {
+        match self {
+            Self::ThreadOpen { awaiting } => awaiting,
+            Self::MessageAdd { await_add, .. } | Self::ThreadAwait { await_add, .. } => await_add,
+            Self::ThreadClose => &[],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AwaitOpRecord {
     pub event_id: EventId,

@@ -9,8 +9,8 @@ use beadroll_store::load_board_cursor_readonly;
 
 use super::read::read_for_caller;
 use super::{
-    BOARD_SANDBOX_HINT, BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PrimeArgs,
-    PullFallbackNotice, pull_for_read, select_board,
+    BOARD_SANDBOX_HINT, BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PendingCounts,
+    PrimeArgs, PullFallbackNotice, pull_for_read, select_board,
 };
 use crate::cli::layout::{self, Block, Row, lay_out_lines, paragraph_lines, row};
 use crate::commands::{Failure, Line, Reply, Tone, counted};
@@ -25,6 +25,11 @@ const COMMANDS: &[Row<'static>] = &[
         "",
         "bead board pending",
         "list threads awaiting you (alias: queue)",
+    ),
+    row(
+        "",
+        "bead board snooze ID --for 1h",
+        "defer a local reminder or use --clear to wake it",
     ),
     row(
         "",
@@ -101,7 +106,8 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         PullFallbackNotice::Redacted,
     )?;
 
-    let pending_count = snap.projection.pending_for(&identity.actor.name).len();
+    let now_ms = ctx.detached.clock.real_ms();
+    let pending = PendingCounts::read(&selected.store, &snap.projection, &identity.caller, now_ms);
     let mut open_threads = 0usize;
     let mut total_threads = 0usize;
     for (&uid, thread) in snap.projection.threads() {
@@ -114,7 +120,6 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         }
     }
 
-    let now_ms = ctx.detached.clock.real_ms();
     let cursor =
         load_board_cursor_readonly(&selected.store, &snap.projection, &identity.caller, now_ms)?;
     let inbox_plan = plan_board_inbox(
@@ -137,7 +142,9 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
     // Strict zero-journal-text invariant: include ONLY validated local alias, caller's own
     // validated handle, integer counts, and static workflow/no-secrets instructions.
     let counts = Fields::new()
-        .with("pending", pending_count as i64)
+        .with("pending", pending.active as i64)
+        .with("snoozed", pending.snoozed as i64)
+        .with_some("snoozes_unavailable", pending.unavailable.then_some(true))
         .with("unread", unread_count as i64)
         .with("open_threads", open_threads as i64)
         .with("total_threads", total_threads as i64)
@@ -154,7 +161,9 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
 
     let width = layout::width(ctx.original.var("COLUMNS"));
     let standing = format!(
-        "{pending_count} pending awaiting you, {unread_count} unread, {} ({total_threads} total).",
+        "{} pending awaiting you{}, {unread_count} unread, {} ({total_threads} total).",
+        pending.active,
+        pending.note(),
         counted(open_threads, "open thread", "open threads"),
     );
     let mut lines = vec![Line::toned(Tone::Heading, "bead board workflow")];
@@ -179,9 +188,13 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
     lines.push(Line::new());
     lines.push(Line::toned(Tone::Strong, "Sandbox note:"));
     lines.extend(paragraph_lines(BOARD_SANDBOX_HINT, width));
+    let mut warnings = snap.warnings;
+    if pending.unavailable {
+        warnings.push(super::snooze::unavailable_warning(&selected.alias));
+    }
     Ok(BoardCommandOutput::with_warnings(
         Reply::new(result, lines),
-        snap.warnings,
+        warnings,
     ))
 }
 
