@@ -252,6 +252,8 @@ fn concurrent_rekey_makes_publication_uncertain_without_implying_a_withdrawn_que
     assert_eq!(doc["uid"], original);
     assert_eq!(doc["publication"].as_str(), Some("unknown"), "{doc:?}");
     assert!(doc.get("choice_status").is_none(), "{doc:?}");
+    assert!(doc.get("choice").is_none(), "{doc:?}");
+    assert!(doc["await_answered"].as_array().unwrap().is_empty());
     let warning = parse_json(&run.stderr).unwrap();
     assert_eq!(warning["warning"]["code"].as_str(), Some("SYNC_CONFLICT"));
     let message = warning["warning"]["message"].as_str().unwrap();

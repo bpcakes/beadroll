@@ -1,6 +1,5 @@
 use beadroll_core::board::{BoardProjection, QuestionOption, choice::Question};
 use beadroll_core::code::Code;
-use beadroll_core::json::Fields;
 use beadroll_store::BoardBinding;
 use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
 
@@ -11,7 +10,8 @@ use super::{
 };
 use crate::cli::visible;
 use crate::commands::board::{
-    ChoiceArgs, display_message_id, read::render_single_thread, requests::read_for_review,
+    ChoiceArgs, details::choice_fields, display_message_id, read::render_single_thread,
+    requests::read_for_review,
 };
 use crate::commands::{Failure, Line, Tone};
 
@@ -103,7 +103,6 @@ pub(crate) fn choose(
     expected: &str,
 ) -> Result<BoardCommandOutput, Failure> {
     use beadroll_core::board::choice::ChoiceReport;
-    let mut choice = None;
     let mut executed = execute_board_write(
         ctx,
         args.board.as_deref(),
@@ -121,12 +120,6 @@ pub(crate) fn choose(
             .ok_or_else(guard::changed)?;
             let (question, option) = selection(args, projection, binding, &request)?;
             let body = question.answer(&option);
-            choice = Some(
-                Fields::new()
-                    .with("question_uid", question.uid)
-                    .with("key", option.key)
-                    .with("label", option.label),
-            );
             plan_reply_in_tx(
                 projection,
                 &binding.prefix,
@@ -142,25 +135,34 @@ pub(crate) fn choose(
         },
     )?;
     let outcome = &mut executed.outcome;
-    let status = match outcome.synced_choice {
-        Some(ChoiceReport::Matched { .. }) => (outcome.publication
-            == beadroll_sync::BoardPublication::Confirmed)
-            .then_some("matches_question"),
-        Some(ChoiceReport::Conflict { .. }) => Some("conflict"),
-        None => None,
-        Some(ChoiceReport::Mismatch | ChoiceReport::Unavailable) => {
-            let mismatch = matches!(outcome.synced_choice, Some(ChoiceReport::Mismatch));
-            choice = None;
+    let (choice, status) = match &outcome.synced_choice {
+        Some(ChoiceReport::Matched { question, option }) => (
+            Some(choice_fields(*question, option)),
+            (outcome.publication == beadroll_sync::BoardPublication::Confirmed)
+                .then_some("matches_question"),
+        ),
+        Some(ChoiceReport::Conflict { question, option }) => {
+            (Some(choice_fields(*question, option)), Some("conflict"))
+        }
+        other => {
+            let (status, reason) = match other {
+                Some(ChoiceReport::Mismatch) => {
+                    (Some("mismatch"), "the synced question no longer matches")
+                }
+                Some(ChoiceReport::Unavailable) => {
+                    (Some("unavailable"), "the synced question is unavailable")
+                }
+                _ => (None, "the choice could not be verified"),
+            };
             outcome.value.answered = None;
             outcome.warnings.push(beadroll_sync::BoardWriteWarning {
                 kind: beadroll_sync::BoardWriteWarningKind::Detail,
                 code: Code::ExpectationMismatch,
                 message: format!(
-                    "the reply was saved but the synced question {}. Review the thread before acting",
-                    if mismatch { "no longer matches" } else { "is unavailable" }
+                    "the reply was saved but {reason}. Review the thread before acting"
                 ),
             });
-            Some(if mismatch { "mismatch" } else { "unavailable" })
+            (None, status)
         }
     };
     finish_reply(executed, |fields| {

@@ -20,7 +20,7 @@ impl BoardWriteTarget<'_> {
         self,
         seeded: Option<SeededTip>,
         deadline: Deadline,
-        observe: impl FnMut(&BoardBinding, &BoardValidated),
+        observe: impl FnMut(&BoardBinding, Option<&BoardValidated>),
     ) -> Result<BoardExchangeOutcome<BoardValidated>, Box<BoardExchangeFailure>> {
         let mut validator = BoardStateValidator::for_alias(self.alias);
         exchange_board_for(
@@ -147,9 +147,11 @@ pub(super) fn publish_after_append<T>(
     }
     let mut synced_choice = None;
     let exchanged = target.exchange(seeded, effective_deadline, |binding, state| {
-        if mode == BoardWriteMode::RequirePull && binding.replica == appended.binding.replica {
-            synced_choice = observed_choice(state, appended.event_id);
-        }
+        synced_choice = state
+            .filter(|_| {
+                mode == BoardWriteMode::RequirePull && binding.replica == appended.binding.replica
+            })
+            .and_then(|state| observed_choice(state, appended.event_id));
     });
     match exchanged {
         Ok(ex) => {

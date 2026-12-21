@@ -1,4 +1,5 @@
 use super::MessageView;
+use crate::commands::board::details::choice_fields;
 use crate::commands::{Line, Tone};
 use beadroll_core::board::choice::ChoiceReport;
 use beadroll_core::json::Fields;
@@ -26,13 +27,9 @@ pub(super) fn present(
                 Line::toned(Tone::Strong, format!("    Choice [{}] ", option.key))
                     .with(Tone::Plain, &option.label),
             );
-            fields.set("choice_status", state).set(
-                "choice",
-                Fields::new()
-                    .with("question_uid", *question)
-                    .with("key", option.key.as_str())
-                    .with("label", option.label.as_str()),
-            );
+            fields
+                .set("choice_status", state)
+                .set("choice", choice_fields(*question, option));
         }
         ChoiceReport::Unavailable => {
             fields.set("choice_status", "unavailable");

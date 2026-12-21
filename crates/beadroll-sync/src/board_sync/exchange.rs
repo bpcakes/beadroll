@@ -78,7 +78,7 @@ pub(crate) fn exchange_board_for<V: BoardValidator>(
     validator: &mut V,
     mut seeded: Option<SeededTip>,
     lock_deadline: Deadline,
-    mut observe: impl FnMut(&BoardBinding, &V::State),
+    mut observe: impl FnMut(&BoardBinding, Option<&V::State>),
 ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
     let mut acc = ExchangeAccum::default();
     let git_env = &store.workspace().settings.git;
@@ -126,11 +126,9 @@ pub(crate) fn exchange_board_for<V: BoardValidator>(
             &mut acc,
             &mut round_state,
         );
-        // A retry can change what an appended answer means even if its push fails.
-        // Observe the validated state after unlocking and before any exit discards it.
-        if let Some(state) = &round_state {
-            observe(&binding, state);
-        }
+        // A retry can install a withdrawal and then fail before validation.
+        // Invalidate the previous observation even if this round has no state.
+        observe(&binding, round_state.as_ref());
         let step2 = match prepared {
             Ok(plan) => plan,
             Err(error) if rebuild.consume_for_damage(&error) => {
