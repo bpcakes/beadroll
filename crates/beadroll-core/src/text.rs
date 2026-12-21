@@ -53,6 +53,14 @@ macro_rules! unrecognized_text {
 
 pub(crate) use unrecognized_text;
 
+pub fn is_terminal_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 pub(crate) fn is_printable(c: char) -> bool {
     let code = u32::from(c);
     printable::NON_PRINTABLE

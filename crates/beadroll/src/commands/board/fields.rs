@@ -61,6 +61,8 @@ pub(crate) const PENDING: ProjectionSpec = ProjectionSpec::array_key(
         "replies",
         "body",
         "author",
+        "options",
+        "recommend",
     ]],
 );
 
@@ -84,6 +86,8 @@ pub(crate) const INBOX: ProjectionSpec = ProjectionSpec::array_key(
         "reply_to_uid",
         "added_handles",
         "body",
+        "options",
+        "recommend",
     ]],
 );
 
@@ -98,7 +102,15 @@ const COMMON: &[&str] = &[
     "awaiting_you",
     "requests",
 ];
-const SUMMARY: &[&str] = &["replies", "latest_at_ms", "latest_at", "author", "body"];
+const SUMMARY: &[&str] = &[
+    "replies",
+    "latest_at_ms",
+    "latest_at",
+    "author",
+    "body",
+    "options",
+    "recommend",
+];
 const DETAIL: &[&str] = &["messages", "total_messages", "has_more", "status_reason"];
 
 pub(super) const THREAD: ProjectionVariant = ProjectionVariant {

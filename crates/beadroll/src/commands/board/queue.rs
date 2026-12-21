@@ -5,7 +5,8 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
-use super::preview::{first_line_preview, kind_tone};
+use super::details::MessageView;
+use super::preview::kind_tone;
 use super::requests::{RequestViewer, read_for_viewer};
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, ReadSnapshot,
@@ -165,9 +166,11 @@ fn render_pending_reply(
     skipped: &[super::SkippedBoard],
 ) -> Reply {
     let mut lines = Vec::new();
-    for row in &rows {
-        push_row_lines(row, scope, &mut lines);
-    }
+    let count = rows.len();
+    let item_values: Vec<Value> = rows
+        .into_iter()
+        .map(|row| render_row(row, scope, &mut lines))
+        .collect();
     if lines.is_empty() {
         let msg = match single_handle {
             Some(handle) => format!("No pending items awaiting {handle}."),
@@ -176,8 +179,6 @@ fn render_pending_reply(
         lines.push(Line::from(msg));
     }
 
-    let count = rows.len();
-    let item_values: Vec<Value> = rows.into_iter().map(row_to_value).collect();
     let fields = Fields::new()
         .with("items", item_values)
         .with("count", count as i64)
@@ -185,9 +186,10 @@ fn render_pending_reply(
     scope.reply(fields, lines, board_names, single_handle, skipped)
 }
 
-fn row_to_value(row: PendingRow) -> Value {
+fn render_row(row: PendingRow, scope: BoardScope, lines: &mut Vec<Line>) -> Value {
+    lines.push(row_header(&row, scope));
     let handoffs: Vec<Value> = row.handoffs.iter().copied().map(Value::from).collect();
-    Fields::new()
+    let mut fields = Fields::new()
         .with("board", row.board.as_str())
         .with("id", row.short_id.as_str())
         .with("uid", row.uid.to_string())
@@ -201,11 +203,16 @@ fn row_to_value(row: PendingRow) -> Value {
         .with("handoffs", handoffs)
         .with("replies", row.replies as i64)
         .with("body", row.body.as_deref().map_or(Value::Null, Value::from))
-        .with_some("author", row.author.as_deref())
-        .into_value()
+        .with_some("author", row.author.as_deref());
+    if let Some(body) = &row.body {
+        let view = MessageView::full(body);
+        lines.push(view.preview("  "));
+        fields = view.with_fields(fields);
+    }
+    fields.into_value()
 }
 
-fn push_row_lines(row: &PendingRow, scope: BoardScope, lines: &mut Vec<Line>) {
+fn row_header(row: &PendingRow, scope: BoardScope) -> Line {
     let mut header = Line::toned(kind_tone(&row.kind), format!("[{}]", row.kind))
         .with(Tone::Plain, " ")
         .with(Tone::Id, &row.short_id);
@@ -222,9 +229,5 @@ fn push_row_lines(row: &PendingRow, scope: BoardScope, lines: &mut Vec<Line>) {
         let replies = counted(row.replies, "reply", "replies");
         header = header.with(Tone::Dim, format!("  ({replies})"));
     }
-    lines.push(header);
-    if let Some(body) = &row.body {
-        let preview = first_line_preview(body);
-        lines.push(Line::toned(Tone::Plain, "  ").with(Tone::Verbatim, preview));
-    }
+    header
 }

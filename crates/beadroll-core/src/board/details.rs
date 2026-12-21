@@ -1,0 +1,171 @@
+use unicode_width::UnicodeWidthChar as _;
+
+use super::BOARD_MAX_BODY_BYTES;
+use crate::json::{self, Format};
+use crate::text::is_terminal_control;
+
+const START: &str = "\n\n[bead board v1]\n";
+const END: &str = "\n[/bead board]";
+const MAX_OPTIONS: usize = 9;
+const MAX_LABEL_BYTES: usize = 512;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageDetails {
+    pub options: Vec<QuestionOption>,
+    pub recommend: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionOption {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DetailsError {
+    #[error("a question must have 2 to {MAX_OPTIONS} options")]
+    Count,
+    #[error("option keys must match [a-z][a-z0-9_-]{{0,31}}")]
+    Key,
+    #[error("duplicate option key {0:?}")]
+    Duplicate(String),
+    #[error("each option needs a visible label of at most {MAX_LABEL_BYTES} UTF-8 bytes")]
+    Label,
+    #[error(
+        "option labels cannot contain bidirectional controls, Unicode line separators, DEL or C1 controls"
+    )]
+    Control,
+    #[error("the recommendation must name one of the supplied option keys")]
+    Recommendation,
+    #[error("the message text already contains a board details block")]
+    ExistingBlock,
+    #[error("message including board details must be 1 to {BOARD_MAX_BODY_BYTES} bytes")]
+    BodySize,
+}
+
+fn valid_key(key: &str) -> bool {
+    key.len() <= 32
+        && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+impl MessageDetails {
+    pub fn validate(&self) -> Result<(), DetailsError> {
+        if !self.options.is_empty() && !(2..=MAX_OPTIONS).contains(&self.options.len()) {
+            return Err(DetailsError::Count);
+        }
+        for (index, option) in self.options.iter().enumerate() {
+            if !valid_key(&option.key) {
+                return Err(DetailsError::Key);
+            }
+            if self.options[..index]
+                .iter()
+                .any(|other| other.key == option.key)
+            {
+                return Err(DetailsError::Duplicate(option.key.clone()));
+            }
+            if option.label.len() > MAX_LABEL_BYTES
+                || !option.label.chars().any(|c| {
+                    !c.is_whitespace() && !is_terminal_control(c) && c.width().unwrap_or(0) > 0
+                })
+            {
+                return Err(DetailsError::Label);
+            }
+            if option
+                .label
+                .chars()
+                .any(|c| c >= '\u{7f}' && is_terminal_control(c))
+            {
+                return Err(DetailsError::Control);
+            }
+        }
+        if let Some(recommend) = &self.recommend
+            && !self.options.iter().any(|option| &option.key == recommend)
+        {
+            return Err(DetailsError::Recommendation);
+        }
+        Ok(())
+    }
+
+    fn block(&self) -> String {
+        let mut block = String::new();
+        for option in &self.options {
+            if !block.is_empty() {
+                block.push('\n');
+            }
+            block.push_str("option ");
+            block.push_str(&option.key);
+            block.push(' ');
+            let mut quoted = String::new();
+            json::write_chars(&mut quoted, option.label.chars(), Format::COMPACT);
+            // Older readers scan the whole body for mentions, including generated labels.
+            block.push_str(&quoted.replace('@', "\\u0040"));
+        }
+        if let Some(key) = &self.recommend {
+            block.push_str("\nrecommend ");
+            block.push_str(key);
+        }
+        block
+    }
+
+    pub fn append_to(&self, mut body: String) -> Result<String, DetailsError> {
+        if body.is_empty() || body.len() > BOARD_MAX_BODY_BYTES {
+            return Err(DetailsError::BodySize);
+        }
+        if self.options.is_empty() && self.recommend.is_none() {
+            return Ok(body);
+        }
+        self.validate()?;
+        if Self::contains_block(&body) {
+            return Err(DetailsError::ExistingBlock);
+        }
+        body.push_str(START);
+        body.push_str(&self.block());
+        body.push_str(END);
+        if body.len() > BOARD_MAX_BODY_BYTES {
+            return Err(DetailsError::BodySize);
+        }
+        Ok(body)
+    }
+
+    /// Only interpret a complete, canonical suffix. Unknown or malformed blocks stay literal.
+    pub fn parse(body: &str) -> Option<(&str, Self)> {
+        if body.len() > BOARD_MAX_BODY_BYTES {
+            return None;
+        }
+        let (text, details) = Self::decode_suffix(body)?;
+        (!text.is_empty() && !Self::contains_block(text)).then_some((text, details))
+    }
+
+    fn contains_block(text: &str) -> bool {
+        text.split_inclusive(END)
+            .any(|part| Self::decode_suffix(part).is_some())
+    }
+
+    fn decode_suffix(body: &str) -> Option<(&str, Self)> {
+        let (text, block) = body.strip_suffix(END)?.rsplit_once(START)?;
+        let mut details = Self::default();
+        for line in block.split('\n') {
+            if let Some(raw) = line.strip_prefix("option ") {
+                let (key, quoted) = raw.split_once(' ')?;
+                if details.options.len() >= MAX_OPTIONS || quoted.len() > 6 * MAX_LABEL_BYTES + 2 {
+                    return None;
+                }
+                details.options.push(QuestionOption {
+                    key: key.to_owned(),
+                    label: json::deserialize(quoted.as_bytes()).ok()?,
+                });
+            } else if let Some(key) = line.strip_prefix("recommend ")
+                && details.recommend.is_none()
+            {
+                details.recommend = Some(key.to_owned());
+            } else {
+                return None;
+            }
+        }
+        details.validate().ok()?;
+        (details.block() == block).then_some((text, details))
+    }
+}

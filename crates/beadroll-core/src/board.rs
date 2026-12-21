@@ -3,6 +3,7 @@ mod apply;
 pub mod awaiting;
 mod batch;
 pub mod cursor;
+pub mod details;
 pub mod digest;
 pub mod event;
 pub mod grammar;
@@ -28,6 +29,8 @@ mod tests_admission;
 mod tests_awaiting;
 #[cfg(test)]
 mod tests_awaiting_scale;
+#[cfg(test)]
+mod tests_details;
 #[cfg(test)]
 mod tests_differential;
 #[cfg(test)]
@@ -56,6 +59,7 @@ pub use cursor::{
     caller_hash, classify_standalone_await_tag, is_unseen_event, maximal_ids, message_priority,
     plan_board_inbox, plan_multi_board_inbox, resolve_flaw_thread, truncate_utf8_preview,
 };
+pub use details::{MessageDetails, QuestionOption};
 pub use digest::Digest128;
 pub use event::{
     ActorMeta, AwaitAnswerKind, BoardDiagnostic, BoardEvent, BoardOp, ClearAwaiting,

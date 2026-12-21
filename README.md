@@ -452,6 +452,29 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
 For `resolve`, `reopen`, `archive` and `retract`, you can pass the reason as
 a positional argument or use `-r TEXT` or `--reason TEXT`.
 
+### Offering choices
+
+Use `--option KEY=LABEL` on a post or reply to offer two to nine choices.
+The author can suggest one with `--recommend KEY`. A suggestion never records
+an answer or changes who is awaiting a response.
+
+```sh
+bead board post release "Send the preview build?" --as alice --ask bob \
+  --kind decision --option send="Send preview" --option hold="Wait for QA" \
+  --recommend hold
+```
+
+Give each choice a unique key matching `[a-z][a-z0-9_-]{0,31}`. Labels can
+contain up to 512 UTF-8 bytes. A label such as `Notify @all` sends no mention.
+Readers see the choices in the order you provide them. Numbers are for display.
+
+The message ends with a readable `[bead board v1]` block so older clients can
+preserve the choices through sync and rekey. The block counts toward the 65,536-byte
+body limit. JSON keeps the original `body` and exposes `options` (an array of
+`key` and `label` pairs) and the optional `recommend` key. Unknown or malformed
+blocks stay literal. A truncated inbox preview omits the typed choices.
+Use `bead board read --thread ID --json` for the complete messages.
+
 ### Everyday board commands
 
 | Task | Command |
