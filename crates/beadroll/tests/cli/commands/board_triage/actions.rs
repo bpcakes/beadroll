@@ -5,13 +5,18 @@ use super::*;
 
 const HIDDEN: [&str; 6] = ["board", "pending", "--local", "--snoozed", "--as", "bob"];
 
-fn pinned_triage(cli: &BoardCli<'_>, machine: &Machine, failpoints: &str) -> Command {
+pub(super) fn pinned_triage(cli: &BoardCli<'_>, machine: &Machine, failpoints: &str) -> Command {
     cli.pinned(machine, ["board", "triage", "--as", "bob", "--color=never"])
         .failpoints(failpoints)
         .command()
 }
 
-fn paused_snooze(cli: &BoardCli<'_>, machine: &Machine, gate: &Gate, point: &str) -> Terminal {
+pub(super) fn paused_snooze(
+    cli: &BoardCli<'_>,
+    machine: &Machine,
+    gate: &Gate,
+    point: &str,
+) -> Terminal {
     let mut cmd = pinned_triage(cli, machine, &gate.at(point));
     cmd.env_remove("BEAD_PROJECT");
     let mut tty = Terminal::start(cmd, None);
@@ -133,6 +138,22 @@ fn approvals_prior_decisions_and_structured_fyis_allow_snooze_but_never_ack() {
 }
 
 #[test]
+fn a_pasted_snooze_cannot_defer_the_next_unseen_request() {
+    let sandbox = crate::sandbox();
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    routine(&cli);
+    routine(&cli);
+    let mut tty = Terminal::start(triage(&cli, &[]), None);
+    assert!(tty.until(MENU).contains("Request 1 of 2"));
+    tty.send("skip\nsnooze 1h\n");
+    assert!(tty.until(MENU).contains("Request 2 of 2"));
+    tty.send("quit\n");
+    tty.exit(0);
+    assert_eq!(cli.expect_json(HIDDEN)["count"].as_i64(), Some(0));
+}
+
+#[test]
 fn a_local_snooze_advances_to_the_next_request_without_answering_or_reading() {
     let sandbox = crate::sandbox();
     let cli = BoardCli::in_root(&sandbox, sandbox.root());
@@ -155,13 +176,7 @@ fn a_local_snooze_advances_to_the_next_request_without_answering_or_reading() {
     let mut tty = Terminal::start(triage(&cli, &["--all-boards"]), None);
     let text = tty.until(MENU);
     assert!(text.contains("[ops]") && text.contains(&id), "{text:?}");
-    for invalid in [
-        "snooze",
-        "snooze soon",
-        "snooze 0",
-        "snooze 30m now",
-        "snooze 100000000d",
-    ] {
+    for invalid in ["snooze", "snooze soon", "snooze 0", "snooze 30m now"] {
         tty.send(&format!("{invalid}\n"));
         let error = tty.until(MENU);
         assert!(
@@ -169,6 +184,12 @@ fn a_local_snooze_advances_to_the_next_request_without_answering_or_reading() {
             "{error:?}"
         );
     }
+    tty.send("snooze 100000000d\n");
+    let error = tty.until(MENU);
+    assert!(
+        error.contains("supported calendar") && error.contains("shorter duration"),
+        "{error:?}"
+    );
     tty.send("snooze 1h30m\n");
     let next = tty.until(MENU);
     assert!(
@@ -419,4 +440,39 @@ fn ack_refuses_a_request_that_was_answered_while_confirming() {
     tty.until("no longer matches");
     tty.exit(1);
     assert_eq!(count(&cli, &id), 2);
+}
+
+#[test]
+fn a_fork_warning_survives_a_snooze_refused_after_refresh() {
+    use beadroll_test_support::board::rewrite_board_segments;
+
+    let sandbox = crate::sandbox();
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    let remote = cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let writer = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
+    let joined = writer.expect_json(["board", "join", path_text(&remote), "--alias", "ops"]);
+    let replica = joined["replica"].as_str().unwrap();
+    routine(&writer);
+    let segment = store_dir_for(&writer.home, "ops")
+        .join(layout::EVENTS)
+        .join(replica)
+        .join("000001.jsonl");
+    let current = std::fs::read_to_string(segment).unwrap();
+    let revised = current.replace("Read the report", "Check the revised report");
+    let mut tty = Terminal::start(triage(&cli, &[]), None);
+    assert!(tty.until(MENU).contains("Read the report"));
+    rewrite_board_segments(
+        &remote,
+        "change the request on the foreign replica",
+        &[(replica, &[revised.as_bytes()])],
+    );
+    tty.send("snooze 1h\n");
+    let error = tty.until("no longer matches");
+    assert_eq!(
+        error.matches("Local copies were archived").count(),
+        1,
+        "{error}"
+    );
+    tty.exit(1);
+    assert_eq!(cli.expect_json(HIDDEN)["count"].as_i64(), Some(0));
 }

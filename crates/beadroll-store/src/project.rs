@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::configuration::Configuration;
-use beadroll_git::{Cancel, Deadline, Fact};
+use beadroll_git::{Cancel, Deadline, Fact, Output};
 
 use crate::discover::origin_name;
 use crate::error::Error;
@@ -106,16 +106,67 @@ fn try_current_project_with(
     Ok(found)
 }
 
+fn project_override(settings: &Settings, max_slug: usize) -> Option<String> {
+    slugify_project(settings.var("BEAD_PROJECT")?.to_str()?, max_slug)
+}
+
+fn checkout_root(top: &Output) -> Option<PathBuf> {
+    if !top.success() {
+        return None;
+    }
+    let line = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+    if line.is_empty() {
+        return None;
+    }
+    let root = normalize_path(OsStr::from_bytes(line));
+    root.is_absolute().then_some(root)
+}
+
+fn configured_project(root: &Path, max_slug: usize) -> Option<String> {
+    let bytes = read_bounded_regular_file(&root.join(".beadroll.json"))?;
+    let config = Configuration::read(&bytes).ok()?;
+    slugify_project(config.project()?, max_slug)
+}
+
+pub struct ProjectConfigSnapshot {
+    root: Option<PathBuf>,
+    project: Option<String>,
+}
+
+impl ProjectConfigSnapshot {
+    /// Resolve the checkout before acquiring board locks, even if its config is absent.
+    pub fn capture(
+        settings: &Settings,
+        deadline: Deadline,
+        cancel: Option<&Arc<Cancel>>,
+    ) -> Result<Self, Error> {
+        let bounded = settings.git.tighten_limits(deadline, cancel);
+        let root = if project_override(settings, MAX_HANDLE_BYTES).is_some() {
+            None
+        } else {
+            checkout_root(&settings.checkout.fact(&bounded, Fact::Toplevel)?)
+        };
+        let project = root
+            .as_deref()
+            .and_then(|path| configured_project(path, MAX_HANDLE_BYTES));
+        bounded.check()?;
+        Ok(Self { root, project })
+    }
+
+    /// Recheck only the bounded local file, without invoking Git.
+    pub fn unchanged(&self) -> bool {
+        self.root
+            .as_deref()
+            .is_none_or(|path| configured_project(path, MAX_HANDLE_BYTES) == self.project)
+    }
+}
+
 fn resolve_project(
     original_settings: &Settings,
     bounded_env: &beadroll_git::Env,
     max_slug: usize,
 ) -> Result<Option<String>, Error> {
-    if let Some(overridden) = original_settings
-        .var("BEAD_PROJECT")
-        .and_then(OsStr::to_str)
-        && let Some(slug) = slugify_project(overridden, max_slug)
-    {
+    if let Some(slug) = project_override(original_settings, max_slug) {
         return Ok(Some(slug));
     }
     let fallback = match bounded_env.cancellation() {
@@ -141,23 +192,10 @@ fn resolve_project(
         }
     };
     bounded.check()?;
-    if !top.success() {
+    let Some(root) = checkout_root(&top) else {
         return Ok(None);
-    }
-    let line = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
-    if line.is_empty() {
-        return Ok(None);
-    }
-    let root = normalize_path(OsStr::from_bytes(line));
-    if !root.is_absolute() {
-        return Ok(None);
-    }
-    let config_path: PathBuf = root.join(".beadroll.json");
-    if let Some(bytes) = read_bounded_regular_file(&config_path)
-        && let Ok(config) = Configuration::read(&bytes)
-        && let Some(project) = config.project()
-        && let Some(slug) = slugify_project(project, max_slug)
-    {
+    };
+    if let Some(slug) = configured_project(&root, max_slug) {
         return Ok(Some(slug));
     }
     bounded.check()?;

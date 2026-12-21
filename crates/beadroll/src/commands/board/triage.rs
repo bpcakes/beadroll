@@ -316,6 +316,7 @@ impl Request {
         self,
         ctx: &BoardContext,
         duration: Duration,
+        mut warn: impl FnMut(&Failure),
     ) -> Result<BoardCommandOutput, Failure> {
         snooze::update(
             ctx,
@@ -325,7 +326,10 @@ impl Request {
                 as_handle: self.as_handle,
                 duration: Some(duration),
             },
-            Some(&self.token),
+            snooze::Mode::Triage {
+                token: &self.token,
+                warn: &mut warn,
+            },
         )
         .map_err(review_failure)
     }

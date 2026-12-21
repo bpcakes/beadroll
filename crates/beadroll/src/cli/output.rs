@@ -6,7 +6,8 @@ use std::os::fd::{AsFd, BorrowedFd};
 
 pub(crate) use hook::read_hook_input;
 pub(crate) use stream::{
-    BoundedStderr, confirm, prompt, run_stream, write_batch, write_hook_notice,
+    BoundedStderr, confirm, discard_pending_input, prompt, run_stream, write_batch,
+    write_hook_notice,
 };
 
 use super::Printed;

@@ -84,17 +84,21 @@ pub(super) fn run(
                     .request
                     .ok_or_else(|| Failure::new(Code::Validation, "review only"))
             };
+            let mut warned = false;
             let output = match action {
                 Action::Skip => continue,
                 Action::Refresh => continue 'reload,
                 Action::Quit => return Ok(done("Triage ended.")),
                 Action::Send(answer) => request()?.publish(ctx, answer)?,
-                Action::Snooze(duration) => request()?.snooze(ctx, duration)?,
+                Action::Snooze(duration) => request()?.snooze(ctx, duration, |notice| {
+                    warnings.warn(notice);
+                    warned = true;
+                })?,
             };
             let Outcome::Structured(reply) = &output.outcome else {
                 return Ok(output);
             };
-            let warned = match &output.warnings {
+            warned |= match &output.warnings {
                 BoardWarnings::Failures(notices) => {
                     for notice in notices {
                         super::warn(notice, output_mode, colors.stderr);
@@ -167,6 +171,9 @@ impl Session<'_> {
             .chain(review.notices.iter().cloned());
         if let Some(action) = self.page(lines, &menu, PageMode::Required)? {
             return Ok(action);
+        }
+        if request.is_some() {
+            output::discard_pending_input()?;
         }
         loop {
             let Some(command) = self.ask(&menu)? else {
@@ -247,15 +254,19 @@ impl Session<'_> {
     }
 
     fn snooze(&self, arg: &str) -> Result<Option<Action>, Failure> {
-        if let Ok(duration) = super::duration::parse(arg, "snooze")
-            && triage::valid_snooze_duration(self.ctx, duration)
-        {
-            return Ok(Some(match self.write(&[Line::from("Refreshing…")])? {
-                StreamWrite::Closed => Action::Quit,
-                StreamWrite::Written => Action::Snooze(duration),
-            }));
-        }
-        let status = self.explain("Use a positive duration such as snooze 30m or snooze 1h30m.")?;
+        let message = match super::duration::parse(arg, "snooze") {
+            Ok(duration) if triage::valid_snooze_duration(self.ctx, duration) => {
+                return Ok(Some(match self.write(&[Line::from("Refreshing…")])? {
+                    StreamWrite::Closed => Action::Quit,
+                    StreamWrite::Written => Action::Snooze(duration),
+                }));
+            }
+            Ok(duration) if !duration.is_zero() => {
+                "The reminder is beyond the supported calendar. Use a shorter duration."
+            }
+            _ => "Use a positive duration such as snooze 30m or snooze 1h30m.",
+        };
+        let status = self.explain(message)?;
         Ok((status == StreamWrite::Closed).then_some(Action::Quit))
     }
 
