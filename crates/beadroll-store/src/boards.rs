@@ -46,12 +46,12 @@ pub use leave::{
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 pub use preflight::inspect_recovery_artifacts;
 pub use projection::{
-    BoardLockStatus, BoardReadSnapshot, ColdReplayPolicy, board_lock_status, board_projection_path,
-    board_segment_files, is_board_last_sync_fresh, is_board_pull_fresh,
+    BoardLockStatus, BoardReadSnapshot, ColdReplayPolicy, PinnedBoardEvents, board_lock_status,
+    board_projection_path, board_segment_files, is_board_last_sync_fresh, is_board_pull_fresh,
     load_board_projection_locked_into, load_board_projection_readonly,
     load_board_snapshot_readonly, load_board_snapshot_readonly_reusing,
     load_board_snapshot_readonly_with_policy, load_board_snapshot_with_anchor_readonly,
-    read_board_replica_segments_with_repair_nofollow,
+    pin_board_events, read_board_replica_segments_with_repair_nofollow,
     read_board_replica_segments_with_repair_nofollow_into,
     read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
     record_hook_pull_attempt,

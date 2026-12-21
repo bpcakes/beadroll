@@ -1,3 +1,4 @@
+mod foreign;
 mod preflight;
 
 use std::collections::BTreeMap;
@@ -125,7 +126,7 @@ fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
     .into())
 }
 
-fn has_higher_segment(map: &BTreeMap<String, String>, file: &str) -> bool {
+fn has_higher_segment<T>(map: &BTreeMap<String, T>, file: &str) -> bool {
     map.range::<str, _>((Bound::Excluded(file), Bound::Unbounded))
         .next()
         .is_some()
@@ -185,7 +186,30 @@ struct SegmentEntry<'a> {
     file: &'a str,
     replica: ReplicaId,
     remote_oid: &'a Oid,
-    remote_has_higher: bool,
+}
+
+enum SegmentChange {
+    Keep,
+    Extend,
+    Replace,
+}
+
+fn segment_change(
+    file: &str,
+    local_files: Option<&BTreeMap<String, String>>,
+    remote_segments: &BTreeMap<String, (&str, &Oid)>,
+    ours: &[u8],
+    theirs: &[u8],
+) -> SegmentChange {
+    if ours == theirs || (ours.starts_with(theirs) && !has_higher_segment(remote_segments, file)) {
+        SegmentChange::Keep
+    } else if theirs.starts_with(ours)
+        && local_files.is_none_or(|files| !has_higher_segment(files, file))
+    {
+        SegmentChange::Extend
+    } else {
+        SegmentChange::Replace
+    }
 }
 
 fn extend_local_segment(
@@ -234,7 +258,6 @@ fn merge_one_segment(
         file,
         replica,
         remote_oid,
-        remote_has_higher,
     } = seg;
     let ws = link.workspace();
     let target = ws.dir.join(path);
@@ -279,18 +302,26 @@ fn merge_one_segment(
         work.acc.pulled += their_lines as i64;
         return Ok(());
     };
-    if theirs == ours {
-        return Ok(());
-    }
-    let local_has_higher = work
-        .local_by_replica
-        .get(&replica)
-        .is_some_and(|files| has_higher_segment(files, file));
-    if ours.starts_with(&theirs) && !remote_has_higher {
-        return Ok(());
-    }
-    if theirs.starts_with(&ours) && !local_has_higher {
-        return extend_local_segment(link, path, &ours, &theirs, written_oid, their_lines, work);
+    match segment_change(
+        file,
+        work.local_by_replica.get(&replica),
+        remote_segments,
+        &ours,
+        &theirs,
+    ) {
+        SegmentChange::Keep => return Ok(()),
+        SegmentChange::Extend => {
+            return extend_local_segment(
+                link,
+                path,
+                &ours,
+                &theirs,
+                written_oid,
+                their_lines,
+                work,
+            );
+        }
+        SegmentChange::Replace => {}
     }
     if replica == binding.replica {
         return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
@@ -328,7 +359,8 @@ pub(crate) fn merge_board_segments(
 ) -> Result<BoardMergeResult, Error> {
     let ws = link.workspace();
     link.reload_memo();
-    let local_by_replica = collect_local_segments(ws, |path, replica, _| {
+    let events = beadroll_store::pin_board_events(ws)?;
+    let local_by_replica = collect_local_segments(ws, &events, |path, replica, _| {
         if !scope.includes(replica) {
             return Ok(false);
         }
@@ -341,6 +373,16 @@ pub(crate) fn merge_board_segments(
     })?;
     let local = link.local_board_blobs(BlobUse::Comparison, binding.object_format)?;
     let remote_by_replica = collect_remote_segments(ws, tip, listing, scope)?;
+    foreign::check_foreign_history(
+        link,
+        tip,
+        binding.replica,
+        &remote_by_replica,
+        &local,
+        &events,
+        scope,
+    )?;
+    drop(events);
     let mut work = MergeWork {
         acc,
         unflushed: Unflushed::new(),
@@ -375,9 +417,7 @@ pub(crate) fn merge_board_segments(
                     &mut work,
                 )?;
             }
-            let mut iter = segments.iter().peekable();
-            while let Some((file, &(path, remote_oid))) = iter.next() {
-                let remote_has_higher = iter.peek().is_some();
+            for (file, &(path, remote_oid)) in &segments {
                 merge_one_segment(
                     link,
                     tip,
@@ -387,7 +427,6 @@ pub(crate) fn merge_board_segments(
                         file,
                         replica,
                         remote_oid,
-                        remote_has_higher,
                     },
                     &segments,
                     &local,

@@ -1,4 +1,5 @@
 mod codec;
+mod foreign;
 mod readonly;
 
 pub use readonly::{
@@ -51,7 +52,8 @@ struct ReplicaSegments {
     files: Vec<String>,
 }
 
-pub(super) struct PinnedBoardEvents {
+pub struct PinnedBoardEvents {
+    forks: Vec<(ReplicaId, String)>,
     events_fd: Option<OwnedFd>,
     replicas: Vec<ReplicaSegments>,
     segment_count: usize,
@@ -61,18 +63,14 @@ pub(super) struct PinnedBoardEvents {
 /// order, rejecting symlink directories and non-regular segment files.
 pub fn board_segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let pinned = pin_board_events(ws)?;
-    let mut out = Vec::with_capacity(pinned.segment_count);
-    for rep in pinned.replicas {
-        for file_name in rep.files {
-            out.push(rep.folder.join(file_name));
-        }
-    }
-    Ok(out)
+    let mut paths = Vec::with_capacity(pinned.segment_count);
+    paths.extend(pinned.paths());
+    Ok(paths)
 }
 
 /// Enumerate board segments holding strictly O(1) open FDs (one pinned `events/` fd plus at most
 /// one replica fd at a time), recording each replica's `(dev, ino)` so reads detect replacement.
-pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Error> {
+pub fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Error> {
     pin_events(ws, SegmentTemps::Keep)
 }
 
@@ -82,10 +80,12 @@ fn pin_events(ws: &Workspace, temps: SegmentTemps) -> Result<PinnedBoardEvents, 
             events_fd: None,
             replicas: Vec::new(),
             segment_count: 0,
+            forks: Vec::new(),
         });
     };
     let mut replicas = Vec::new();
     let mut segment_count = 0usize;
+    let mut forks = Vec::new();
     for replica_name in dir_entry_names_at(&events_fd, &ws.events_dir)? {
         let Some(replica) = ReplicaId::parse(&replica_name) else {
             continue;
@@ -97,7 +97,9 @@ fn pin_events(ws: &Workspace, temps: SegmentTemps) -> Result<PinnedBoardEvents, 
         };
         let dir_stat = rustix::fs::fstat(&replica_fd)
             .map_err(|err| IoError::at(&io::Error::from(err), &folder))?;
-        let files = segment_names_at(&replica_fd, &folder, temps)?;
+        let files = segment_names_at(&replica_fd, &folder, temps, |name| {
+            forks.push((replica, name))
+        })?;
         if !files.is_empty() {
             segment_count += files.len();
             replicas.push(ReplicaSegments {
@@ -114,6 +116,7 @@ fn pin_events(ws: &Workspace, temps: SegmentTemps) -> Result<PinnedBoardEvents, 
         events_fd: Some(events_fd),
         replicas,
         segment_count,
+        forks,
     })
 }
 
@@ -121,11 +124,16 @@ fn segment_names_at(
     replica_fd: &OwnedFd,
     folder: &Path,
     temps: SegmentTemps,
+    mut archive: impl FnMut(String),
 ) -> Result<Vec<String>, Error> {
     let mut files = Vec::new();
     for file_name in dir_entry_names_at(replica_fd, folder)? {
         if !is_segment_file(&file_name) {
-            temps.remove_at(replica_fd, &file_name);
+            if file_name.contains(".fork-") && super::sweep::is_segment_archive(&file_name) {
+                archive(file_name);
+            } else {
+                temps.remove_at(replica_fd, &file_name);
+            }
             continue;
         }
         let path = folder.join(&file_name);
@@ -194,7 +202,7 @@ pub fn read_board_replica_segments_with_repair_nofollow_into(
     else {
         return Ok(());
     };
-    let files = segment_names_at(&replica_fd, &folder, SegmentTemps::Sweep)?;
+    let files = segment_names_at(&replica_fd, &folder, SegmentTemps::Sweep, |_| {})?;
     append_repaired_segments(ws, &replica_fd, &folder, files, segments)
 }
 

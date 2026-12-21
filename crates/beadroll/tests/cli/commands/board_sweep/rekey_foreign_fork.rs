@@ -10,6 +10,10 @@ use super::{make_bare_remote, read_all_threads_canonical};
 
 struct ForeignForkFixture {
     cwd: PathBuf,
+    remote: PathBuf,
+    rep_c: String,
+    c_original: PathBuf,
+    t_gone_uid: String,
     a: Machine,
     b: Machine,
     store_a: PathBuf,
@@ -54,7 +58,7 @@ fn setup_foreign_fork(sandbox: &Sandbox) -> ForeignForkFixture {
         .join(layout::BOARDS)
         .join(init_a["dir"].as_str().unwrap());
     let (rep_b, store_b) = join_replica_and_store(&b, &cwd, remote_str);
-    let (rep_c, _) = join_replica_and_store(&c, &cwd, remote_str);
+    let (rep_c, store_c) = join_replica_and_store(&c, &cwd, remote_str);
     let (rep_d, store_d) = join_replica_and_store(&d, &cwd, remote_str);
 
     let t1 = b
@@ -81,28 +85,14 @@ fn setup_foreign_fork(sandbox: &Sandbox) -> ForeignForkFixture {
     c.cmd(["board", "sync"]).cwd(&cwd).expect_json();
 
     a.cmd(["board", "sync"]).cwd(&cwd).expect_json();
-    a.cmd([
-        "board",
-        "reply",
-        t1_id.as_str(),
-        "alice reply on surviving t1",
-        "--offline",
-        "--as",
-        "alice",
-    ])
-    .cwd(&cwd)
-    .expect_json();
-    a.cmd([
-        "board",
-        "reply",
-        t_gone_id.as_str(),
-        "alice reply on doomed thread",
-        "--offline",
-        "--as",
-        "alice",
-    ])
-    .cwd(&cwd)
-    .expect_json();
+    for (id, body) in [
+        (t1_id.as_str(), "alice reply on surviving t1"),
+        (t_gone_id.as_str(), "alice reply on doomed thread"),
+    ] {
+        a.cmd(["board", "reply", id, body, "--offline", "--as", "alice"])
+            .cwd(&cwd)
+            .expect_json();
+    }
 
     d.cmd([
         "board",
@@ -129,6 +119,10 @@ fn setup_foreign_fork(sandbox: &Sandbox) -> ForeignForkFixture {
 
     ForeignForkFixture {
         cwd,
+        remote,
+        c_original: seg1_path(&store_c, &rep_c),
+        rep_c,
+        t_gone_uid: t_gone["uid"].as_str().unwrap().to_owned(),
         a,
         b,
         store_a,
@@ -245,4 +239,45 @@ fn rekey_after_foreign_fork_preserves_surviving_causal_past_and_quarantines_vani
     assert!(rendered.contains("unrelated concurrent thread"));
     assert!(!rendered.contains("thread that will vanish"));
     assert!(!rendered.contains("alice reply on doomed thread"));
+}
+
+#[test]
+fn crash_after_displacement_does_not_allow_a_different_question_to_inherit_an_answer() {
+    let sandbox = crate::sandbox();
+    let fix = setup_foreign_fork(&sandbox);
+    fix.a
+        .cmd(["board", "rekey"])
+        .cwd(&fix.cwd)
+        .failpoints("rekey.before-commit=exit(98)")
+        .run_json()
+        .assert_exit(98);
+    assert_eq!(read_binding_replica(&fix.store_a), fix.old_rep_a);
+    assert!(!rekey_dir_names(&fix.store_a).is_empty());
+
+    let replacement = std::fs::read_to_string(&fix.c_original)
+        .unwrap()
+        .replace("thread that will vanish", "replacement question");
+    rewrite_board_segments(
+        &fix.remote,
+        "reuse the displaced thread ID",
+        &[(&fix.rep_c, &[replacement.as_bytes()])],
+    );
+    for command in ["sync", "rekey", "read"] {
+        let run = fix.a.cmd(["board", command]).cwd(&fix.cwd).run_json();
+        run.assert_exit(1).assert_error_code("JOURNAL_FORK");
+        assert!(run.stderr.contains(&fix.t_gone_uid), "{run:?}");
+        assert!(!run.stderr.contains("replacement question"));
+    }
+    assert!(rekey_dir_names(&fix.store_a).is_empty());
+    assert_eq!(read_binding_replica(&fix.store_a), fix.old_rep_a);
+
+    let fresh = crate::this_build(&sandbox, "ff-fresh");
+    join_replica_and_store(&fresh, &fix.cwd, path_text(&fix.remote));
+    let thread = fresh
+        .cmd(["board", "read", "--local", "--thread", &fix.t_gone_uid])
+        .cwd(&fix.cwd)
+        .expect_json();
+    let messages = thread["thread"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["body"].as_str(), Some("replacement question"));
 }
