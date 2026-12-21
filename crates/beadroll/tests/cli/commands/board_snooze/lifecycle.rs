@@ -180,6 +180,48 @@ fn restoring_the_ask_behind_an_automatic_return_wakes_it_but_an_obsolete_ask_doe
 }
 
 #[test]
+fn withdrawing_an_old_ask_and_its_remover_leaves_a_later_automatic_return_snoozed() {
+    for removal in [
+        None,
+        Some(("dana", &["--clear-awaiting"][..])),
+        Some(("alice", &[][..])),
+    ] {
+        let sandbox = crate::sandbox();
+        let (cli, id) = pending_board(&sandbox);
+        cli.expect_json(["board", "ask", &id, "--clear", "--as", "bob", "--offline"]);
+        let reply = |actor: &str, flags: &[&str]| {
+            cli.expect_json(
+                ["board", "reply", &id, "Review", "--as", actor, "--offline"]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+        };
+        let ask = || reply("bob", &["--ask", "alice"]);
+        let old = ask();
+        let retired = removal.map(|(actor, flags)| {
+            let removed = reply(actor, flags);
+            if actor == "alice" {
+                reply("bob", &[]);
+            }
+            (actor, removed)
+        });
+        ask();
+        let answer = reply("alice", &[]);
+        snooze(&cli, &id);
+        check_counts(&cli, 0, 1);
+        for (actor, message) in std::iter::once(("bob", old)).chain(retired) {
+            let message = message["id"].as_str().unwrap();
+            cli.expect_json(["board", "retract", message, "--as", actor, "--offline"]);
+            check_counts(&cli, 0, 1);
+        }
+        let hidden = cli.expect_json(PENDING.into_iter().chain(["--snoozed"]));
+        let request = &hidden["items"][0]["requests"][0];
+        assert_eq!(request["handoff"].as_str(), Some("auto"));
+        assert_eq!(request["message_uid"], answer["uid"]);
+    }
+}
+
+#[test]
 fn retracting_a_concurrent_clear_that_never_saw_the_request_leaves_it_snoozed() {
     let sandbox = crate::sandbox();
     let (cli, id) = pending_board(&sandbox);
