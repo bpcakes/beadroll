@@ -7,7 +7,8 @@ use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{Oid, TreeEntry};
 use beadroll_store::{
-    BoardStore, Workspace, board_segment_files, check_journal_destinations, relative,
+    BoardStore, PinnedBoardEvents, Workspace, check_journal_destinations, pin_board_events,
+    relative,
 };
 
 use super::BoardMergeScope;
@@ -77,10 +78,11 @@ pub(super) fn classify_replica_filename_relation(
 
 pub(super) fn collect_local_segments(
     ws: &Workspace,
+    events: &PinnedBoardEvents,
     mut include: impl FnMut(&Path, ReplicaId, &str) -> Result<bool, Error>,
 ) -> Result<LocalReplicaMap, Error> {
     let mut files = LocalReplicaMap::new();
-    for path in board_segment_files(ws)? {
+    for path in events.paths() {
         ws.settings.git.check()?;
         let rel = relative(ws, &path);
         if let Some(parsed) = JournalPath::canonical(&rel)
@@ -147,9 +149,10 @@ pub(crate) fn preflight_board_merge(
     let ws = store.workspace();
     let remote_by_replica =
         collect_remote_segments(ws, tip, listing, BoardMergeScope::AllReplicas)?;
-    let local_by_replica = collect_local_segments(ws, |_, replica, file| {
-        Ok(replica != old_replica || !removed_old_files.contains(file))
-    })?;
+    let local_by_replica =
+        collect_local_segments(ws, &pin_board_events(ws)?, |_, replica, file| {
+            Ok(replica != old_replica || !removed_old_files.contains(file))
+        })?;
     for (replica, segments) in remote_by_replica {
         if let Some(local_files) = local_by_replica.get(&replica) {
             let _ = classify_replica_filename_relation(tip, replica, local_files, &segments)?;
