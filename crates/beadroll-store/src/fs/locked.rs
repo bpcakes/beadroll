@@ -3,14 +3,14 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::ops::Deref;
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
 use beadroll_git::{Cancel, Deadline, IoError};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-use super::FileMode;
+use super::{FileMode, enforce_private_file};
 use crate::error::Error;
 
 const INITIAL_LOCK_BACKOFF: Duration = Duration::from_millis(2);
@@ -70,11 +70,11 @@ impl LockTarget<'_> {
         };
         let meta = ensure_regular_file(&file, path, label)?;
         match self {
-            Self::Path(LockCreate::Create) => enforce_private_mode(&file, &meta, path)?,
+            Self::Path(LockCreate::Create) => enforce_private_file(&file, &meta, path)?,
             Self::Path(LockCreate::ExistingOnly) => {}
             Self::Sibling { .. } => {
                 // A writable lock outside the store may be owned by another user.
-                let _ = enforce_private_mode(&file, &meta, path);
+                let _ = enforce_private_file(&file, &meta, path);
             }
         }
         Ok(file)
@@ -130,14 +130,6 @@ fn ensure_regular_file(
         .into());
     }
     Ok(meta)
-}
-
-fn enforce_private_mode(file: &File, meta: &std::fs::Metadata, path: &Path) -> Result<(), Error> {
-    if (meta.mode() & 0o777) != 0o600 {
-        rustix::fs::fchmod(file, Mode::RUSR | Mode::WUSR)
-            .map_err(|error| IoError::at(&io::Error::from(error), path))?;
-    }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -268,7 +260,7 @@ impl LockedFile {
             .map(File::from)
             .map_err(|error| IoError::at(&io::Error::from(error), path))?;
         let meta = ensure_regular_file(&file, path, None)?;
-        enforce_private_mode(&file, &meta, path)?;
+        enforce_private_file(&file, &meta, path)?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(TryLockError::WouldBlock) => {
@@ -339,6 +331,8 @@ impl Drop for LockedFile {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt as _;
+
     use super::*;
 
     #[test]

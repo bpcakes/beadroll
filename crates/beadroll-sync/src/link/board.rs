@@ -5,7 +5,7 @@ use std::path::Path;
 use beadroll_core::board::{BoardManifest, is_valid_board_ref};
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{
-    EndpointCheck, IoError, ObjectFormat, Oid, SshDefault, VerifiedEndpoint, board_local_damage,
+    EndpointCheck, ObjectFormat, Oid, SshDefault, VerifiedEndpoint, board_local_damage,
     board_sync_env, local_damage, verify_detached_endpoint,
 };
 use beadroll_store::{BoardTransportLock, Endpoint, StagedBoardDir, Workspace, hex_token, layout};
@@ -367,16 +367,7 @@ impl<'a> Link<'a> {
         check_sync_git_real_dir(&self.git_dir)?;
         if self.stored_format_differs(wanted)? {
             self.before_replacement();
-            let stale = self
-                .git_dir
-                .with_file_name(format!(".sync.{}.stale", hex_token(32)));
-            match std::fs::rename(&self.git_dir, &stale) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(IoError::at(&error, &stale).into());
-                }
-                _ => {}
-            }
-            let _ = std::fs::remove_dir_all(&stale);
+            super::replaced::discard(&self.git_dir)?;
         }
         self.object_format = Some(wanted);
         ensure_bare_repo(&self.ws.settings.git, &self.git_dir, wanted)?;

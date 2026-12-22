@@ -1,6 +1,6 @@
 #![allow(
     unsafe_code,
-    reason = "one of the two audited unsafe spots (AGENTS.md): a constructor that runs before main, the signal disposition and descriptor flags"
+    reason = "an audited unsafe module (AGENTS.md): a constructor that runs before main, signal handlers and dispositions, and descriptor flags"
 )]
 
 use std::io;

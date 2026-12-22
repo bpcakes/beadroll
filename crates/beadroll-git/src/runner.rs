@@ -389,7 +389,7 @@ fn failure(args: &[OsString], output: &Output) -> Error {
 
 #[allow(
     unsafe_code,
-    reason = "one of the two audited unsafe spots (AGENTS.md): code that runs in the child between fork and exec"
+    reason = "an audited unsafe module (AGENTS.md): code that runs in the child between fork and exec"
 )]
 pub(crate) fn detach(command: &mut Command) {
     // SAFETY: the closure runs in the forked child before exec, where only async-signal-safe calls

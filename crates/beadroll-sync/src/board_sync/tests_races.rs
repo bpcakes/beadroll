@@ -208,8 +208,8 @@ fn fetch_racing_forget_and_rejoin_creates_zero_zombie_dir_and_zero_aba_reuse() {
 }
 
 #[test]
-fn cancel_before_push_start_clears_uncertain_push_via_uncancelled_step4_and_init_preflights_alias()
-{
+fn cancel_before_push_start_clears_uncertain_push_via_uncancelled_cleanup_and_init_preflights_alias()
+ {
     let dir = TestDir::new();
     let root = dir.path();
     let checkout = init_sha1_checkout(root);

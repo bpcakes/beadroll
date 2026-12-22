@@ -179,7 +179,7 @@ fn plan_and_merge_foreign_under_ws_lock(
     )?;
 
     // Merge foreign replicas BEFORE reading canonical segments and building the surviving
-    // projection so Run 1 and any post-`rekey.before-commit` retry see identical post-merge state,
+    // projection so the first run and any post-`rekey.before-commit` retry see identical post-merge state,
     // and a post-commit crash never leaves displaced foreign segments canonical.
     merge_foreign_before_commit(
         store,

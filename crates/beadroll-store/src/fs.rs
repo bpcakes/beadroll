@@ -23,7 +23,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{self, Value};
@@ -60,6 +60,23 @@ impl FileMode {
             FileMode::Private => 0o600,
         }
     }
+}
+
+/// Gives an open file of the store mode 0600, whatever the umask made of it.
+pub(crate) fn enforce_private_file(file: &File, meta: &Metadata, path: &Path) -> Result<(), Error> {
+    if meta.mode() & 0o777 != 0o600 {
+        rustix::fs::fchmod(file, Mode::RUSR | Mode::WUSR)
+            .map_err(|err| IoError::at(&io::Error::from(err), path))?;
+    }
+    Ok(())
+}
+
+/// `enforce_private_file` for an open folder, whose mode is 0700.
+pub(crate) fn enforce_private_dir(dir: impl AsFd) -> rustix::io::Result<()> {
+    if rustix::fs::fstat(&dir)?.st_mode & 0o777 != 0o700 {
+        rustix::fs::fchmod(&dir, Mode::RWXU)?;
+    }
+    Ok(())
 }
 
 pub fn private_dirs(path: &Path, failpoints: &Failpoints) -> Result<(), Error> {

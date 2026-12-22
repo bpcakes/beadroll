@@ -11,6 +11,7 @@ macro_rules! regex {
 mod ambient_state;
 mod catch_alls;
 mod deferred;
+mod file_handling;
 mod file_lengths;
 mod finding_names;
 mod import_lines;

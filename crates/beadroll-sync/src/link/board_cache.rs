@@ -156,15 +156,6 @@ pub(super) fn map_board_endpoint_error(git_dir: &Path, error: EndpointError) -> 
     }
 }
 
-fn quarantine_board_sync_git(git_dir: &Path, stamp_ns: i128) -> Result<(), Error> {
-    let aside = git_dir.with_file_name(format!("sync.git.damaged-{stamp_ns}"));
-    match std::fs::rename(git_dir, &aside) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(IoError::at(&err, &aside).into()),
-    }
-}
-
 pub(crate) fn verify_or_rebuild_board_sync_git(
     settings: &Settings,
     sync_git: &Path,
@@ -193,7 +184,7 @@ pub(crate) fn verify_or_rebuild_board_sync_git(
             Ok(()) => return Ok(()),
             Err(Error::SyncRepoDamaged(_)) if !rebuilt => {
                 rebuilt = true;
-                quarantine_board_sync_git(sync_git, settings.clock.real_ns())?;
+                super::replaced::keep_damaged(sync_git, &settings.clock)?;
             }
             Err(err) => return Err(err),
         }
