@@ -1,12 +1,6 @@
-# bead's checks on every push and pull request, shaped and pinned like
-# jig-sh's rust-tests.yml: formatting, lints, the tests on Linux and macOS with their doctests,
-# cargo-deny, and the tests of the infra/ drivers on every Python they may meet; and fuzz/'s
-# targets formatted, checked, linted and run through cargo-deny on the root's toolchain, which
-# needs no nightly (they are fuzzed nightly, in rust-nightly.yml). The oracle, the
-# differential checks against CPython and the mixed Python/Rust fleets ran here until the cutover
-# removed the Python implementation (commit b10a55c has them). The nightly checks are
-# rust-nightly.yml's. Nothing here touches a real store or a real remote: every test builds its own
-# repositories and bare remotes in a temporary directory.
+# Each change runs the full Linux suite, macOS platform checks, and doctests and locale tests
+# on both systems. The full macOS suite and fuzzing run in rust-nightly.yml.
+# Every test builds its own repositories and bare remotes in a temporary directory.
 name: rust
 
 on:
@@ -84,13 +78,25 @@ jobs:
         run: cargo build --package beadroll-test-support --locked
 
   test:
-    name: cargo nextest (${{ matrix.os }})
+    name: cargo nextest (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.total }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
+        shard: [1, 2]
+        include:
+          - os: ubuntu-latest
+            profile: ci
+            total: 2
+            packages: --workspace
+          - os: macos-latest
+            profile: macos
+            shard: 1
+            total: 1
+            # Neither package contributes tests to this profile. The core library still builds.
+            packages: --workspace --exclude beadroll-core --exclude xtask
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -103,14 +109,17 @@ jobs:
       # Every machine of every test runs the bead this build makes: the beadroll package's tests
       # are given it by Cargo, the other crates' find it in the profile directory above them.
       - name: Run the tests
-        run: cargo nextest run --workspace --locked --profile ci
-      # Nextest does not run doctests.
+        run: >-
+          cargo nextest run ${{ matrix.packages }} --locked --profile ${{ matrix.profile }}
+          --partition hash:${{ matrix.shard }}/${{ matrix.total }}
+      # The second Linux partition has room for locale setup. Run these once per OS.
       - name: Run the doctests
+        if: matrix.shard == matrix.total
         run: cargo test --workspace --doc --locked
       # The ignored locale tests, which fail without their locales and git's German and French
       # messages; macOS ships both, Ubuntu needs them installed.
       - name: Install the locales and git translations the locale tests need
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.shard == matrix.total
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q language-pack-de-base language-pack-fr-base
@@ -121,13 +130,14 @@ jobs:
           sudo localedef -i en_US -f ISO-8859-1 en_US.ISO-8859-1
           sudo localedef -c -i en_US -f ANSI_X3.4-1968 en_US.US-ASCII
       - name: Run the locale tests
-        run: cargo nextest run --workspace --locked --profile locales --run-ignored only
+        if: matrix.shard == matrix.total
+        run: cargo nextest run ${{ matrix.packages }} --locked --profile locales --run-ignored only
       - name: Upload test timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: test-timings-${{ matrix.os }}
-          path: target/nextest/ci/junit.xml
+          name: test-timings-${{ matrix.os }}-${{ matrix.shard }}
+          path: target/nextest/${{ matrix.profile }}/junit.xml
           retention-days: 7
 
   deny:
