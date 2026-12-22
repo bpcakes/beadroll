@@ -13,7 +13,7 @@ fn every_push_runs_both_linux_shards_and_the_macos_platform_tests() {
         "runs-on: ${{ matrix.os }}",
         "fail-fast: false",
         "os: [ubuntu-latest]\nshard: [1, 2]",
-        "- os: ubuntu-latest\nprofile: ci\ntotal: 2",
+        "- os: ubuntu-latest\nprofile: ci\ntotal: 2\npackages: --workspace\n",
         "- os: macos-latest\nprofile: macos\nshard: 1\ntotal: 1",
     ] {
         assert!(
@@ -21,12 +21,14 @@ fn every_push_runs_both_linux_shards_and_the_macos_platform_tests() {
             "missing `{required}` in {matrix}"
         );
     }
-    step_with(
+    let suite = step_with(
         &steps,
-        &[
-            "cargo nextest run --workspace --locked --profile ${{ matrix.profile }}",
-            "--partition slice:${{ matrix.shard }}/${{ matrix.total }}",
-        ],
+        &["cargo nextest run ${{ matrix.packages }} --locked --profile ${{ matrix.profile }}"],
+    );
+    assert!(
+        steps[suite].iter().any(|line| {
+            line.trim() == "--partition hash:${{ matrix.shard }}/${{ matrix.total }}"
+        })
     );
     step_with(
         &steps,
@@ -36,7 +38,7 @@ fn every_push_runs_both_linux_shards_and_the_macos_platform_tests() {
     assert!(
         steps[docs]
             .iter()
-            .any(|line| line.trim() == "if: matrix.shard == 1")
+            .any(|line| line.trim() == "if: matrix.shard == matrix.total")
     );
 }
 

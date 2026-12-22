@@ -77,7 +77,7 @@ fn every_push_runs_the_locale_tests_once_their_locales_are_installed() {
         "the locale tests run before their locales are installed"
     );
     let installs = test[installed].join("\n");
-    assert!(installs.contains("if: runner.os == 'Linux' && matrix.shard == 1"));
+    assert!(installs.contains("if: runner.os == 'Linux' && matrix.shard == matrix.total"));
     for locale in [
         "de_DE.UTF-8",
         "fr_FR.UTF-8",
@@ -91,8 +91,8 @@ fn every_push_runs_the_locale_tests_once_their_locales_are_installed() {
     assert!(
         test[ran]
             .iter()
-            .any(|line| line.trim() == "if: matrix.shard == 1"),
-        "the first shard on each system must run the locale tests"
+            .any(|line| line.trim() == "if: matrix.shard == matrix.total"),
+        "the last shard on each system must run the locale tests"
     );
 }
 
