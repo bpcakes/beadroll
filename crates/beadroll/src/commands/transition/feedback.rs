@@ -118,13 +118,21 @@ pub(super) fn append_close_feedback(
     unblocked: &[Brief],
     epic_progress: &[EpicProgress],
 ) {
-    if !unblocked.is_empty() {
-        let mut names: Vec<String> = unblocked
+    let finished: Vec<&EpicProgress> = epic_progress
+        .iter()
+        .filter(|e| e.ready_to_close())
+        .collect();
+    let to_work_on: Vec<&Brief> = unblocked
+        .iter()
+        .filter(|brief| finished.iter().all(|epic| epic.id != brief.id))
+        .collect();
+    if !to_work_on.is_empty() {
+        let mut names: Vec<String> = to_work_on
             .iter()
             .take(UNBLOCKED_NAMED)
             .map(|b| format!("{} [P{}] {}", b.id, str_of(&b.priority), b.title_text()))
             .collect();
-        let extra = unblocked.len().saturating_sub(UNBLOCKED_NAMED);
+        let extra = to_work_on.len().saturating_sub(UNBLOCKED_NAMED);
         if extra > 0 {
             names.push(format!("and {extra} more"));
         }
@@ -133,7 +141,7 @@ pub(super) fn append_close_feedback(
             names.join(", ")
         )));
     }
-    for epic in epic_progress.iter().filter(|e| e.ready_to_close()) {
+    for epic in finished {
         lines.push(Line::from(format!(
             "Epic {}: all {} children done — ready to close ({})",
             epic.id, epic.total, epic.title

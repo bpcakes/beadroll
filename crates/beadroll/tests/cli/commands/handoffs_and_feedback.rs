@@ -130,9 +130,16 @@ fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
     assert_eq!(epics[0]["ready_to_close"].as_bool(), Some(true));
 
     let extra = a.create_with("Follow-up", &["--parent", &epic]);
+    let waiting = a.create("Waits for the follow-up");
+    a.bead(["dep", "add", &waiting, &extra]);
     let human = a.run(["close", &extra, "-r", "done"]);
     human.assert_ok();
     assert!(human.stdout.contains("ready to close"), "{}", human.stdout);
+    let unblocked = (human.stdout.lines())
+        .find(|line| line.starts_with("Unblocked (now ready):"))
+        .expect("the unblocked issue");
+    assert!(unblocked.contains(&waiting), "{unblocked}");
+    assert!(!unblocked.contains(&epic), "{unblocked}");
 }
 
 #[test]
