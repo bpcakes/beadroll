@@ -247,13 +247,15 @@ impl Workspace {
         read
     }
 
+    fn take_meta_object(&self, meta: Arc<Metadata>) -> Object {
+        self.meta_read.replace(None);
+        Arc::unwrap_or_clone(meta).into_object()
+    }
+
     pub fn save_meta(&self, values: &[(&str, Value)]) -> Result<(), Error> {
         self.ensure_tracker("Workspace::save_meta")?;
         let mut meta = match self.metadata(MetadataRead::Strict) {
-            Ok(meta) => {
-                self.meta_read.replace(None);
-                Arc::unwrap_or_clone(meta).into_object()
-            }
+            Ok(meta) => self.take_meta_object(meta),
             Err(_) => {
                 let remote = values.iter().find(|(key, _)| *key == "remote");
                 if !remote.is_some_and(|(_, value)| value.truthy()) {
@@ -262,13 +264,7 @@ impl Workspace {
                 Object::new()
             }
         };
-        for (key, value) in values {
-            if value.truthy() || (*key == "published" && matches!(value, Value::Object(_))) {
-                meta.insert((*key).to_owned(), value.clone());
-            } else if matches!(value, Value::Null) {
-                meta.shift_remove(*key);
-            }
-        }
+        apply_meta_values(&mut meta, values);
         if let Some(Value::Str(remote)) = meta.get("remote")
             && self.is_origin_chosen(OsStr::new(remote))?
         {
@@ -288,8 +284,7 @@ impl Workspace {
         if !self.is_origin_chosen(OsStr::new(remote))? {
             return Ok(());
         }
-        self.meta_read.replace(None);
-        let mut meta = Arc::unwrap_or_clone(meta).into_object();
+        let mut meta = self.take_meta_object(meta);
         meta.shift_remove("remote");
         self.write_meta_object(meta)
     }
@@ -318,24 +313,12 @@ impl Workspace {
             return;
         }
         let mut meta = match self.metadata(MetadataRead::Strict) {
-            Ok(meta) => {
-                self.meta_read.replace(None);
-                Arc::unwrap_or_clone(meta).into_object()
-            }
+            Ok(meta) => self.take_meta_object(meta),
             Err(_) => Object::new(),
         };
-        let mut wrote_published = false;
-        for (key, value) in values {
-            if *key == "published" {
-                wrote_published = true;
-            }
-            if value.truthy() || (*key == "published" && matches!(value, Value::Object(_))) {
-                meta.insert((*key).to_owned(), value.clone());
-            } else if matches!(value, Value::Null) {
-                meta.shift_remove(*key);
-            }
-        }
-        if wrote_published && !values.iter().any(|(key, _)| *key == "published_to") {
+        apply_meta_values(&mut meta, values);
+        let supplied = |name: &str| values.iter().any(|(key, _)| *key == name);
+        if supplied("published") && !supplied("published_to") {
             meta.insert("published_to".to_owned(), sync_meta.published_to.clone());
         }
         match &sync_meta.remembered_remote {
@@ -374,6 +357,16 @@ impl Workspace {
             )));
         }
         Ok(name)
+    }
+}
+
+fn apply_meta_values(meta: &mut Object, values: &[(&str, Value)]) {
+    for (key, value) in values {
+        if value.truthy() || (*key == "published" && matches!(value, Value::Object(_))) {
+            meta.insert((*key).to_owned(), value.clone());
+        } else if matches!(value, Value::Null) {
+            meta.shift_remove(*key);
+        }
     }
 }
 

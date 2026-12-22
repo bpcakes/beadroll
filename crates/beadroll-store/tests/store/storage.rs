@@ -32,6 +32,43 @@ fn workspace(home: &Path, name: &str, vars: &[(&str, &str)]) -> Workspace {
 mod metadata {
     use super::workspace;
     use beadroll_core::json::{self, Format, Int, Value};
+    use beadroll_store::SyncMeta;
+    use beadroll_test_support::json;
+
+    #[test]
+    fn metadata_writes_keep_empty_publications_and_honor_explicit_removals() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = workspace(root.path(), "writes", &[]);
+        std::fs::create_dir_all(&ws.dir).unwrap();
+        let path = ws.dir.join("meta.json");
+        let read = || beadroll_store::json_text(&std::fs::read(&path).unwrap()).unwrap();
+        let initial = br#"{"name":"kept","published_to":"old","other":1,"published":{"a":2}}"#;
+        let updates = [
+            ("name", Value::from("")),
+            ("published", json!({})),
+            ("published_to", Value::Null),
+            ("other", json!({})),
+            ("new", Value::from("added")),
+        ];
+        let expected = json!({"name":"kept","other":1,"published":{},"new":"added"});
+
+        std::fs::write(&path, initial).unwrap();
+        ws.save_meta(&updates).unwrap();
+        let saved = read();
+        assert!(json::identical(&saved, &expected), "{saved:?}");
+
+        std::fs::write(&path, initial).unwrap();
+        ws.record_sync_meta(&SyncMeta::empty(), &updates);
+        let Value::Object(mut synced) = read() else {
+            unreachable!()
+        };
+        assert!(matches!(
+            synced.shift_remove("last_sync"),
+            Some(Value::Str(_))
+        ));
+        let synced = Value::Object(synced);
+        assert!(json::identical(&synced, &expected), "{synced:?}");
+    }
 
     #[test]
     fn typed_metadata_preserves_rewrites_and_refreshes_after_replacement() {
