@@ -17,9 +17,9 @@ pub const MAX_TREE_RAW_BYTES: usize = 96 * 1024 * 1024;
 pub const REGULAR_BLOB: u32 = 0o100644;
 
 const FILE_TYPE_MASK: u32 = 0o170000;
-const TREE_MODE: u32 = 0o040000;
+pub const TREE_MODE: u32 = 0o040000;
 const FILE_MODE: u32 = 0o100000;
-const EXEC_BLOB: u32 = 0o100755;
+pub const EXEC_BLOB: u32 = 0o100755;
 const SYMLINK_MODE: u32 = 0o120000;
 const GITLINK_MODE: u32 = 0o160000;
 
@@ -52,16 +52,8 @@ pub struct TreeEntry {
 }
 
 impl TreeEntry {
-    pub fn is_regular_blob(&self) -> bool {
-        self.mode == REGULAR_BLOB
-    }
-
     pub fn is_file(&self) -> bool {
         self.mode & FILE_TYPE_MASK == FILE_MODE
-    }
-
-    pub fn is_blob(&self) -> bool {
-        matches!(self.mode & FILE_TYPE_MASK, FILE_MODE | SYMLINK_MODE)
     }
 }
 

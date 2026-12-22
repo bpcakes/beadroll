@@ -147,29 +147,16 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
         );
         let listed = list_tree_with_subtrees(&mut objects, &commit).unwrap();
         assert!(listed.files.iter().any(|entry| {
-            entry.path == b"events/m1/000001.jsonl"
-                && entry.is_regular_blob()
-                && entry.is_file()
-                && entry.is_blob()
+            entry.path == b"events/m1/000001.jsonl" && entry.mode == REGULAR_BLOB && entry.is_file()
         }));
         assert!(listed.files.iter().any(|entry| {
-            entry.path == b"events/m1/run"
-                && entry.mode == 0o100755
-                && !entry.is_regular_blob()
-                && entry.is_file()
-                && entry.is_blob()
+            entry.path == b"events/m1/run" && entry.mode == 0o100755 && entry.is_file()
         }));
         assert!(listed.files.iter().any(|entry| {
-            entry.path == b"events/m1/link"
-                && entry.mode == 0o120000
-                && !entry.is_file()
-                && entry.is_blob()
+            entry.path == b"events/m1/link" && entry.mode == 0o120000 && !entry.is_file()
         }));
         assert!(listed.files.iter().any(|entry| {
-            entry.path == b"events/m1/module"
-                && entry.mode == 0o160000
-                && !entry.is_file()
-                && !entry.is_blob()
+            entry.path == b"events/m1/module" && entry.mode == 0o160000 && !entry.is_file()
         }));
         assert_eq!(
             listed

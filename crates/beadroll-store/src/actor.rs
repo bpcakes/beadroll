@@ -13,8 +13,6 @@ use crate::settings::Settings;
 
 pub use bounded::{EnvPs, nearest_harness_in_env, nearest_nested_harness, run_ps_in_env};
 
-pub(crate) type Ps<'a> = dyn Fn(u32) -> Option<(i32, String)> + 'a;
-
 pub(crate) enum PsStep {
     Found(&'static str),
     Parent(u32),
@@ -53,10 +51,6 @@ pub(crate) fn classify_ps_line(status: i32, stdout: &str) -> PsStep {
         Some(next) => PsStep::Parent(next),
         None => PsStep::Stop,
     }
-}
-
-pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
-    walk_harness(parent, |pid| Ok(ps(pid))).ok().flatten()
 }
 
 fn walk_harness(
@@ -381,6 +375,12 @@ fn root_conversation(metadata: &OsStr) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Ps<'a> = dyn Fn(u32) -> Option<(i32, String)> + 'a;
+
+    fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
+        walk_harness(parent, |pid| Ok(ps(pid))).unwrap()
+    }
 
     fn table(rows: &[(u32, &str)]) -> impl Fn(u32) -> Option<(i32, String)> {
         move |pid| {

@@ -71,10 +71,6 @@ struct JudgeContext<'a> {
 }
 
 impl DefaultBranch {
-    pub fn claim_statuses(&self, claims: &[ClaimQuery<'_>]) -> Result<Vec<ClaimGitStatus>, Error> {
-        Ok(self.claim_status_report(claims)?.statuses)
-    }
-
     pub fn claim_status_report(
         &self,
         claims: &[ClaimQuery<'_>],

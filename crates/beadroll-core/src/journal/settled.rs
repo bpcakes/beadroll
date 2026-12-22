@@ -26,7 +26,8 @@ impl<'a> SettledJournal<'a> {
         self.0.raw.iter()
     }
 
-    pub fn unplaced_event(self, id: EventId) -> Option<&'a Event> {
+    #[cfg(test)]
+    pub(crate) fn unplaced_event(self, id: EventId) -> Option<&'a Event> {
         self.0.unplaced.get(&id)
     }
 

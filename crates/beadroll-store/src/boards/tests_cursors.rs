@@ -8,6 +8,7 @@ use beadroll_core::board::{
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::Deadline;
 
+use super::cursors::prune_stale_session_cursors_locked;
 use super::tests::{install_team_board_with_default, locked_projection, test_settings};
 use super::*;
 use crate::settings::Settings;
@@ -105,7 +106,7 @@ fn session_cursor_seeds_strictly_from_handle_and_never_from_sibling_sessions() {
 
     // Brand-new Session B MUST NOT seed from sibling Session A; with no handle: cursor it gets
     // a fresh baseline and sees both t1 and t2.
-    let cur_b = load_board_cursor_locked(&lock, &proj, &sess_b, base_ms).unwrap();
+    let cur_b = load_board_cursor_readonly(&store, &proj, &sess_b, base_ms).unwrap();
     let plan_b = plan_board_inbox(
         "team",
         &proj,
@@ -117,7 +118,7 @@ fn session_cursor_seeds_strictly_from_handle_and_never_from_sibling_sessions() {
     assert_eq!(plan_b.items.len(), 2);
 
     // Now persist handle:claude-beadroll having seen ONLY t1 (limit = 1).
-    let cur_h = load_board_cursor_locked(&lock, &proj, &handle_caller, base_ms).unwrap();
+    let cur_h = load_board_cursor_readonly(&store, &proj, &handle_caller, base_ms).unwrap();
     let plan_h = plan_board_inbox(
         "team",
         &proj,
@@ -142,7 +143,7 @@ fn session_cursor_seeds_strictly_from_handle_and_never_from_sibling_sessions() {
 
     // Brand-new Session C seeds strictly from handle:claude-beadroll -> sees only t2!
     let sess_c = BoardCaller::by_session("claude", "sess-c", "claude-beadroll").unwrap();
-    let cur_c = load_board_cursor_locked(&lock, &proj, &sess_c, base_ms).unwrap();
+    let cur_c = load_board_cursor_readonly(&store, &proj, &sess_c, base_ms).unwrap();
     let plan_c = plan_board_inbox(
         "team",
         &proj,
@@ -347,7 +348,7 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
 
     // Commit at day +31 triggers the first automatic prune -> removes old-1 and stamps .last-prune.
     let day31 = base_ms + SESSION_CURSOR_MAX_AGE_MS + DAY_MS;
-    let seed = load_board_cursor_locked(&lock, &proj, &georg, day31).unwrap();
+    let seed = load_board_cursor_readonly(&store, &proj, &georg, day31).unwrap();
     let delta = beadroll_core::board::BoardInboxDelta::default();
     commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &delta, day31).unwrap();
     assert!(
@@ -446,7 +447,7 @@ fn empty_delta_commit_persists_seeded_baseline_for_unrendered_board() {
 
     // Two days later, t1 (from t0 - 1h) MUST still be unseen instead of re-seeded into baseline!
     let t0_plus_2d = t0 + 2 * DAY_MS;
-    let reloaded = load_board_cursor_locked(&lock, &proj, &georg, t0_plus_2d).unwrap();
+    let reloaded = load_board_cursor_readonly(&store, &proj, &georg, t0_plus_2d).unwrap();
     let later = plan_board_inbox(
         "team",
         &proj,

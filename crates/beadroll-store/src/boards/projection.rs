@@ -231,27 +231,6 @@ fn append_repaired_segments(
     Ok(())
 }
 
-/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments for a single
-/// replica using pinned `NOFOLLOW | NONBLOCK` opens, rejecting symlinks and non-regular files.
-pub fn read_board_replica_segments_with_repair_nofollow(
-    ws: &Workspace,
-    replica: ReplicaId,
-) -> Result<Vec<SegmentData>, Error> {
-    let mut segments = Vec::new();
-    read_board_replica_segments_with_repair_nofollow_into(ws, replica, &mut segments)?;
-    Ok(segments)
-}
-
-/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments using pinned
-/// `NOFOLLOW | NONBLOCK` directory-relative opens, rejecting symlinks and non-regular files.
-pub fn read_board_segments_with_repair_nofollow(
-    ws: &Workspace,
-) -> Result<BTreeMap<ReplicaId, Vec<SegmentData>>, Error> {
-    let mut by_replica: BTreeMap<ReplicaId, Vec<SegmentData>> = BTreeMap::new();
-    read_board_segments_with_repair_nofollow_into(ws, &mut by_replica)?;
-    Ok(by_replica)
-}
-
 /// Load the current cached projection or replay into the caller's empty journal. Retain the
 /// journal until after releasing `ws.lock`, including on a partial read. Cache write failures
 /// are returned separately so callers can keep the replayed projection.

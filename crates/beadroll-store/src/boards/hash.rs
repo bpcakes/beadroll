@@ -2,16 +2,12 @@ use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
-use beadroll_git::{IoError, ObjectFormat, ObjectHasher, ObjectKind, Oid, object_id};
+use beadroll_git::{IoError, ObjectFormat, ObjectHasher, ObjectKind, Oid};
 
 use crate::error::Error;
 use crate::fs::open_regular;
 
 const CHUNK_BYTES: usize = 65_536;
-
-pub fn git_blob_oid(format: ObjectFormat, data: &[u8]) -> Result<Oid, Error> {
-    Ok(object_id(ObjectKind::Blob, data, format))
-}
 
 pub fn git_blob_oid_of_path(format: ObjectFormat, path: &Path) -> Result<(u64, Oid), Error> {
     let (mut file, meta) =
@@ -70,7 +66,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use beadroll_git::Env;
+    use beadroll_git::{Env, object_id};
 
     use super::*;
 
@@ -142,7 +138,7 @@ mod tests {
                     .check()
                     .unwrap()
                     .stdout_text();
-                let got_mem = git_blob_oid(format, payload).unwrap();
+                let got_mem = object_id(ObjectKind::Blob, payload, format);
                 assert_eq!(got_mem.as_str(), expected, "{flag} payload {idx}");
                 let mut f = File::open(&file_path).unwrap();
                 let got_file =

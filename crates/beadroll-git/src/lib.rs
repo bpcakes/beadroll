@@ -43,10 +43,11 @@ pub use error::{Error, IoError, strerror};
 pub use format::{ObjectFormat, StoredFormat, stored_format};
 pub use hash::{ObjectHasher, Oid, local_remote_digest, object_id, remote_digest};
 pub use objects::{
-    MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
-    MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Objects, REGULAR_BLOB, ReadError,
-    RootEntry, TreeEntry, TreeListing, VerifiedObject, WalkError, batch_answers, commit_tree,
-    list_tree_with_subtrees, peel_commit, root_tree, tree_mode_to_mktree, walk_tree_with_subtrees,
+    EXEC_BLOB, MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES,
+    MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Objects,
+    REGULAR_BLOB, ReadError, RootEntry, TREE_MODE, TreeEntry, TreeListing, VerifiedObject,
+    WalkError, batch_answers, commit_tree, list_tree_with_subtrees, peel_commit, root_tree,
+    tree_mode_to_mktree, walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
 pub use runner::{Ended, Env, Git, KillScope, Output, ProcessCapture, spawn_error};
@@ -56,4 +57,4 @@ pub use url::{
     Redaction, SafeRemote, display_remote_text, is_local_path, normalize_remote,
     redact_urls_in_text, safe_display_remote, strip_text_bytes, without_password,
 };
-pub use writers::{Hasher, RawTrees, Refs, Trees, WriteError, mktree_z, mktree_z_entry};
+pub use writers::{Hasher, RawTrees, Refs, Trees, WriteError, mktree_z_entry};

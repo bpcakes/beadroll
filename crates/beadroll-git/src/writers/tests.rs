@@ -63,6 +63,11 @@ fn blobs_trees_and_refs_are_written_as_the_one_shot_commands_write_them() {
     refs.apply(&["delete refs/beads/x".to_owned()]).unwrap();
 }
 
+fn one_shot(env: &Env, entries: &[u8]) -> Oid {
+    let made = env.git(["mktree", "-z"]).input(entries.to_vec()).string();
+    Oid::parse(&made.unwrap()).unwrap()
+}
+
 #[test]
 fn raw_trees_preserve_special_and_non_utf8_names_across_batch_and_one_shot() {
     let (_dir, env) = repository();
@@ -71,10 +76,6 @@ fn raw_trees_preserve_special_and_non_utf8_names_across_batch_and_one_shot() {
     let mut raw_trees = RawTrees::new(&env);
     assert_eq!(
         raw_trees.make(b"").unwrap().as_str(),
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-    );
-    assert_eq!(
-        mktree_z(&env, b"").unwrap().as_str(),
         "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
     );
     let mut entries = Vec::new();
@@ -88,7 +89,7 @@ fn raw_trees_preserve_special_and_non_utf8_names_across_batch_and_one_shot() {
             .extend_from_slice(&mktree_z_entry("100644", ObjectKind::Blob, &blob, name).unwrap());
     }
     let batch_oid = raw_trees.make(&entries).unwrap();
-    let one_shot_oid = mktree_z(&env, &entries).unwrap();
+    let one_shot_oid = one_shot(&env, &entries);
     assert_eq!(batch_oid, one_shot_oid);
 
     let listed = env
@@ -114,13 +115,6 @@ fn raw_trees_preserve_special_and_non_utf8_names_across_batch_and_one_shot() {
     assert_eq!(raw_trees.make(b"\0"), Err(WriteError::Rejected));
     assert_eq!(raw_trees.make(b"x\0\0y\0"), Err(WriteError::Rejected));
     assert_eq!(raw_trees.make(b"missing-nul"), Err(WriteError::Rejected));
-    assert!(matches!(mktree_z(&env, b"\0"), Err(Error::Failed { .. })));
-
-    // Cancelled env fails fast in mktree_z even with invalid input.
-    let cancel = std::sync::Arc::new(crate::Cancel::new().unwrap());
-    cancel.cancel();
-    let cancelled = env.with_deadline(crate::Deadline::Never, cancel);
-    assert_eq!(mktree_z(&cancelled, b"\0"), Err(Error::Cancelled));
 }
 
 #[test]
@@ -181,7 +175,7 @@ fn mktree_z_entry_validates_modes_names_and_round_trips_sha1_and_sha256() {
             mixed.extend_from_slice(&mktree_z_entry(mode, kind, oid, name).unwrap());
         }
         let oid = raw.make(&mixed).unwrap();
-        assert_eq!(oid, mktree_z(&env, &mixed).unwrap());
+        assert_eq!(oid, one_shot(&env, &mixed));
         let listed = env.git(["ls-tree", "-z", oid.as_str()]).check().unwrap();
         assert_eq!(
             listed.stdout, mixed,

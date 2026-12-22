@@ -3,9 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use crate::Oid;
-use crate::error::Error;
 use crate::objects::ObjectKind;
-use crate::runner::Env;
 use crate::session::{Process, SessionError, git_client};
 
 const PATHS_AT_A_TIME: usize = 32;
@@ -151,21 +149,6 @@ pub fn mktree_z_entry(
     out.extend_from_slice(name);
     out.push(0);
     Ok(out)
-}
-
-pub fn mktree_z(env: &Env, entries: &[u8]) -> Result<Oid, Error> {
-    env.check()?;
-    if validate_raw_tree_entries(entries).is_err() {
-        return Err(Error::Failed {
-            command: "mktree".to_owned(),
-            said: "invalid NUL-delimited tree input".to_owned(),
-        });
-    }
-    let oid = env.git(["mktree", "-z"]).input(entries.to_vec()).string()?;
-    Oid::parse(&oid).ok_or_else(|| Error::Failed {
-        command: "mktree".to_owned(),
-        said: format!("unexpected mktree output: {oid:?}"),
-    })
 }
 
 fn validate_raw_tree_entries(entries: &[u8]) -> Result<(), WriteError> {

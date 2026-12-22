@@ -105,13 +105,6 @@ impl Register {
         self.len() == 0
     }
 
-    pub fn as_values(&self) -> Option<&IdMap<Value>> {
-        match self {
-            Self::Value(_, tags) => Some(tags),
-            Self::Status(_) => None,
-        }
-    }
-
     pub fn as_status(&self) -> Option<&IdMap<StatusEntry>> {
         match self {
             Self::Status(tags) => Some(tags),
