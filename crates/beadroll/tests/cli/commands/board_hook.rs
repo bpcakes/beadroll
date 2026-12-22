@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
 use beadroll_store::{BoardRegistry, layout};
-use beadroll_test_support::{git, path_text};
+use beadroll_test_support::{Sandbox, git, path_text};
 
 use super::board_fixture::{BoardCli, detached_settings, make_bare_remote};
 
@@ -16,6 +16,18 @@ fn init_board(cli: &BoardCli<'_>, remote: &Path, alias: &str) {
     cli.expect_json([
         "board", "init", "--remote", remote_str, "--alias", alias, "--handle", "georg",
     ]);
+}
+
+fn init_team_board_in_repo<'s>(
+    sandbox: &'s Sandbox,
+    root: &Path,
+    remote_name: &str,
+) -> (BoardCli<'s>, PathBuf) {
+    let cli = BoardCli::new(sandbox, root.join("repo"), root.join("home"));
+    init_git_checkout(&cli.work, "https://example.com/org/repo.git");
+    let remote = make_bare_remote(root, remote_name);
+    init_board(&cli, &remote, "team");
+    (cli, remote)
 }
 
 pub(super) fn store_dir_for(home: &Path, alias: &str) -> PathBuf {
