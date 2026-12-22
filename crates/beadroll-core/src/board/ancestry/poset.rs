@@ -44,6 +44,20 @@ struct WatchState {
     ready: BinaryHeap<Reverse<(EventId, usize)>>,
 }
 
+impl WatchState {
+    fn park_if_needed(&mut self, (chain, required): (BoardChainId, usize), waiter: Waiter) -> bool {
+        let emitted = self.next_idx.get(&chain).copied().unwrap_or(0);
+        if emitted >= required {
+            return false;
+        }
+        self.waiters
+            .entry(chain)
+            .or_default()
+            .push(Reverse((required, waiter)));
+        true
+    }
+}
+
 /// Edge-free watch-chain Kahn ordering over the induced poset `(V_T, ancestry.reaches)`.
 /// Evaluates shared base clocks once per distinct `(clock_set, clock_start)` via shared
 /// barriers and parks each node/barrier on one unsatisfied chain at a time, using
@@ -103,14 +117,13 @@ pub(super) fn poset_order(ancestry: &BoardAncestry, nodes: &[EventId]) -> Vec<Ev
 }
 
 fn build_watch_state(ancestry: &BoardAncestry, indexed: &[(usize, EventId)]) -> WatchState {
-    let mut chain_nodes: BTreeMap<BoardChainId, Vec<(u32, usize)>> = BTreeMap::new();
+    let mut chain_nodes: BTreeMap<BoardChainId, Vec<u32>> = BTreeMap::new();
     let mut node_chain_idx = Vec::with_capacity(indexed.len());
-    for (idx, &(_, id)) in indexed.iter().enumerate() {
+    for &(_, id) in indexed {
         if let Some(node) = ancestry.events.get(&id) {
-            let list = chain_nodes.entry(node.chain).or_default();
-            let pos_in_chain = list.len();
-            list.push((node.pos, idx));
-            node_chain_idx.push((node.chain, pos_in_chain));
+            let positions = chain_nodes.entry(node.chain).or_default();
+            node_chain_idx.push((node.chain, positions.len()));
+            positions.push(node.pos);
         }
     }
 
@@ -147,19 +160,11 @@ fn build_watch_state(ancestry: &BoardAncestry, indexed: &[(usize, EventId)]) -> 
             (!barriers[bid].ready).then_some(bid)
         };
 
-        let view = ancestry.clock_view(node);
-        let mut patch_reqs = Vec::new();
-        for (p_chain, seen_pos) in view.patch_entries() {
-            if p_chain == chain {
-                continue;
-            }
-            if let Some(list) = chain_nodes.get(&p_chain) {
-                let req_idx = list.partition_point(|&(p, _)| p <= seen_pos);
-                if req_idx > 0 {
-                    patch_reqs.push((p_chain, req_idx));
-                }
-            }
-        }
+        let patch = ancestry
+            .clock_view(node)
+            .patch_entries()
+            .filter(|&(c, _)| c != chain);
+        let patch_reqs = collect_reqs(&chain_nodes, patch);
 
         watch_nodes.push(NodeWatch {
             id,
@@ -180,67 +185,63 @@ fn build_watch_state(ancestry: &BoardAncestry, indexed: &[(usize, EventId)]) -> 
     }
 }
 
+fn chain_requirement(
+    chain: BoardChainId,
+    positions: &[u32],
+    seen_pos: u32,
+) -> Option<(BoardChainId, usize)> {
+    let count = positions.partition_point(|&pos| pos <= seen_pos);
+    (count > 0).then_some((chain, count))
+}
+
+fn collect_reqs(
+    chain_nodes: &BTreeMap<BoardChainId, Vec<u32>>,
+    entries: impl Iterator<Item = (BoardChainId, u32)>,
+) -> Vec<(BoardChainId, usize)> {
+    entries
+        .filter_map(|(chain, seen_pos)| {
+            chain_requirement(chain, chain_nodes.get(&chain)?, seen_pos)
+        })
+        .collect()
+}
+
 fn collect_base_reqs(
     base: super::BaseView<'_>,
-    chain_nodes: &BTreeMap<BoardChainId, Vec<(u32, usize)>>,
+    chain_nodes: &BTreeMap<BoardChainId, Vec<u32>>,
 ) -> Vec<(BoardChainId, usize)> {
-    let mut reqs = Vec::new();
     if base.len() <= chain_nodes.len() {
-        for (chain, seen_pos) in base.entries() {
-            if let Some(list) = chain_nodes.get(&chain) {
-                let req_idx = list.partition_point(|&(p, _)| p <= seen_pos);
-                if req_idx > 0 {
-                    reqs.push((chain, req_idx));
-                }
-            }
-        }
-    } else {
-        for (&chain, list) in chain_nodes {
-            if let Some(seen_pos) = base.reached(chain) {
-                let req_idx = list.partition_point(|&(p, _)| p <= seen_pos);
-                if req_idx > 0 {
-                    reqs.push((chain, req_idx));
-                }
-            }
-        }
+        return collect_reqs(chain_nodes, base.entries());
     }
-    reqs
+    chain_nodes
+        .iter()
+        .filter_map(|(&chain, positions)| chain_requirement(chain, positions, base.reached(chain)?))
+        .collect()
 }
 
 fn advance_barrier(bid: usize, state: &mut WatchState, woken_nodes: &mut Vec<usize>) {
-    let barrier = &mut state.barriers[bid];
-    if barrier.ready {
+    if state.barriers[bid].ready {
         return;
     }
-    while let Some(&(chain, req_idx)) = barrier.reqs.get(barrier.cursor) {
+    loop {
+        let barrier = &mut state.barriers[bid];
+        let Some(&req) = barrier.reqs.get(barrier.cursor) else {
+            barrier.ready = true;
+            woken_nodes.append(&mut barrier.waiters);
+            return;
+        };
         barrier.cursor += 1;
-        let emitted = state.next_idx.get(&chain).copied().unwrap_or(0);
-        if emitted < req_idx {
-            state
-                .waiters
-                .entry(chain)
-                .or_default()
-                .push(Reverse((req_idx, Waiter::Barrier(bid))));
+        if state.park_if_needed(req, Waiter::Barrier(bid)) {
             return;
         }
     }
-    barrier.ready = true;
-    woken_nodes.append(&mut barrier.waiters);
 }
 
 fn advance_node(v_idx: usize, state: &mut WatchState) {
     loop {
         match state.nodes[v_idx].stage {
             NodeStage::OwnChain => {
-                let chain = state.nodes[v_idx].chain;
-                let chain_idx = state.nodes[v_idx].chain_idx;
-                let emitted = state.next_idx.get(&chain).copied().unwrap_or(0);
-                if emitted < chain_idx {
-                    state
-                        .waiters
-                        .entry(chain)
-                        .or_default()
-                        .push(Reverse((chain_idx, Waiter::Node(v_idx))));
+                let node = &state.nodes[v_idx];
+                if state.park_if_needed((node.chain, node.chain_idx), Waiter::Node(v_idx)) {
                     return;
                 }
                 state.nodes[v_idx].stage = NodeStage::Base;
@@ -255,19 +256,13 @@ fn advance_node(v_idx: usize, state: &mut WatchState) {
                 state.nodes[v_idx].stage = NodeStage::Patch(0);
             }
             NodeStage::Patch(k) => {
-                let Some(&(chain, req_idx)) = state.nodes[v_idx].patch_reqs.get(k) else {
+                let Some(&req) = state.nodes[v_idx].patch_reqs.get(k) else {
                     state.nodes[v_idx].stage = NodeStage::Ready;
                     state.ready.push(Reverse((state.nodes[v_idx].id, v_idx)));
                     return;
                 };
                 state.nodes[v_idx].stage = NodeStage::Patch(k + 1);
-                let emitted = state.next_idx.get(&chain).copied().unwrap_or(0);
-                if emitted < req_idx {
-                    state
-                        .waiters
-                        .entry(chain)
-                        .or_default()
-                        .push(Reverse((req_idx, Waiter::Node(v_idx))));
+                if state.park_if_needed(req, Waiter::Node(v_idx)) {
                     return;
                 }
             }
