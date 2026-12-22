@@ -7,7 +7,7 @@ use beadroll_core::board::{
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_git::{Deadline, redact_urls_in_text};
+use beadroll_git::Deadline;
 use beadroll_store::{
     BoardBinding, BoardIdentityMode, BoardRegistry, RegistryEntry,
     load_board_snapshot_with_anchor_readonly,
@@ -193,11 +193,7 @@ pub(super) fn initial_prepare_boards(
                 if let Some(w) = warning {
                     emit_warning(&w);
                 }
-                skipped.push(SkippedBoard {
-                    board: target.alias.clone(),
-                    code: error.code,
-                    message: redact_urls_in_text(&error.message),
-                });
+                skipped.push(SkippedBoard::from_failure(&target.alias, &error));
                 if first_err.is_none() {
                     first_err = Some(error);
                 }
@@ -312,16 +308,9 @@ fn record_initial_skip(
     first_err: &mut Option<Failure>,
     emit_warning: &mut dyn FnMut(&Failure),
 ) {
-    let message = redact_urls_in_text(&err.message);
-    emit_warning(&Failure::new(
-        err.code,
-        format!("skipping board {alias}: {message}"),
-    ));
-    skipped.push(SkippedBoard {
-        board: alias.to_owned(),
-        code: err.code,
-        message,
-    });
+    let entry = SkippedBoard::from_failure(alias, &err);
+    emit_warning(&entry.warning());
+    skipped.push(entry);
     if first_err.is_none() {
         *first_err = Some(err);
     }

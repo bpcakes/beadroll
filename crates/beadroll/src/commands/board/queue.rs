@@ -8,13 +8,13 @@ use beadroll_store::BoardSnoozes;
 
 use super::details::MessageView;
 use super::preview::kind_tone;
+use super::read_batch::{ReadBatch, select_boards};
 use super::requests::{RequestViewer, read_for_viewer};
 use super::{
-    BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PendingView,
-    ReadSnapshot, SelectedBoard, SkippedBoard, display_thread_id, record_skipped_board,
-    select_boards, u64_value,
+    BoardCommandOutput, BoardContext, BoardScope, PendingArgs, PendingView, ReadSnapshot,
+    SelectedBoard, display_thread_id, u64_value,
 };
-use crate::commands::{Failure, Line, OutputMode, Reply, Tone, counted};
+use crate::commands::{Failure, Line, OutputMode, Tone, counted};
 
 struct PendingResults {
     view: PendingView,
@@ -112,12 +112,8 @@ fn collect_board_pending(
 
 pub(super) struct PendingQueue {
     results: PendingResults,
-    warnings: Vec<Failure>,
-    scope: BoardScope,
-    board_names: Vec<String>,
+    batch: ReadBatch,
     single_handle: Option<String>,
-    freshness: Freshness,
-    skipped: Vec<SkippedBoard>,
 }
 
 impl PendingQueue {
@@ -127,7 +123,7 @@ impl PendingQueue {
             .rows
             .into_iter()
             .map(|row| (row.board, row.uid));
-        (requests, self.warnings)
+        (requests, self.batch.warnings)
     }
 }
 
@@ -138,22 +134,16 @@ pub(super) fn load(
     columns: Option<&[String]>,
     mut retain: impl FnMut(SelectedBoard, ReadSnapshot, RequestViewer),
 ) -> Result<PendingQueue, Failure> {
-    let selected = select_boards(ctx, &args.select)?;
-    let scope = selected.scope;
-    let mut skipped = selected.skipped;
-    let mut warnings = selected.warnings;
+    let (selected, mut batch) = select_boards(ctx, &args.select)?;
     let mut results = PendingResults {
         view: args.view,
         rows: Vec::new(),
         snoozed: 0,
         unavailable: false,
     };
-    let mut board_names: Vec<String> = Vec::new();
-    let mut freshness = Freshness::Fresh;
-    let mut single_handle: Option<String> = None;
-    let mut first_err: Option<Failure> = None;
+    let mut single_handle = None;
 
-    for board in selected.boards {
+    for board in selected {
         let loaded = read_for_viewer(
             ctx,
             &board,
@@ -162,33 +152,18 @@ pub(super) fn load(
             output,
             columns,
         );
-        let (snap, viewer) = match loaded {
-            Ok(inputs) => inputs,
-            Err(err) => {
-                record_skipped_board(
-                    &board.alias,
-                    err,
-                    scope,
-                    &mut skipped,
-                    &mut warnings,
-                    &mut first_err,
-                )?;
-                continue;
-            }
+        let Some((mut snap, viewer)) = batch.or_skip(&board.alias, loaded)? else {
+            continue;
         };
-        if snap.freshness.is_stale() {
-            freshness = Freshness::Stale;
-        }
-        warnings.extend(snap.warnings.iter().cloned());
-        board_names.push(board.alias.clone());
-        if scope == BoardScope::Single {
+        batch.record_snapshot(&board, &mut snap);
+        if batch.scope == BoardScope::Single {
             single_handle = Some(viewer.handle().to_owned());
         }
         let reminders = super::snooze::reminders(
             &board,
             &viewer.identity.caller,
             ctx.detached.clock.real_ms(),
-            &mut warnings,
+            &mut batch.warnings,
         );
         results.unavailable |= reminders.is_none();
         let previous = results.rows.len();
@@ -205,11 +180,7 @@ pub(super) fn load(
         }
     }
 
-    if board_names.is_empty()
-        && let Some(err) = first_err
-    {
-        return Err(err);
-    }
+    batch.finish_reads()?;
 
     results.rows.sort_unstable_by(|a, b| {
         a.kind_rank
@@ -221,12 +192,8 @@ pub(super) fn load(
 
     Ok(PendingQueue {
         results,
-        warnings,
-        scope,
-        board_names,
+        batch,
         single_handle,
-        freshness,
-        skipped,
     })
 }
 
@@ -236,27 +203,11 @@ pub(crate) fn pending(
     output: OutputMode,
     columns: Option<&[String]>,
 ) -> Result<BoardCommandOutput, Failure> {
-    let queue = load(ctx, &args, output, columns, |_, _, _| {})?;
-    let warnings = queue.warnings;
-    let reply = render_pending_reply(
-        queue.results,
-        queue.scope,
-        queue.board_names,
-        queue.single_handle.as_deref(),
-        queue.freshness,
-        &queue.skipped,
-    );
-    Ok(BoardCommandOutput::with_warnings(reply, warnings))
-}
-
-fn render_pending_reply(
-    results: PendingResults,
-    scope: BoardScope,
-    board_names: Vec<String>,
-    single_handle: Option<&str>,
-    freshness: Freshness,
-    skipped: &[super::SkippedBoard],
-) -> Reply {
+    let PendingQueue {
+        results,
+        batch,
+        single_handle,
+    } = load(ctx, &args, output, columns, |_, _, _| {})?;
     let PendingResults {
         view,
         rows,
@@ -267,10 +218,10 @@ fn render_pending_reply(
     let count = rows.len();
     let item_values: Vec<Value> = rows
         .into_iter()
-        .map(|row| render_row(row, scope, &mut lines))
+        .map(|row| render_row(row, batch.scope, &mut lines))
         .collect();
     if lines.is_empty() {
-        let msg = match (view, single_handle) {
+        let msg = match (view, single_handle.as_deref()) {
             (PendingView::Snoozed, _) => "No snoozed requests.".to_owned(),
             (PendingView::Active, _) if snoozed > 0 => "No active requests.".to_owned(),
             (PendingView::Active, Some(handle)) => format!("No pending items awaiting {handle}."),
@@ -288,9 +239,9 @@ fn render_pending_reply(
         .with("items", item_values)
         .with("count", count as i64)
         .with("snoozed", snoozed as i64)
-        .with_some("snoozes_unavailable", unavailable.then_some(true))
-        .with("stale", freshness.is_stale());
-    scope.reply(fields, lines, board_names, single_handle, skipped)
+        .with_some("snoozes_unavailable", unavailable.then_some(true));
+    let (reply, warnings) = batch.reply(fields, lines, single_handle.as_deref());
+    Ok(BoardCommandOutput::with_warnings(reply, warnings))
 }
 
 fn render_row(row: PendingRow, scope: BoardScope, lines: &mut Vec<Line>) -> Value {

@@ -14,7 +14,7 @@ use beadroll_core::board::watch::{
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_git::{Deadline, redact_urls_in_text};
+use beadroll_git::Deadline;
 
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, Freshness, SkippedBoard, StreamMode, WaitArgs,
@@ -311,16 +311,9 @@ fn skip_seed_board(
     first_err: &mut Option<Failure>,
     emit_warning: &mut dyn FnMut(&Failure),
 ) {
-    let message = redact_urls_in_text(&err.message);
-    (emit_warning)(&Failure::new(
-        err.code,
-        format!("skipping board {}: {message}", board.target.alias),
-    ));
-    skipped.push(SkippedBoard {
-        board: board.target.alias.clone(),
-        code: err.code,
-        message,
-    });
+    let entry = SkippedBoard::from_failure(&board.target.alias, &err);
+    emit_warning(&entry.warning());
+    skipped.push(entry);
     if err.code != Code::NotJoined {
         board
             .tracker
