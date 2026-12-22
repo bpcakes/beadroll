@@ -65,6 +65,31 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
 }
 
 #[test]
+fn inbox_reports_the_cursor_error_when_no_opened_board_can_be_read() {
+    let sandbox = crate::sandbox();
+    let cli = setup_two_boards(&sandbox, sandbox.root());
+    let alpha = cli.store_path(&cli.board_dir_name("alpha"));
+    let beta = cli.store_path(&cli.board_dir_name("beta"));
+    std::fs::write(alpha.join(layout::BOARD_BINDING), b"{bad").unwrap();
+    let cursors = beta.join(layout::BOARD_CURSORS);
+    std::fs::create_dir_all(&cursors).unwrap();
+    let caller = BoardCaller::by_handle("georg").unwrap();
+    std::fs::write(cursors.join(cursor_file_name(&caller)), b"{bad").unwrap();
+
+    let inbox = ["board", "inbox", "--peek", "--as", "georg", "--local"];
+    let single = cli
+        .cmd(inbox.into_iter().chain(["--board", "beta"]))
+        .run_json();
+    single.assert_exit(1).assert_error_code("CONFIG");
+    let all = cli
+        .cmd(inbox.into_iter().chain(["--all-boards"]))
+        .run_json();
+    all.assert_exit(1);
+    assert!(all.stdout.is_empty());
+    assert_eq!(all.stderr, single.stderr);
+}
+
+#[test]
 fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_commit_failure() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-inbox-isolation");

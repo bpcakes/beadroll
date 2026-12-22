@@ -9,10 +9,10 @@ use beadroll_core::time::event_time;
 
 use super::links::link_value;
 use super::preview::{kind_tone, match_excerpt};
+use super::read_batch::select_boards;
 use super::{
     BoardCommandOutput, BoardContext, BoardSelect, ListScope, PullFallbackNotice, PullMode,
-    ReadSnapshot, display_message_id, display_thread_id, fields, pull_for_read,
-    record_skipped_board, select_boards, u64_value,
+    ReadSnapshot, display_message_id, display_thread_id, fields, pull_for_read, u64_value,
 };
 use crate::commands::queries::match_range_in_source;
 use crate::commands::{Failure, Line, OutputMode, Tone, counted};
@@ -210,12 +210,7 @@ pub(crate) fn search(
     output: OutputMode,
     columns: Option<&[String]>,
 ) -> Result<BoardCommandOutput, Failure> {
-    let selected = select_boards(ctx, &args.select)?;
-    let mut skipped = selected.skipped;
-    let mut warnings = selected.warnings;
-    let mut names = Vec::new();
-    let mut first_err = None;
-    let mut stale = false;
+    let (selected, mut batch) = select_boards(ctx, &args.select)?;
     let needle = args
         .text
         .as_deref()
@@ -227,29 +222,15 @@ pub(crate) fn search(
         total: 0,
         rows: BTreeMap::new(),
     };
-    for board in &selected.boards {
-        match pull_for_read(board, args.pull, PullFallbackNotice::Detailed) {
-            Ok(snap) => {
-                matches.scan(ctx, &args, &board.alias, &snap, needle.as_deref())?;
-                stale |= snap.freshness.is_stale();
-                warnings.extend(snap.warnings);
-                names.push(board.alias.clone());
-            }
-            Err(error) => record_skipped_board(
-                &board.alias,
-                error,
-                selected.scope,
-                &mut skipped,
-                &mut warnings,
-                &mut first_err,
-            )?,
-        }
+    for board in &selected {
+        let loaded = pull_for_read(board, args.pull, PullFallbackNotice::Detailed);
+        let Some(mut snap) = batch.or_skip(&board.alias, loaded)? else {
+            continue;
+        };
+        matches.scan(ctx, &args, &board.alias, &snap, needle.as_deref())?;
+        batch.record_snapshot(board, &mut snap);
     }
-    if names.is_empty()
-        && let Some(err) = first_err
-    {
-        return Err(err);
-    }
+    batch.finish_reads()?;
 
     let count = matches.rows.len();
     let mut lines = Vec::new();
@@ -286,8 +267,7 @@ pub(crate) fn search(
         .with("matches", rows)
         .with("count", count as i64)
         .with("total", matches.total as i64)
-        .with("has_more", count < matches.total)
-        .with("stale", stale);
-    let reply = selected.scope.reply(fields, lines, names, None, &skipped);
+        .with("has_more", count < matches.total);
+    let (reply, warnings) = batch.reply(fields, lines, None);
     Ok(BoardCommandOutput::with_warnings(reply, warnings))
 }

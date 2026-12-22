@@ -15,10 +15,10 @@ use beadroll_sync::commit_board_inbox;
 use super::details::MessageView;
 use super::preview::kind_tone;
 use super::read::read_for_caller;
+use super::read_batch::{ReadBatch, select_boards};
 use super::{
     BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
-    PullMode, ReadSnapshot, SelectedBoard, SkippedBoard, display_message_id, display_thread_id,
-    record_skipped_board, select_boards, u64_value,
+    PullMode, ReadSnapshot, SelectedBoard, display_message_id, display_thread_id, u64_value,
 };
 use crate::commands::{Delivered, ExitKind, Failure, Line, Tone, counted};
 
@@ -41,33 +41,13 @@ struct PendingCommit {
     delta: BoardInboxDelta,
 }
 
-struct PlannedBoards {
-    boards: Vec<PlannedBoard>,
-    skipped: Vec<SkippedBoard>,
-    warnings: Vec<Failure>,
-    any_stale: bool,
-}
-
 pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandOutput, Failure> {
-    let selected = select_boards(ctx, &args.select)?;
-    let scope = selected.scope;
+    let (selected, mut batch) = select_boards(ctx, &args.select)?;
     let now = ctx.detached.clock.real_ms();
-    let planned = load_planned_boards(
-        ctx,
-        selected.boards,
-        &args,
-        scope,
-        now,
-        selected.skipped,
-        selected.warnings,
-    )?;
+    let planned = load_planned_boards(ctx, selected, &args, now, &mut batch)?;
 
-    let current_project = planned
-        .boards
-        .first()
-        .and_then(|board| board.project.as_deref());
+    let current_project = planned.first().and_then(|board| board.project.as_deref());
     let inputs: Vec<BoardInboxInput<'_>> = planned
-        .boards
         .iter()
         .map(|board| BoardInboxInput {
             board_alias: board.selected.alias.as_str(),
@@ -86,30 +66,23 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         },
     );
 
-    let single_handle = planned.boards.first().map(|b| b.handle.as_str());
+    let single_handle = planned.first().map(|b| b.handle.as_str());
     let explicit_handle = single_handle.filter(|_| {
         args.as_handle.is_some()
             || ctx.actor_flag.is_some()
             || ctx.original.var("BEAD_ACTOR").is_some()
     });
     let (item_values, lines) =
-        render_inbox_plan(&plan, &planned.boards, scope, &args, explicit_handle);
-    let board_names: Vec<String> = planned
-        .boards
-        .iter()
-        .map(|b| b.selected.alias.clone())
-        .collect();
+        render_inbox_plan(&plan, &planned, batch.scope, &args, explicit_handle);
     let fields = Fields::new()
         .with("items", item_values)
         .with("delivered", plan.items.len() as i64)
         .with("total_unseen", plan.total_unseen as i64)
         .with("has_more", plan.has_more)
-        .with("peek", args.advance == InboxAdvance::Peek)
-        .with("stale", planned.any_stale);
-    let mut reply = scope.reply(fields, lines, board_names, single_handle, &planned.skipped);
+        .with("peek", args.advance == InboxAdvance::Peek);
+    let (mut reply, warnings) = batch.reply(fields, lines, single_handle);
     if args.advance == InboxAdvance::Commit {
         let commits: Vec<PendingCommit> = planned
-            .boards
             .into_iter()
             .filter_map(|board| {
                 let delta = plan.deltas.remove(&board.selected.alias)?;
@@ -127,21 +100,17 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         })));
     }
 
-    Ok(BoardCommandOutput::with_warnings(reply, planned.warnings))
+    Ok(BoardCommandOutput::with_warnings(reply, warnings))
 }
 
 fn load_planned_boards(
     ctx: &BoardContext,
     selected_boards: Vec<SelectedBoard>,
     args: &InboxArgs,
-    scope: BoardScope,
     now: u64,
-    mut skipped: Vec<SkippedBoard>,
-    mut warnings: Vec<Failure>,
-) -> Result<PlannedBoards, Failure> {
+    batch: &mut ReadBatch,
+) -> Result<Vec<PlannedBoard>, Failure> {
     let mut boards = Vec::new();
-    let mut any_stale = false;
-    let mut first_err: Option<Failure> = None;
     for selected in selected_boards {
         let loaded = read_for_caller(
             ctx,
@@ -159,24 +128,10 @@ fn load_planned_boards(
             )?;
             Ok((snap, identity, cursor))
         });
-        let (snap, identity, cursor) = match loaded {
-            Ok(inputs) => inputs,
-            Err(err) => {
-                record_skipped_board(
-                    &selected.alias,
-                    err,
-                    scope,
-                    &mut skipped,
-                    &mut warnings,
-                    &mut first_err,
-                )?;
-                continue;
-            }
+        let Some((mut snap, identity, cursor)) = batch.or_skip(&selected.alias, loaded)? else {
+            continue;
         };
-        if snap.freshness.is_stale() {
-            any_stale = true;
-        }
-        warnings.extend(snap.warnings.iter().cloned());
+        batch.record_snapshot(&selected, &mut snap);
         boards.push(PlannedBoard {
             selected,
             snap,
@@ -186,17 +141,8 @@ fn load_planned_boards(
             cursor,
         });
     }
-    if boards.is_empty()
-        && let Some(err) = first_err
-    {
-        return Err(err);
-    }
-    Ok(PlannedBoards {
-        boards,
-        skipped,
-        warnings,
-        any_stale,
-    })
+    batch.finish_reads()?;
+    Ok(boards)
 }
 
 fn render_inbox_plan(

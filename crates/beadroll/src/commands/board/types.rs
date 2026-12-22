@@ -83,13 +83,6 @@ pub(crate) struct SkippedBoard {
     pub(crate) message: String,
 }
 
-pub(crate) struct SelectedBoards {
-    pub(crate) boards: Vec<SelectedBoard>,
-    pub(crate) scope: BoardScope,
-    pub(crate) skipped: Vec<SkippedBoard>,
-    pub(crate) warnings: Vec<Failure>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InboxAdvance {
     Commit,

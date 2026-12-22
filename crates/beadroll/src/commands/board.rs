@@ -14,6 +14,7 @@ mod overview;
 mod preview;
 mod queue;
 mod read;
+mod read_batch;
 mod requests;
 mod search;
 mod snooze;
@@ -54,9 +55,8 @@ pub(crate) use types::{
     ChoiceArgs, ConfigArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs,
     JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs,
     PendingView, PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
-    ReadTarget, RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards,
-    SkippedBoard, SnoozeArgs, StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout,
-    WhoamiArgs,
+    ReadTarget, RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SkippedBoard,
+    SnoozeArgs, StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
 pub(crate) use write::{
@@ -231,31 +231,21 @@ pub(crate) fn select_board(
     })
 }
 
-pub(crate) fn record_skipped_board(
-    alias: &str,
-    err: Failure,
-    scope: BoardScope,
-    skipped: &mut Vec<SkippedBoard>,
-    warnings: &mut Vec<Failure>,
-    first_err: &mut Option<Failure>,
-) -> Result<(), Failure> {
-    if scope != BoardScope::Multi || err.exit_kind() == ExitKind::Interrupted {
-        return Err(err);
+impl SkippedBoard {
+    fn from_failure(alias: &str, error: &Failure) -> Self {
+        Self {
+            board: alias.to_owned(),
+            code: error.code,
+            message: redact_urls_in_text(&error.message),
+        }
     }
-    let message = redact_urls_in_text(&err.message);
-    warnings.push(Failure::new(
-        err.code,
-        format!("skipping board {alias}: {message}"),
-    ));
-    skipped.push(SkippedBoard {
-        board: alias.to_owned(),
-        code: err.code,
-        message,
-    });
-    if first_err.is_none() {
-        *first_err = Some(err);
+
+    fn warning(&self) -> Failure {
+        Failure::new(
+            self.code,
+            format!("skipping board {}: {}", self.board, self.message),
+        )
     }
-    Ok(())
 }
 
 impl BoardScope {
@@ -319,51 +309,6 @@ fn for_each_joined_board(
     }
     ctx.detached.git.check_cancel()?;
     Ok(())
-}
-
-pub(crate) fn select_boards(
-    ctx: &BoardContext,
-    select: &BoardSelect,
-) -> Result<SelectedBoards, Failure> {
-    match select {
-        BoardSelect::Single(flag) => Ok(SelectedBoards {
-            boards: vec![select_board(ctx, flag.as_deref())?],
-            scope: BoardScope::Single,
-            skipped: Vec::new(),
-            warnings: Vec::new(),
-        }),
-        BoardSelect::All => {
-            let mut boards = Vec::new();
-            let mut skipped = Vec::new();
-            let mut warnings = Vec::new();
-            let mut first_err: Option<Failure> = None;
-            for_each_joined_board(ctx, |alias, board| {
-                match board {
-                    Ok(selected) => boards.push(selected),
-                    Err(err) => record_skipped_board(
-                        &alias,
-                        err,
-                        BoardScope::Multi,
-                        &mut skipped,
-                        &mut warnings,
-                        &mut first_err,
-                    )?,
-                }
-                Ok(())
-            })?;
-            if boards.is_empty()
-                && let Some(err) = first_err
-            {
-                return Err(err);
-            }
-            Ok(SelectedBoards {
-                boards,
-                scope: BoardScope::Multi,
-                skipped,
-                warnings,
-            })
-        }
-    }
 }
 
 fn redact_prime_failure(alias: &str, err: beadroll_sync::Error) -> Failure {
