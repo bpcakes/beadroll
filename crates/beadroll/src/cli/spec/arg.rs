@@ -157,6 +157,7 @@ impl ArgSpec {
         self.int_range(default, Some(0), None)
     }
 
+    /// Listed in help and the schema. The parser passes other values on, for the command to refuse.
     pub(crate) const fn choices(mut self, values: &'static [&'static str]) -> ArgSpec {
         self.value = ArgValue::Choice(values);
         self
@@ -188,7 +189,8 @@ impl ArgSpec {
         self
     }
 
-    pub(crate) const fn required(mut self) -> ArgSpec {
+    /// Shown as required, but refused by the command itself: the parser lets it be missing.
+    pub(crate) const fn required_by_command(mut self) -> ArgSpec {
         self.required = Required::ByCommand;
         self
     }

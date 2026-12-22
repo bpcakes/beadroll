@@ -6,28 +6,19 @@ use beadroll_core::board::is_valid_board_channel;
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 
-use super::args::{opt_text, parse_board_select, pull_mode};
+use super::args::{given_text, opt_text, parse_board_select, pull_mode};
 use super::duration::parse as parse_duration;
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{BoardSelect, StreamMode, WaitArgs, WaitTarget, WaitTimeout};
-
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const DEFAULT_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(super) fn wait(ns: &Namespace) -> Result<WaitArgs, Failure> {
     let select = parse_board_select(ns)?;
     let target = parse_wait_target(ns)?;
     let after = parse_after(ns)?;
     let cursor_file = parse_cursor_file(ns)?;
-    let timeout = match opt_text(ns, "timeout", "--timeout")? {
-        Some(raw) => parse_timeout(&raw)?,
-        None => WaitTimeout::Finite(DEFAULT_TIMEOUT),
-    };
-    let interval = match opt_text(ns, "interval", "--interval")? {
-        Some(raw) => parse_interval(&raw)?,
-        None => DEFAULT_INTERVAL,
-    };
+    let timeout = parse_timeout(&given_text(ns, "timeout", "--timeout")?)?;
+    let interval = parse_interval(&given_text(ns, "interval", "--interval")?)?;
     let stream = if ns.flag("stream") {
         StreamMode::Stream
     } else {
@@ -113,44 +104,37 @@ fn validate_channel(channel: &str) -> Result<(), Failure> {
 }
 
 fn parse_wait_target(ns: &Namespace) -> Result<WaitTarget, Failure> {
-    let raw_target = opt_text(ns, "target", "TARGET")?;
-    let channel = opt_text(ns, "channel", "--channel")?;
-    let thread = opt_text(ns, "thread", "--thread")?;
-    let inbox = ns.flag("inbox");
-
-    match (raw_target, channel, thread, inbox) {
-        (Some(raw), None, None, false) => {
-            if raw.is_empty() {
-                return Err(Failure::new(Code::Validation, "TARGET must not be empty"));
-            }
-            Ok(WaitTarget::Auto(raw))
-        }
-        (None, Some(ch), None, false) => {
-            validate_channel(&ch)?;
-            Ok(WaitTarget::Channel(ch))
-        }
-        (None, None, Some(id), false) => {
-            if id.is_empty() {
-                return Err(Failure::new(Code::Validation, "--thread must not be empty"));
-            }
-            Ok(WaitTarget::Thread(id))
-        }
-        (None, None, None, true) => Ok(WaitTarget::Inbox),
-        (None, None, None, false) => Ok(WaitTarget::All),
-        _ => Err(Failure::new(
-            Code::Usage,
-            "specify at most one of TARGET, --channel, --thread, or --inbox",
-        )),
+    if let Some(raw) = opt_text(ns, "target", "TARGET")? {
+        not_empty(&raw, "TARGET")?;
+        Ok(WaitTarget::Auto(raw))
+    } else if let Some(channel) = opt_text(ns, "channel", "--channel")? {
+        validate_channel(&channel)?;
+        Ok(WaitTarget::Channel(channel))
+    } else if let Some(id) = opt_text(ns, "thread", "--thread")? {
+        not_empty(&id, "--thread")?;
+        Ok(WaitTarget::Thread(id))
+    } else if ns.flag("inbox") {
+        Ok(WaitTarget::Inbox)
+    } else {
+        Ok(WaitTarget::All)
     }
+}
+
+fn not_empty(value: &str, label: &str) -> Result<(), Failure> {
+    if value.is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            format!("{label} must not be empty"),
+        ));
+    }
+    Ok(())
 }
 
 fn parse_after(ns: &Namespace) -> Result<Option<String>, Failure> {
     let Some(raw) = opt_text(ns, "after", "--after")? else {
         return Ok(None);
     };
-    if raw.is_empty() {
-        return Err(Failure::new(Code::Validation, "--after must not be empty"));
-    }
+    not_empty(&raw, "--after")?;
     Ok(Some(raw))
 }
 

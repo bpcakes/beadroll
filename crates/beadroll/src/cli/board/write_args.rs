@@ -5,8 +5,7 @@ use std::path::Path;
 
 use beadroll_core::board::details::DetailsError;
 use beadroll_core::board::{
-    BOARD_MAX_BODY_BYTES, BOARD_MAX_REASON_BYTES, DEFAULT_THREAD_KIND, MessageDetails,
-    QuestionOption, RetractState,
+    BOARD_MAX_BODY_BYTES, BOARD_MAX_REASON_BYTES, MessageDetails, QuestionOption, RetractState,
 };
 use beadroll_core::code::Code;
 use beadroll_git::{Env, IoError};
@@ -15,7 +14,7 @@ use rustix::event::PollFlags;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use super::args::{force_mode, opt_text, required_text, utf8};
+use super::args::{force_mode, given_text, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
 use crate::commands::board::{
     AckArgs, AckMode, AwaitAction, AwaitArgs, BoardContext, PostArgs, ReplyArgs, RetractArgs,
@@ -99,74 +98,70 @@ fn read_bounded_fd(
 }
 
 fn read_body(ns: &Namespace, caller_cwd: &Path, git_env: &Env) -> Result<String, Failure> {
-    match (ns.text("text"), ns.text("file")) {
-        (Some(raw_text), None) => {
-            let text = utf8(raw_text, "TEXT")?;
-            if text.is_empty() {
-                return Err(Failure::new(
-                    Code::Validation,
-                    "message body must not be empty",
-                ));
-            }
-            if text.len() > BOARD_MAX_BODY_BYTES {
-                return Err(Failure::new(
-                    Code::Validation,
-                    format!(
-                        "message body is {} bytes, maximum is {BOARD_MAX_BODY_BYTES}",
-                        text.len()
-                    ),
-                ));
-            }
-            Ok(text)
-        }
-        (None, Some(raw_file)) => {
-            if raw_file == OsStr::new("-") {
-                if crate::sys::stdin_closed() {
-                    return Err(Failure::new(
-                        Code::Io,
-                        "standard input is closed, so - cannot be read",
-                    ));
-                }
-                let stdin = io::stdin();
-                let locked = stdin.lock();
-                return read_bounded_fd(
-                    locked.as_fd(),
-                    git_env,
-                    ReadStrategy::PollFirst,
-                    "standard input",
-                    None,
-                );
-            }
-            git_env.check().map_err(beadroll_store::Error::from)?;
-            let file_path = Path::new(raw_file);
-            let resolved = if file_path.is_absolute() {
-                file_path.to_path_buf()
-            } else {
-                caller_cwd.join(file_path)
-            };
-            let fd = rustix::fs::open(
-                &resolved,
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                Mode::empty(),
-            )
-            .map_err(|err| map_read_io(io::Error::from(err), "--file", Some(&resolved)))?;
-            read_bounded_fd(
-                fd.as_fd(),
-                git_env,
-                ReadStrategy::TryReadFirst,
-                "--file",
-                Some(&resolved),
-            )
-        }
-        (Some(_), Some(_)) => Err(Failure::new(
-            Code::Usage,
-            "TEXT and --file cannot be used together",
-        )),
-        (None, None) => Err(Failure::new(
-            Code::Usage,
-            "provide message TEXT or --file FILE",
-        )),
+    match ns.text("file") {
+        Some(raw_file) => read_body_file(raw_file, caller_cwd, git_env),
+        None => body_text(ns),
     }
+}
+
+fn body_text(ns: &Namespace) -> Result<String, Failure> {
+    let text = given_text(ns, "text", "TEXT")?;
+    if text.is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            "message body must not be empty",
+        ));
+    }
+    if text.len() > BOARD_MAX_BODY_BYTES {
+        return Err(Failure::new(
+            Code::Validation,
+            format!(
+                "message body is {} bytes, maximum is {BOARD_MAX_BODY_BYTES}",
+                text.len()
+            ),
+        ));
+    }
+    Ok(text)
+}
+
+fn read_body_file(raw_file: &OsStr, caller_cwd: &Path, git_env: &Env) -> Result<String, Failure> {
+    if raw_file == OsStr::new("-") {
+        if crate::sys::stdin_closed() {
+            return Err(Failure::new(
+                Code::Io,
+                "standard input is closed, so - cannot be read",
+            ));
+        }
+        let stdin = io::stdin();
+        let locked = stdin.lock();
+        return read_bounded_fd(
+            locked.as_fd(),
+            git_env,
+            ReadStrategy::PollFirst,
+            "standard input",
+            None,
+        );
+    }
+    git_env.check().map_err(beadroll_store::Error::from)?;
+    let file_path = Path::new(raw_file);
+    let resolved = if file_path.is_absolute() {
+        file_path.to_path_buf()
+    } else {
+        caller_cwd.join(file_path)
+    };
+    let fd = rustix::fs::open(
+        &resolved,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|err| map_read_io(io::Error::from(err), "--file", Some(&resolved)))?;
+    read_bounded_fd(
+        fd.as_fd(),
+        git_env,
+        ReadStrategy::TryReadFirst,
+        "--file",
+        Some(&resolved),
+    )
 }
 
 fn parse_handles(values: &[OsString], label: &str) -> Result<Vec<String>, Failure> {
@@ -206,11 +201,10 @@ fn parse_optional_reason(ns: &Namespace) -> Result<Option<String>, Failure> {
     Ok(Some(text))
 }
 
-fn parse_kind_opt(ns: &Namespace, default_kind: &str) -> Result<String, Failure> {
-    let kind = match opt_text(ns, "kind", "--kind")? {
-        Some(raw) => raw.trim().to_ascii_lowercase(),
-        None => default_kind.to_owned(),
-    };
+fn thread_kind(ns: &Namespace) -> Result<String, Failure> {
+    let kind = given_text(ns, "kind", "--kind")?
+        .trim()
+        .to_ascii_lowercase();
     if kind.is_empty() {
         return Err(Failure::new(Code::Validation, "--kind must not be empty"));
     }
@@ -264,9 +258,8 @@ pub(super) fn post(
     ctx: &BoardContext,
     output: OutputMode,
 ) -> Result<PostArgs, Failure> {
-    let channel = opt_text(ns, "channel", "CHANNEL")?
-        .ok_or_else(|| Failure::new(Code::Usage, "missing required CHANNEL"))?;
-    let kind = parse_kind_opt(ns, DEFAULT_THREAD_KIND)?;
+    let channel = given_text(ns, "channel", "CHANNEL")?;
+    let kind = thread_kind(ns)?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
     if !ns.texts("issue").is_empty() {
         crate::commands::board::validate_post_channel(&channel)?;
@@ -290,16 +283,12 @@ pub(super) fn reply(
 ) -> Result<ReplyArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
     let ask = parse_handles(ns.texts("ask"), "--ask")?;
-    let await_mode = match (ns.flag("keep_awaiting"), ns.flag("clear_awaiting")) {
-        (true, true) => {
-            return Err(Failure::new(
-                Code::Usage,
-                "--keep-awaiting and --clear-awaiting cannot be used together",
-            ));
-        }
-        (true, false) => ReplyAwaitMode::KeepAwaiting,
-        (false, true) => ReplyAwaitMode::ClearAwaiting,
-        (false, false) => ReplyAwaitMode::Default,
+    let await_mode = if ns.flag("keep_awaiting") {
+        ReplyAwaitMode::KeepAwaiting
+    } else if ns.flag("clear_awaiting") {
+        ReplyAwaitMode::ClearAwaiting
+    } else {
+        ReplyAwaitMode::Default
     };
     let reply_to = match opt_text(ns, "reply_to", "--to")? {
         Some(id) if id.is_empty() => {
@@ -333,23 +322,10 @@ pub(super) fn ack(ns: &Namespace) -> Result<AckArgs, Failure> {
 
 pub(super) fn ask(ns: &Namespace) -> Result<AwaitArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
-    let clear = ns.flag("clear");
-    let raw_handles = ns.texts("handles");
-    let action = match (clear, raw_handles.is_empty()) {
-        (true, true) => AwaitAction::Clear,
-        (true, false) => {
-            return Err(Failure::new(
-                Code::Usage,
-                "handles and --clear cannot be used together",
-            ));
-        }
-        (false, true) => {
-            return Err(Failure::new(
-                Code::Usage,
-                "provide at least one HANDLE or --clear",
-            ));
-        }
-        (false, false) => AwaitAction::Set(parse_handles(raw_handles, "HANDLE")?),
+    let action = if ns.flag("clear") {
+        AwaitAction::Clear
+    } else {
+        AwaitAction::Set(parse_handles(ns.texts("handles"), "HANDLE")?)
     };
     Ok(AwaitArgs {
         thread_id,
@@ -363,7 +339,7 @@ pub(super) fn ask(ns: &Namespace) -> Result<AwaitArgs, Failure> {
 pub(super) fn escalate(ns: &Namespace) -> Result<AwaitArgs, Failure> {
     Ok(AwaitArgs {
         thread_id: required_text(ns, "thread_id", "THREAD_ID")?,
-        action: AwaitAction::Escalate(parse_kind_opt(ns, "blocker")?),
+        action: AwaitAction::Escalate(thread_kind(ns)?),
         board: opt_text(ns, "board", "--board")?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         write_mode: write_mode(ns),

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use beadroll_core::board::BOARD_KIND_CURRENT;
-use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::Deadline;
 use beadroll_store::{BoardRegistry, ForgetTarget, SetDefault, forget_board, leave_alias};
@@ -10,8 +9,8 @@ use beadroll_sync::{
 };
 
 use super::{
-    BoardCommandOutput, BoardContext, DefaultMark, InitArgs, JoinArgs, LeaveArgs, LeaveMode,
-    LeaveTarget, RebindArgs, binding_fields, safe_remote,
+    BoardCommandOutput, BoardContext, DefaultMark, InitArgs, JoinArgs, LeaveArgs, LeaveTarget,
+    RebindArgs, binding_fields, safe_remote,
 };
 use crate::commands::{Failure, Line, Reply, Tone, counted};
 
@@ -148,19 +147,14 @@ pub(crate) fn rebind(ctx: &BoardContext, args: RebindArgs) -> Result<BoardComman
 pub(crate) fn leave(ctx: &BoardContext, args: LeaveArgs) -> Result<BoardCommandOutput, Failure> {
     let deadline = ctx.detached.git.deadline();
     let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
-    let outcome = match args.mode {
-        LeaveMode::Retain => {
-            let LeaveTarget::Alias(alias) = args.target else {
-                return Err(Failure::new(Code::Usage, "--store HASH requires --forget"));
-            };
-            leave_alias(&ctx.detached, &alias, deadline, cancel)?
-        }
-        LeaveMode::Forget(force) => {
-            let target = match &args.target {
+    let outcome = match &args {
+        LeaveArgs::Retain(alias) => leave_alias(&ctx.detached, alias, deadline, cancel)?,
+        LeaveArgs::Forget(target, force) => {
+            let target = match target {
                 LeaveTarget::Alias(alias) => ForgetTarget::Alias(alias),
                 LeaveTarget::Store(hash) => ForgetTarget::StoreHash(hash),
             };
-            forget_board(&ctx.detached, target, force, deadline, cancel)?
+            forget_board(&ctx.detached, target, *force, deadline, cancel)?
         }
     };
     let result = Fields::new()
@@ -172,19 +166,19 @@ pub(crate) fn leave(ctx: &BoardContext, args: LeaveArgs) -> Result<BoardCommandO
             },
         )
         .with("dir", outcome.dir.as_str())
-        .with("forgotten", matches!(args.mode, LeaveMode::Forget(_)))
+        .with("forgotten", matches!(args, LeaveArgs::Forget(..)))
         .with("default_cleared", outcome.default_cleared)
         .with("remaining", outcome.remaining.clone())
         .into_value();
-    let line = match (args.mode, outcome.alias.as_deref()) {
-        (LeaveMode::Forget(_), Some(alias)) => Line::toned(Tone::Done, "✓")
+    let line = match (&args, outcome.alias.as_deref()) {
+        (LeaveArgs::Forget(..), Some(alias)) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Forgot board ")
             .with(Tone::Id, alias)
             .with(Tone::Plain, format!(" (deleted {})", outcome.dir)),
-        (LeaveMode::Forget(_), None) => Line::toned(Tone::Done, "✓")
+        (LeaveArgs::Forget(..), None) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Forgot retained board store ")
             .with(Tone::Id, &outcome.dir),
-        (LeaveMode::Retain, alias) => Line::toned(Tone::Done, "✓")
+        (LeaveArgs::Retain(_), alias) => Line::toned(Tone::Done, "✓")
             .with(Tone::Plain, " Left board ")
             .with(Tone::Id, alias.unwrap_or(""))
             .with(
