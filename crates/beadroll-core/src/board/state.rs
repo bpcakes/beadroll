@@ -424,16 +424,14 @@ impl BoardProjection {
         self.thread_ids.resolve_prefixed(prefix, input)
     }
 
-    #[cfg(test)]
-    pub(crate) fn known_channels(&self) -> BTreeSet<&str> {
+    pub fn known_channels(&self) -> BTreeSet<&str> {
         self.threads
             .values()
             .map(|thread| thread.channel.as_str())
             .collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn visible_channels(&self) -> BTreeSet<&str> {
+    pub fn visible_channels(&self) -> BTreeSet<&str> {
         self.threads
             .values()
             .filter(|thread| !self.root_retracted(thread.uid))

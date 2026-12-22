@@ -153,8 +153,7 @@ impl BoardJournal {
     /// Replay strictly the downward-closed causal past of `anchor` (inclusive), reconstructing the
     /// exact historical state (messages, retractions, status, kind, awaiting) at `anchor`'s
     /// frontier. Returns an empty projection if `anchor` is not settled/placed in this journal.
-    #[cfg(test)]
-    pub(crate) fn replay_up_to(&self, anchor: EventId) -> BoardProjection {
+    pub fn replay_up_to(&self, anchor: EventId) -> BoardProjection {
         self.replay_anchor(self.prepare_replay(), anchor)
     }
 

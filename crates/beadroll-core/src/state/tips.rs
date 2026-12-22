@@ -1,6 +1,8 @@
 mod work;
 
-use super::Issue;
+use std::sync::Arc;
+
+use super::{Comment, HydratedIssue, Issue};
 use crate::id::EventId;
 use crate::json::Value;
 
@@ -86,6 +88,12 @@ impl Issue {
         self.where_().and_then(Tip::of)
     }
 
+    pub fn tip_since_created(&self) -> Option<Tip<'_>> {
+        let last = self.last_tip()?;
+        let created = self.origin.place.as_deref().and_then(Tip::of);
+        (created != Some(last)).then_some(last)
+    }
+
     fn since_created<'a>(&'a self, tip: Option<WorkTip<'a>>) -> Option<WorkTip<'a>> {
         let tip = tip?;
         let created = self.origin.place.as_deref().and_then(WorkTip::of);
@@ -149,5 +157,56 @@ impl Issue {
 
     pub fn released_work_tip_since_created(&self) -> Option<WorkTip<'_>> {
         self.since_created(self.released_work_tip())
+    }
+
+    pub fn holder_work_tip(&self) -> Option<WorkTip<'_>> {
+        if self.claim.is_some() {
+            return self.confirmed_work_tip();
+        }
+        if !self.provisional_claims.is_empty() {
+            return self
+                .provisional_claims
+                .iter()
+                .rev()
+                .find_map(|claim| self.provisional_work_tip(claim.id));
+        }
+        self.released_work_tip()
+    }
+
+    pub fn holder_work_tip_since_created(&self) -> Option<WorkTip<'_>> {
+        self.since_created(self.holder_work_tip())
+    }
+}
+
+impl HydratedIssue<'_> {
+    pub fn held_on_last_branch(self) -> bool {
+        let issue = self.as_issue();
+        let Some(last) = issue.last_tip() else {
+            return false;
+        };
+        let there = |place: &Option<Arc<Value>>| {
+            (place.as_deref().and_then(Tip::of)).is_some_and(|tip| tip.branch == last.branch)
+        };
+        let ended = issue.claim_history.iter().map(|ended| &ended.claim);
+        let confirmed = (ended.chain(issue.claim.as_deref())).map(|c| (&c.owner, &c.where_));
+        let offline = (issue.provisional_claims.iter())
+            .chain(
+                issue
+                    .released_offline
+                    .iter()
+                    .map(|released| &released.claim),
+            )
+            .map(|c| (&c.owner, &c.where_));
+        let claims: Vec<(&Arc<str>, &Option<Arc<Value>>)> = confirmed.chain(offline).collect();
+        if claims.iter().any(|(_, place)| there(place)) {
+            return true;
+        }
+        issue.comments.iter().any(|comment| match comment {
+            Comment::Native { where_, .. } => {
+                let writer = comment.writer();
+                there(where_) && claims.iter().any(|(owner, _)| Some(*owner) == writer)
+            }
+            Comment::Imported(_) => false,
+        })
     }
 }

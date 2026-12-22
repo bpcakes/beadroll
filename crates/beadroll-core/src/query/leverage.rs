@@ -326,6 +326,10 @@ impl State {
         compute_epics_for(self, &targets, readiness)
     }
 
+    pub fn ancestor_epics(&self, uid: EventId) -> Vec<&Issue> {
+        self.ancestor_epics_of(&[uid])
+    }
+
     pub fn ancestor_epics_of(&self, uids: &[EventId]) -> Vec<&Issue> {
         let mut seen: HashSet<EventId> = uids.iter().copied().collect();
         let mut stack: Vec<&Issue> = uids

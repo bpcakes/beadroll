@@ -59,6 +59,12 @@ pub enum WhereCapture {
     Disabled,
 }
 
+impl WhereCapture {
+    const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
 /// ```compile_fail,E0277
 /// use beadroll_core::configuration::Configuration;
 /// fn bypass<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Configuration, D::Error> {
@@ -246,6 +252,11 @@ impl Configuration {
         self.set_text("remote", remote.into())
     }
 
+    pub fn set_where_capture(&mut self, capture: WhereCapture) {
+        self.members
+            .insert("where".into(), Value::Bool(capture.is_enabled()));
+    }
+
     pub fn with_ref_name(
         mut self,
         ref_name: impl Into<String>,
@@ -360,10 +371,11 @@ mod tests {
         );
         config.set_remote("upstream").unwrap();
         config.set_workspace("ws-1").unwrap();
+        config.set_where_capture(WhereCapture::Enabled);
         let written = write(&Value::from(config), Format::COMPACT).unwrap();
         assert_eq!(
             written,
-            r#"{"unknown":7,"remote":"upstream","workspace":"ws-1"}"#
+            r#"{"unknown":7,"remote":"upstream","workspace":"ws-1","where":true}"#
         );
 
         let mut large = String::from(r#"{"workspace":"many""#);

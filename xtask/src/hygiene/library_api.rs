@@ -2,8 +2,9 @@ use std::collections::HashMap;
 
 use super::product::{is_test_only, product_code};
 
-const LIBRARIES: [&str; 4] = [
-    "crates/beadroll-core/src/",
+/// Not beadroll-core: programs outside this repository read trackers and boards with it, so a
+/// function without a caller here may still have one.
+const INTERNAL: [&str; 3] = [
     "crates/beadroll-git/src/",
     "crates/beadroll-store/src/",
     "crates/beadroll-sync/src/",
@@ -11,19 +12,14 @@ const LIBRARIES: [&str; 4] = [
 
 /// What the tests of other crates look at or set up through a library. Another one belongs in
 /// beadroll-test-support or under `#[cfg(test)]` instead.
-const FOR_OTHER_CRATES_TESTS: [&str; 13] = [
+const FOR_OTHER_CRATES_TESTS: [&str; 8] = [
     "active_segment",
     "build_board_event_batch",
     "check_attempt_target",
     "coordinated_for_answer",
     "emit_board_event",
-    "full_knowledge",
-    "json_ascii_bytes",
     "load_board_projection_readonly",
-    "retains",
     "validated_attempt_path",
-    "with_ref_name",
-    "with_remote",
     "write_attempt_file",
 ];
 
@@ -61,7 +57,7 @@ fn uncalled(sources: &[(String, String)]) -> Vec<String> {
     }
     let mut found = Vec::new();
     for (name, text, code) in &product {
-        if !LIBRARIES.iter().any(|library| name.starts_with(library)) {
+        if !INTERNAL.iter().any(|library| name.starts_with(library)) {
             continue;
         }
         for item in public.captures_iter(code) {
@@ -81,7 +77,7 @@ fn uncalled(sources: &[(String, String)]) -> Vec<String> {
 }
 
 #[test]
-fn every_public_function_of_a_library_has_a_caller_in_the_product() {
+fn every_public_function_of_an_internal_crate_has_a_caller_in_the_product() {
     let found = uncalled(&super::rust_sources());
     assert!(
         found.is_empty(),
@@ -102,6 +98,7 @@ fn a_function_that_only_tests_or_exports_name_is_found() {
             "pub fn used() {}\npub fn unused() {}\npub(crate) fn inner() {}\n\
              pub const fn shown() {}\n// unused()\n#[cfg(test)]\nmod t { fn t() { unused(); shown(); } }\n",
         ),
+        ("crates/beadroll-core/src/board.rs", "pub fn channels() {}"),
         ("crates/beadroll/src/main.rs", "fn main() { used(); }"),
         ("crates/beadroll/tests/cli/main.rs", "fn t() { unused(); }"),
     ]

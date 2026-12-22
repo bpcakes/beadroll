@@ -33,6 +33,13 @@ impl Comment {
         }
     }
 
+    pub(crate) fn writer(&self) -> Option<&Arc<str>> {
+        match self {
+            Comment::Native { author, by, .. } => Some(by.as_ref().unwrap_or(author)),
+            Comment::Imported(_) => None,
+        }
+    }
+
     pub(crate) fn uid(&self) -> Option<EventId> {
         match self {
             Comment::Native { uid, .. } => Some(*uid),

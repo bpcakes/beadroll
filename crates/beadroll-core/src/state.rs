@@ -183,6 +183,10 @@ impl State {
         self.knowledge.events.contains_key(&event)
     }
 
+    pub fn contains_event(&self, event: EventId) -> bool {
+        self.holds(event)
+    }
+
     pub fn has_no_unresolved_deps(&self) -> bool {
         self.pending.is_empty() && self.integrity.is_empty() && self.chain_breaks().is_empty()
     }
