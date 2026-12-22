@@ -208,10 +208,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "worker failed before the gate")]
-    fn a_worker_panic_reaches_the_caller() {
+    fn a_worker_panic_reaches_the_caller_without_waiting_for_the_gate() {
         let sandbox = sandbox();
         let gate = Gate::new(&sandbox, "g");
-        gate.run_and_meet(|| panic!("worker failed before the gate"), || ());
+        let start = Instant::now();
+        let failure = std::panic::catch_unwind(|| {
+            gate.run_and_meet(
+                || panic!("worker failed before the gate"),
+                || panic!("step ran without a ready worker"),
+            )
+        })
+        .unwrap_err();
+        assert_eq!(
+            failure.downcast_ref::<&str>(),
+            Some(&"worker failed before the gate")
+        );
+        assert!(start.elapsed() < PATIENCE, "waited for the gate timeout");
+        assert!(sandbox.root().join("g.go").exists());
     }
 }
