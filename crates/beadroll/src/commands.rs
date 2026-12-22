@@ -45,6 +45,7 @@ use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
+use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
@@ -217,6 +218,17 @@ pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::
         .with("generation", held.generation.clone())
         .with("since", held.since())
         .with_some("branch", branch)
+}
+
+pub(crate) fn refuse_deleted(issue: &Issue) -> Result<(), Failure> {
+    if issue.status() != status::TOMBSTONE {
+        return Ok(());
+    }
+    let key = issue.key();
+    Err(Failure::new(
+        Code::Validation,
+        format!("{key} is deleted: bring it back with `bead reopen {key}` first"),
+    ))
 }
 
 pub(crate) fn refuse_foreign_claim(issue: &Issue, me: &Label) -> Result<(), Failure> {

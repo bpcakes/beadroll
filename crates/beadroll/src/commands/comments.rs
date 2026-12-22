@@ -10,7 +10,7 @@ use beadroll_sync::writing_spent;
 
 use super::{
     Context, Failure, Line, Lookup, Reply, arg_text, encodable, holds_nothing, need_tracker,
-    read_utf8, resolve_uid,
+    read_utf8, refuse_deleted, resolve_uid,
 };
 use crate::commands::args::TextValidity;
 
@@ -119,6 +119,7 @@ fn add(
             let st = tx.state()?;
             need_tracker(st)?;
             let issue = target.resolve(st)?;
+            refuse_deleted(issue)?;
             (issue.uid(), issue.key().to_owned())
         };
         let data = Fields::new()
