@@ -283,6 +283,7 @@ pub(super) fn ready_args(ns: &Namespace) -> commands::ReadyArgs {
         root: owned(ns, "root"),
         epic: owned(ns, "epic"),
         parent: owned(ns, "parent"),
+        limit: ns.int("limit").cloned(),
         filters: filters(ns),
         lookup: lookup(ns),
     }

@@ -95,6 +95,7 @@ pub(crate) struct ReadyArgs {
     pub(crate) root: Option<OsString>,
     pub(crate) epic: Option<OsString>,
     pub(crate) parent: Option<OsString>,
+    pub(crate) limit: Option<Int>,
     pub(crate) filters: FilterArgs,
     pub(crate) lookup: Lookup,
 }

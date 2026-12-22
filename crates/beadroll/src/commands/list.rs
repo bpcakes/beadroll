@@ -147,6 +147,8 @@ fn with_matches(
     Ok(render(&st, items)?.answered_from(st))
 }
 
+const READY_LINES: i64 = 50;
+
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.filters.fields, READY_FIELDS)?;
     let scope = ReadyScope::parse(args)?;
@@ -165,7 +167,14 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
         metrics,
     } = ready_in(&st, &scope, &args.filters, me.as_ref(), &configured)?;
     let had_items = !items.is_empty();
-    let (items, left_out) = first(items, &args.filters.limit);
+    let limit = args.limit.clone().unwrap_or_else(|| {
+        beadroll_core::json::Int::from(match ctx.output {
+            OutputMode::Human => READY_LINES,
+            // The answer is a bare array, which cannot say that it was cut short.
+            OutputMode::Json => 0,
+        })
+    });
+    let (items, left_out) = first(items, &limit);
     let need_landed = match ctx.output {
         OutputMode::Human => true,
         OutputMode::Json => projected
