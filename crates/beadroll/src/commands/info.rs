@@ -92,9 +92,27 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Reply, Failure> {
     let result = collect(ctx, &projection)?.into_object();
     let lines = result
         .iter()
-        .map(|(key, value)| format!("{key}: {}", str_of(value)))
+        .map(|(key, value)| format!("{key}: {}", plain(value)))
         .collect();
     Ok(Reply::new(result, lines).answered_from(projection.into_state()))
+}
+
+fn plain(value: &Value) -> String {
+    match value {
+        Value::Array(items) if items.is_empty() => "none".to_owned(),
+        Value::Array(items) => {
+            let records = items.iter().any(|item| matches!(item, Value::Object(_)));
+            let between = if records { "; " } else { ", " };
+            items.iter().map(plain).collect::<Vec<_>>().join(between)
+        }
+        Value::Object(fields) if fields.is_empty() => "none".to_owned(),
+        Value::Object(fields) => (fields.iter())
+            .map(|(name, value)| format!("{name} {}", plain(value)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Null => "none".to_owned(),
+        scalar => str_of(scalar),
+    }
 }
 
 fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
@@ -213,4 +231,33 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
         last_sync: meta.last_sync(),
         damaged_sync_repos,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use beadroll_core::json::parse;
+
+    use super::plain;
+
+    #[test]
+    fn lists_and_objects_print_as_words() {
+        for (json, shown) in [
+            (
+                r#"{"agent": "claude", "thread": "t1"}"#,
+                "agent claude, thread t1",
+            ),
+            (r#"["a", "b"]"#, "a, b"),
+            (
+                r#"[{"from": "ex-1", "to": "ex-2"}, {"from": "ex-3", "to": "ex-4"}]"#,
+                "from ex-1, to ex-2; from ex-3, to ex-4",
+            ),
+            ("[]", "none"),
+            ("{}", "none"),
+            ("null", "none"),
+            ("3", "3"),
+        ] {
+            let value = parse(json.as_bytes()).expect("json").value;
+            assert_eq!(plain(&value), shown, "{json}");
+        }
+    }
 }
