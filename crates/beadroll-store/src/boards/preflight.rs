@@ -1,6 +1,5 @@
-use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::published::is_segment_file;
@@ -35,6 +34,15 @@ fn is_recovery_archive(path: &Path) -> bool {
     name.contains(".fork-") || name.contains(".torn-")
 }
 
+fn existing_events_dir(store_dir: &Path) -> Result<Option<PathBuf>, Error> {
+    let path = store_dir.join(layout::EVENTS);
+    if entry_type(&path)?.is_none() {
+        return Ok(None);
+    }
+    reject_symlink_dir(&path)?;
+    Ok(Some(path))
+}
+
 fn visit_recovery_artifacts(
     store_dir: &Path,
     temps: SegmentTemps,
@@ -60,11 +68,9 @@ fn visit_recovery_artifacts(
         }
     }
 
-    let events_dir = store_dir.join(layout::EVENTS);
-    if entry_type(&events_dir)?.is_none() {
+    let Some(events_dir) = existing_events_dir(store_dir)? else {
         return Ok(());
-    }
-    reject_symlink_dir(&events_dir)?;
+    };
     for entry in dir_entries(&events_dir)? {
         if is_recovery_archive(&entry) {
             found(RecoveryKind::Archive, &entry)?;
@@ -174,18 +180,11 @@ pub(super) fn ensure_all_segments_published(
     store_dir: &Path,
     binding: &BoardBinding,
 ) -> Result<(), Error> {
-    let events_dir = store_dir.join(layout::EVENTS);
-    match std::fs::symlink_metadata(&events_dir) {
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(IoError::at(&err, &events_dir).into()),
-    }
-    reject_symlink_dir(&events_dir)?;
+    let Some(events_dir) = existing_events_dir(store_dir)? else {
+        return Ok(());
+    };
     let meta = BoardMeta::read(store_dir)?;
-    let confirmed: Option<&PublishedState> = meta
-        .published_state
-        .as_ref()
-        .filter(|state| state.matches_binding(binding));
+    let confirmed = meta.published_for(binding);
 
     for folder in dir_entries(&events_dir)? {
         reject_symlink_dir(&folder)?;
@@ -253,31 +252,20 @@ pub(super) fn has_unpublished_local_state(
             return Ok(true);
         }
     }
-    let events_dir = store_dir.join(layout::EVENTS);
-    match std::fs::symlink_metadata(&events_dir) {
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(IoError::at(&err, &events_dir).into()),
-    }
-    reject_symlink_dir(&events_dir)?;
+    let Some(events_dir) = existing_events_dir(store_dir)? else {
+        return Ok(false);
+    };
     let meta = BoardMeta::read(store_dir)?;
-    let confirmed: Option<&PublishedState> = meta
-        .published_state
-        .as_ref()
-        .filter(|state| state.matches_binding(binding));
+    let confirmed = meta.published_for(binding);
 
     // Check own replica first so pending local offline writes short-circuit before scanning
     // foreign replicas.
     let own_name = binding.replica.as_str();
     let own_folder = events_dir.join(own_name);
-    match std::fs::symlink_metadata(&own_folder) {
-        Ok(_) => {
-            if replica_folder_has_unpublished(&own_folder, own_name, binding, confirmed)? {
-                return Ok(true);
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(IoError::at(&err, &own_folder).into()),
+    if entry_type(&own_folder)?.is_some()
+        && replica_folder_has_unpublished(&own_folder, own_name, binding, confirmed)?
+    {
+        return Ok(true);
     }
 
     for folder in dir_entries(&events_dir)? {

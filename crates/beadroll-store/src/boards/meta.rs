@@ -145,6 +145,12 @@ pub struct BoardMeta {
 }
 
 impl BoardMeta {
+    pub(super) fn published_for(&self, binding: &BoardBinding) -> Option<&PublishedState> {
+        self.published_state
+            .as_ref()
+            .filter(|state| state.matches_binding(binding))
+    }
+
     pub fn read(store_dir: &Path) -> Result<Self, Error> {
         let path = store_dir.join(layout::META);
         let Some(obj) = read_regular_json(&path, MAX_BOARD_META_BYTES)? else {

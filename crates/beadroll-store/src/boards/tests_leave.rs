@@ -118,6 +118,21 @@ fn doctor_lists_sorted_relative_artifacts_while_safe_forget_stops_at_the_first_b
 }
 
 #[test]
+fn publication_checks_only_trust_digests_for_the_current_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let (mut binding, store, _, _) = install_published_sha256_board(&settings, b"{}\n");
+    let dir = store.dir();
+    preflight::ensure_all_segments_published(dir, &binding).unwrap();
+    assert!(!preflight::has_unpublished_local_state(dir, &binding).unwrap());
+
+    binding.ssh_command = Some("ssh -4".to_owned());
+    let err = preflight::ensure_all_segments_published(dir, &binding).unwrap_err();
+    assert!(matches!(err, Error::Config(msg) if msg.contains("unpublished local segment")));
+    assert!(preflight::has_unpublished_local_state(dir, &binding).unwrap());
+}
+
+#[test]
 fn forget_enforces_aliases_artifacts_unknown_entries_digests_and_lock_deadline() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
