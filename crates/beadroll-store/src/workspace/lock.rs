@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use beadroll_git::{Cancel, Deadline};
 
 use super::{Workspace, WorkspaceKind};
@@ -71,33 +73,37 @@ impl Workspace {
                 lock_path.display()
             )));
         }
-        let file =
-            match LockedFile::open_until(&lock_path, LockCreate::ExistingOnly, deadline, cancel) {
-                Ok(file) => file,
-                Err(Error::Io(io)) if io.errno == Some(libc_enoent()) => {
-                    return Err(Error::NotJoined(format!(
-                        "board store lock is gone: {}",
-                        lock_path.display()
-                    )));
-                }
-                Err(error) => return Err(error),
-            };
-        if file.verify_path(&lock_path)? == LockIdentity::UnlinkedOrReplaced {
-            return Err(Error::NotJoined(format!(
-                "board store lock was unlinked or replaced: {}",
-                lock_path.display()
-            )));
-        }
+        let file = Self::open_board_lock(&lock_path, "board store lock", deadline, cancel)?;
         self.enter_guarded_lock();
         Ok(WorkspaceLock {
             workspace: self,
             _file: file,
         })
     }
-}
 
-fn libc_enoent() -> i32 {
-    rustix::io::Errno::NOENT.raw_os_error()
+    pub(crate) fn open_board_lock(
+        path: &Path,
+        label: &str,
+        deadline: Deadline,
+        cancel: Option<&Cancel>,
+    ) -> Result<LockedFile, Error> {
+        let file = match LockedFile::open_until(path, LockCreate::ExistingOnly, deadline, cancel) {
+            Err(Error::Io(io)) if io.errno == Some(rustix::io::Errno::NOENT.raw_os_error()) => {
+                return Err(Error::NotJoined(format!(
+                    "{label} is gone: {}",
+                    path.display()
+                )));
+            }
+            result => result?,
+        };
+        if file.verify_path(path)? == LockIdentity::UnlinkedOrReplaced {
+            return Err(Error::NotJoined(format!(
+                "{label} was unlinked or replaced: {}",
+                path.display()
+            )));
+        }
+        Ok(file)
+    }
 }
 
 impl Drop for WorkspaceLock<'_> {
