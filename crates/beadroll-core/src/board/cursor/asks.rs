@@ -1,6 +1,6 @@
 use super::{BoardCaller, ThreadContext, ThreadCursor, classify_standalone_await_tag};
 use crate::board::ancestry::PlacedKind;
-use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord, AwaitTag};
+use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord, AwaitTag, permanent_ask_removals};
 use crate::board::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -75,31 +75,10 @@ pub(super) fn compact_unknowns(
     if !tc.deferred_unknown.is_empty()
         && let Some(thread) = thread
     {
-        // Only standalone clears, replacements and closes survive every message retraction.
-        let cleared = ancestry.strict_past_clock(thread.await_ops.iter().filter_map(|op| {
-            let clears = match &op.kind {
-                AwaitOpKind::ThreadClose => true,
-                AwaitOpKind::ThreadAwait {
-                    await_clear,
-                    await_replace,
-                    ..
-                } => {
-                    await_clear.is_clear()
-                        || await_replace
-                            .as_ref()
-                            .is_some_and(|keep| !keep.iter().any(|h| h == handle))
-                }
-                _ => false,
-            };
-            clears.then_some(op.event_id)
-        }));
+        let removed = permanent_ask_removals(&thread.await_ops, ancestry, handle);
         for op in inactive_asks(thread, handle) {
             let id = op.event_id;
-            if !thread.kind_heads.contains_key(&id)
-                && ancestry
-                    .get(id)
-                    .is_some_and(|node| cleared.reaches_node(ancestry, node))
-            {
+            if !thread.kind_heads.contains_key(&id) && removed(id) {
                 tc.deferred_unknown.remove(&id);
             }
         }
