@@ -41,8 +41,22 @@ default-filter = """\
     | test(=hardening::tracked_config_is_utf8_whatever_the_locale::latin1_session_resolves_the_committed_ref) \
     | test(=hardening::translated_git::first_sync_and_claim_work_under_a_translated_git)"""
 
-[profile.ci]
-# CI keeps each test's time as evidence; timings never gate a test.
-
 [profile.ci.junit]
+path = "junit.xml"
+
+# Exercise Darwin's process, pipe, terminal and filesystem behavior on every change.
+# The full macOS run uses the unfiltered ci profile each night.
+[profile.macos]
+default-filter = """\
+    package(=beadroll-git) | package(=beadroll-store) | package(=beadroll-test-support) \
+    | binary_id(=beadroll) | test(/^(children|link)::/) \
+    | test(/^commands::(git_helper|nested_agent_identity|end_to_end::checkouts)::/) \
+    | test(/^commands::board_(hook|wait::(signals|cursor_file|stream))::/) \
+    | test(/^commands::board_(triage::cancellation|write::(hardening|publication))::/) \
+    | test(/^hardening::(closed_stdin|hung_up_terminal|refusals_of_the_system|file_modes|failed_atomic_write|non_utf8_git)/) \
+    | test(/^hardening::terminals_and_git_maintenance::(hangup|pty|sync_under)/) \
+    | test(/^storage::(concurrent_storage|installs_flush_their_directory)::/) \
+    | test(/^protocol::(journal_sync|ownership_races|unanswered_releases|remote_validation::local_symlinks)::/)"""
+
+[profile.macos.junit]
 path = "junit.xml"
