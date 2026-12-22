@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,11 +6,13 @@ use beadroll_core::board::{ActorMeta, DEFAULT_BOARD_REF};
 use beadroll_core::code::Code;
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardStore, board_projection_path, load_board_projection_readonly};
-use beadroll_test_support::{alongside, git_command, wait_until};
+use beadroll_test_support::{
+    alongside, git_command, git_on_path, git_shim, shell_quoted, wait_until,
+};
 
 use super::{BoardStateValidator, BoardTxPlan, BoardWriteMode, emit_board_event, mutate_board};
 use crate::Error;
-use crate::board_sync::tests_support::{TestDir, detached_settings, open_op};
+use crate::board_sync::tests_support::{TestDir, detached_settings, open_op, with_path};
 use crate::board_sync::{BoardPublication, pull_board};
 
 fn store_with_failpoints(
@@ -352,37 +352,26 @@ fn cancellation_after_push_starts_returns_unknown_and_preserves_saved_id() {
     let (init, setup) = dir.init_tx_board();
     let actor = ActorMeta::named("alice");
 
-    let shim_dir = dir.path().join("git-shim");
-    std::fs::create_dir_all(&shim_dir).unwrap();
     let push_started = dir.path().join("push-started");
-    let real_git = beadroll_test_support::git_on_path();
-    let shim = shim_dir.join("git");
-    std::fs::write(
-        &shim,
+    let path = git_shim(
+        &dir.path().join("git-shim"),
         format!(
             "#!/bin/sh\n\
              for arg in \"$@\"; do\n\
                if [ \"$arg\" = \"push\" ]; then\n\
-                 echo $$ > \"{}\"\n\
+                 echo $$ > {}\n\
                  sleep 30\n\
                fi\n\
              done\n\
-             exec \"{}\" \"$@\"\n",
-            push_started.display(),
-            real_git.display(),
+             exec {} \"$@\"\n",
+            shell_quoted(&push_started),
+            shell_quoted(git_on_path()),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let cancel = Arc::new(Cancel::new().unwrap());
-    let mut base = (*detached_settings(&setup.home, &setup.checkout, None)).clone();
-    let mut vars = base.git.vars().clone();
-    let mut path_val = OsString::from(shim_dir.as_os_str());
-    path_val.push(":");
-    path_val.push(std::env::var_os("PATH").unwrap_or_default());
-    vars.insert(OsString::from("PATH"), path_val);
-    base.git = base.git.with_vars(vars).unwrap().with_deadline(
+    let mut base = with_path(&detached_settings(&setup.home, &setup.checkout, None), path);
+    base.git = base.git.with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),
     );

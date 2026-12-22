@@ -325,10 +325,6 @@ fn read_ahead_accepts_files_at_the_limit_and_declines_non_regular_entries() {
     assert_eq!(read_ahead(&dir, LIMIT), None);
 
     let fifo = home.path().join("fifo");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(status.success(), "mkfifo failed for {}", fifo.display());
+    beadroll_test_support::make_fifo(&fifo);
     assert_eq!(read_ahead(&fifo, LIMIT), None);
 }

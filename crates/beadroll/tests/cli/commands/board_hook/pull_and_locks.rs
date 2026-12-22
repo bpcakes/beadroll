@@ -6,7 +6,7 @@ use beadroll_store::{
     BoardStore, ColdReplayPolicy, board_projection_path, layout,
     load_board_snapshot_readonly_with_policy,
 };
-use beadroll_test_support::{executable, git_on_path, path_text, prepend_path, shell_quoted};
+use beadroll_test_support::{git_on_path, git_shim, path_text, shell_quoted};
 
 use super::super::board_fixture::{BoardCli, remote_ref_oid};
 use super::{
@@ -39,12 +39,10 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     let settings = detached_settings(&cli.home, &cli.work);
     let store = BoardStore::open_alias(Arc::clone(&settings), "team").unwrap();
     let fetch_marker = root.join("fetch-invoked");
-    let bin = root.join("bin-mark-fetch");
-    std::fs::create_dir_all(&bin).unwrap();
     let real_git = shell_quoted(git_on_path());
     let marker_q = shell_quoted(&fetch_marker);
-    executable(
-        bin.join("git"),
+    let path = git_shim(
+        &root.join("bin-mark-fetch"),
         format!(
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then printf hit >> {marker_q}; fi\ndone\nexec {real_git} \"$@\"\n"
         ),
@@ -55,7 +53,7 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     let started = Instant::now();
     let run = cli
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
-        .env("PATH", prepend_path(&bin))
+        .env("PATH", &path)
         .run();
     let elapsed = started.elapsed();
     run.assert_ok();
@@ -76,7 +74,7 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     let started = Instant::now();
     let run = cli
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
-        .env("PATH", prepend_path(&bin))
+        .env("PATH", &path)
         .run();
     let elapsed = started.elapsed();
     run.assert_ok();
@@ -224,11 +222,9 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
     let tid = posted["id"].as_str().unwrap().to_owned();
 
     // Fresh last_sync: even with a git shim that stalls on `fetch`, hook skips fetch and succeeds.
-    let bin = root.join("bin-stall-fetch");
-    std::fs::create_dir_all(&bin).unwrap();
     let real_git = shell_quoted(git_on_path());
-    executable(
-        bin.join("git"),
+    let path = git_shim(
+        &root.join("bin-stall-fetch"),
         format!(
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then exec sleep 30; fi\ndone\nexec {real_git} \"$@\"\n"
         ),
@@ -236,7 +232,7 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
     let started = Instant::now();
     let fresh = cli
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
-        .env("PATH", prepend_path(&bin))
+        .env("PATH", &path)
         .run();
     fresh.assert_ok();
     assert!(started.elapsed() < Duration::from_secs(3));
@@ -299,10 +295,8 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
         backdate_last_sync(&store_dir);
         let marker = root.join(format!("stall-hit-{label}"));
         let marker_q = shell_quoted(&marker);
-        let bin = root.join(format!("bin-{label}"));
-        std::fs::create_dir_all(&bin).unwrap();
-        executable(
-            bin.join("git"),
+        let path = git_shim(
+            &root.join(format!("bin-{label}")),
             format!(
                 "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"{match_cmd}\" ]; then printf x >> {marker_q}; exec sleep 30; fi\ndone\nexec {real_git} \"$@\"\n"
             ),
@@ -311,7 +305,7 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
         let run = cli
             .cmd(["board", "hook", "claude", "--timeout", "1500ms"])
             .env("BEAD_PROJECT", "repo")
-            .env("PATH", prepend_path(&bin))
+            .env("PATH", &path)
             .run();
         let elapsed = started.elapsed();
         assert_eq!(run.returncode(), 0, "{label}: {run:?}");
@@ -336,7 +330,7 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
         let follow = cli
             .cmd(["board", "hook", "claude", "--timeout", "1500ms"])
             .env("BEAD_PROJECT", "repo")
-            .env("PATH", prepend_path(&bin))
+            .env("PATH", &path)
             .run();
         follow.assert_ok();
         assert!(follow.stderr.is_empty());

@@ -219,13 +219,7 @@ fn binding_meta_and_uncertain_push_round_trip_u64_max_and_reject_bad_files() {
 
     let fifo_dir = tempfile::tempdir().unwrap();
     let fifo = fifo_dir.path().join(layout::BOARD_BINDING);
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
+    beadroll_test_support::make_fifo(&fifo);
     assert!(BoardBinding::read(fifo_dir.path()).is_err());
 }
 

@@ -124,6 +124,7 @@ dependencies = [
  "beadroll-test-support",
  "fastrand",
  "rustix",
+ "tempfile",
  "thiserror",
 ]
 

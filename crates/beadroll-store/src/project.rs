@@ -446,13 +446,7 @@ mod tests {
         );
         std::fs::remove_file(&cfg_path).unwrap();
 
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&cfg_path)
-                .status()
-                .unwrap()
-                .success()
-        );
+        beadroll_test_support::make_fifo(&cfg_path);
         assert_eq!(
             current_project(&s, Deadline::after(Duration::from_secs(10))).as_deref(),
             Some("beadroll")
@@ -461,15 +455,12 @@ mod tests {
 
         // Never invokes cat-file even when .beadroll.json is missing on disk.
         let log = dir.path().join("git.log");
-        let bin = dir.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
         let script = format!(
             "#!/bin/sh\necho \"$1\" >> {}\nexec {} \"$@\"\n",
             beadroll_test_support::shell_quoted(&log),
             beadroll_test_support::shell_quoted(beadroll_test_support::git_on_path()),
         );
-        beadroll_test_support::executable(bin.join("git"), script);
-        let path = std::env::join_paths([bin.as_path()]).unwrap();
+        let path = beadroll_test_support::git_shim(&dir.path().join("bin"), script);
         let shimmed = settings_for(&repo, dir.path(), &[("PATH", path.to_str().unwrap())]);
         assert_eq!(
             current_project(&shimmed, Deadline::after(Duration::from_secs(10))).as_deref(),

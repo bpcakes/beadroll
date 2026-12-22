@@ -1,8 +1,6 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use beadroll_core::json::write;
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, code, json, parse_json, sync_in_order};
+use beadroll_test_support::{Json, Machine, code, executable, json, parse_json, sync_in_order};
 
 use super::super::fixtures::{UNREACHABLE_FETCH, first_segment};
 use super::{assert_retryable_diff, forge_foreign_issue_key, prime_cursor, published_pair};
@@ -71,8 +69,7 @@ fn prime_sync_and_diff_sync_report_applied_side_effects_on_remote_refused() {
     let (a, b, key) = published_pair(&sandbox);
 
     let hook = sandbox.origin().join("hooks").join("pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\necho 'refused by policy' >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&hook, "#!/bin/sh\necho 'refused by policy' >&2\nexit 1\n");
 
     for cmd in [["prime", "--sync", "--json"], ["diff", "--sync", "--json"]] {
         let replacement = forge_foreign_issue_key(&a, &b, &key);

@@ -305,13 +305,11 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
     assert_eq!(alpha["unread"].as_i64(), Some(1), "{nested_prime:?}");
 
     // Stalled `git config --get-regexp` in current_project must time out after 2s without marking alpha unavailable.
-    let slow_bin = sandbox.root().join("bin-slow-config");
     let slow_marker = sandbox.root().join("slow-config-hit");
-    std::fs::create_dir_all(&slow_bin).unwrap();
     let real_git = shell_quoted(git_on_path());
     let slow_marker_q = shell_quoted(&slow_marker);
-    executable(
-        slow_bin.join("git"),
+    let slow_path = sandbox.git_shim(
+        "bin-slow-config",
         format!(
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--get-regexp\" ]; then printf x > {slow_marker_q}; exec sleep 10; fi\ndone\nexec {real_git} \"$@\"\n"
         ),
@@ -319,7 +317,7 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
     let after_timeout = cli
         .cmd(["prime"])
         .env("BEAD_ACTOR", &claude_handle)
-        .env("PATH", prepend_path(&slow_bin))
+        .env("PATH", slow_path)
         .expect_json();
     assert!(
         slow_marker.exists(),

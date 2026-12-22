@@ -20,6 +20,7 @@ mod pathless_errors;
 mod raw_bead_commands;
 mod repository;
 pub(crate) mod scan;
+mod test_fixtures;
 
 pub(crate) fn tracked(pathspecs: &[&str], expected: &str) -> Vec<String> {
     let listed = std::process::Command::new("git")

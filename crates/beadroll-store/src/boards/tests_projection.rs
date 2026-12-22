@@ -17,7 +17,7 @@ use super::*;
 use crate::settings::Settings;
 use crate::testing::id_at;
 
-const TRACK_READS: &str = "journal.before-read@always=sleep(0)";
+const TRACK_READS: &str = "journal.before-read=count";
 const PAST: i64 = 1_700_000_000;
 
 fn projection_settings(
@@ -66,7 +66,7 @@ fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_cont
     let (settings, store) = setup_store(
         &tmp,
         Some("build-v1"),
-        Some("atomic-flushed:board-projection@always=sleep(0);journal.before-read@always=sleep(0)"),
+        Some("atomic-flushed:board-projection=count;journal.before-read=count"),
     );
     let r = ReplicaId::parse("aaaaaaaa").unwrap();
     let t1 = id_at(10_000, 1);

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{BoardBinding, BoardMeta, BoardStore, ForceMode, UncertainPush, leave_alias};
-use beadroll_test_support::{Gate, git_command, plumbing_in};
+use beadroll_test_support::{Gate, executable, git_command, plumbing_in};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
@@ -145,12 +145,7 @@ fn rejected_retry_succeeds_across_two_stores_and_preserves_prior_inflight() {
 
     let hook_path = remote.join("hooks").join("pre-receive");
     std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
-    std::fs::write(&hook_path, "#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    executable(&hook_path, "#!/bin/sh\nexit 1\n");
     let refused =
         exchange_board(&fast_store, &mut NoopBoardValidator, None, Deadline::Never).unwrap_err();
     assert!(

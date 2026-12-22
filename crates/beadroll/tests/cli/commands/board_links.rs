@@ -412,12 +412,7 @@ fn issue_lookups_stay_local_in_a_partial_clone_and_reject_pipes() {
     for remote in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
         assert!(!trace.contains(remote), "{trace}");
     }
-    let made = std::process::Command::new("mkfifo")
-        .env_clear()
-        .arg(&config)
-        .status()
-        .unwrap();
-    assert!(made.success());
+    beadroll_test_support::make_fifo(&config);
     let (_, error) = post_at_terminal(&cli, "ops-1", None, 1);
     assert!(error.contains("regular file"), "{error}");
     let result = cli.expect_json(read);

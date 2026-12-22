@@ -5,11 +5,10 @@ use std::time::Duration;
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Cancel, Deadline, ObjectFormat};
 use beadroll_store::{BoardMeta, BoardStore, ForceMode, ForgetTarget, forget_board, layout};
-use beadroll_test_support::{Gate, plumbing_in, raw_tree_entry_literal};
+use beadroll_test_support::{Gate, make_fifo, plumbing_in, raw_tree_entry_literal};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
-    make_fifo,
 };
 use super::*;
 use crate::error::Error;

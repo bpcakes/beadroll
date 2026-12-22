@@ -1,11 +1,10 @@
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::{Arc, Mutex};
 
-use beadroll_test_support::{git_command, local_transport_env};
+use beadroll_test_support::{executable, git_command, local_transport_env};
 
 use super::stripped_url;
 
@@ -263,12 +262,10 @@ fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
     let log = root.join("ssh.log");
     let script = "./ssh-log";
     let path = root.join(script);
-    std::fs::write(
+    executable(
         &path,
         "#!/bin/sh\nfor a in \"$@\"; do printf \"%s\\n\" \"$a\" >> \"$SSH_LOG\"; done\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let log_path = log.display().to_string();
     let handed = |url: &str| -> Vec<String> {
         std::fs::write(&log, "").unwrap();

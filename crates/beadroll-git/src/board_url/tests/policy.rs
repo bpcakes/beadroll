@@ -313,13 +313,7 @@ fn pinned_checks_block_git_suffix_fallback_symlink_swap_and_network_drift() {
     assert_team_rejected("not a Git repository");
 
     std::fs::remove_file(team.join("HEAD")).unwrap();
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(team.join("HEAD"))
-            .status()
-            .unwrap()
-            .success()
-    );
+    beadroll_test_support::make_fifo(&team.join("HEAD"));
     assert_team_rejected("not a Git repository");
 
     // Swapping /team to a symlink pointing at repo_b reports rebind, not insteadOf.
@@ -384,25 +378,16 @@ fn cancellation_before_and_during_probe_install_returns_cancelled_and_cleans_up(
     assert_eq!(err, EndpointError::Git(Error::Cancelled));
 
     // Cancellation during the local probe write finishes cleanly, removes the probe, and reports Cancelled.
-    let bin = real_root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
     let wrote = real_root.join("wrote");
     let release = real_root.join("release.fifo");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&release)
-            .status()
-            .unwrap()
-            .success()
-    );
+    beadroll_test_support::make_fifo(&release);
     let script = format!(
         "#!/bin/sh\n{} \"$@\"\nrc=$?\nif [ \"$1\" = config ] && [ \"$2\" = --local ] && [ \"$3\" = -- ]; then\n  : > {}\n  read _ < {}\nfi\nexit $rc\n",
         beadroll_test_support::shell_quoted(beadroll_test_support::git_on_path()),
         beadroll_test_support::shell_quoted(&wrote),
         beadroll_test_support::shell_quoted(&release),
     );
-    beadroll_test_support::executable(bin.join("git"), script);
-    let path_var = std::env::join_paths([bin.as_path()]).unwrap();
+    let path_var = beadroll_test_support::git_shim(&real_root.join("bin"), script);
     let live_cancel = Arc::new(crate::Cancel::new().unwrap());
     let shim_env = detached_env(&real_root, &[("PATH", path_var.to_str().unwrap())])
         .with_deadline(crate::Deadline::Never, Arc::clone(&live_cancel));

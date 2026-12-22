@@ -5,7 +5,7 @@ use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{ForceMode, ForgetTarget, UncertainPush, forget_board};
-use beadroll_test_support::{plumbing_in, replace_loose_object, unpack_objects};
+use beadroll_test_support::{executable, plumbing_in, replace_loose_object, unpack_objects};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
@@ -17,16 +17,10 @@ use crate::error::Error;
 fn install_format_text_refusal_hook(repo: &Path) {
     let hook = repo.join("hooks").join("pre-receive");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    executable(
         &hook,
         "#!/bin/sh\necho 'error: unsupported object format' >&2\nexit 1\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
 }
 
 #[test]
