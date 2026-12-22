@@ -9,12 +9,11 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::Deadline;
 use beadroll_store::{
-    BoardBinding, BoardIdentityMode, BoardRegistry, RegistryEntry,
-    load_board_snapshot_with_anchor_readonly,
+    BoardBinding, BoardIdentityMode, BoardRegistry, load_board_snapshot_with_anchor_readonly,
 };
 
 use super::poll::{
-    BackoffKind, BoardPollOutcome, PollContext, PollTracker, check_wait_limits,
+    BackoffKind, BoardPollOutcome, PollContext, PollTracker, WaitBoardTarget, check_wait_limits,
     is_fatal_limit_error, open_board_with_limits, poll_boards_parallel,
 };
 use crate::commands::Failure;
@@ -25,12 +24,6 @@ use crate::commands::board::{
     BoardContext, BoardScope, BoardSelect, Freshness, PullMode, SkippedBoard, WaitArgs, WaitTarget,
     derive_identity_with_deadline, display_thread_id, select_board,
 };
-
-pub(super) struct WaitBoardTarget {
-    pub(super) alias: String,
-    pub(super) entry: RegistryEntry,
-    pub(super) machine_handle: Option<String>,
-}
 
 pub(super) struct PendingBoard {
     pub(super) target: WaitBoardTarget,
@@ -154,14 +147,7 @@ pub(super) fn initial_prepare_boards(
         check_multi_board_target(&args.target, &targets, poll_ctx)?;
     }
     let mut trackers: Vec<PollTracker> = vec![PollTracker::default(); targets.len()];
-    let outcomes = {
-        let mut items: Vec<(&str, &RegistryEntry, &mut PollTracker)> = targets
-            .iter()
-            .zip(trackers.iter_mut())
-            .map(|(t, tr)| (t.alias.as_str(), &t.entry, tr))
-            .collect();
-        poll_boards_parallel(&mut items, poll_ctx)
-    };
+    let outcomes = poll_boards_parallel(targets.iter().zip(&mut trackers), poll_ctx);
 
     let mut prepared = Vec::with_capacity(targets.len());
     let mut pending = Vec::new();

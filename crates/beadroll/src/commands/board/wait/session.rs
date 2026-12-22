@@ -13,14 +13,13 @@ use beadroll_core::board::{BoardCaller, BoardProjection, InboxPriority};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
-use beadroll_store::RegistryEntry;
 
 use super::cursor_file::{BoardAdvanceCommit, BoardUpdates, BoundCursorFile, DeliveryCache};
 use super::poll::{
-    BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
+    BackoffKind, BoardPollOutcome, PollContext, PollTracker, WaitBoardTarget, is_fatal_limit_error,
     poll_boards_parallel, sleep_poll_interval,
 };
-use super::setup::{PendingBoard, WaitBoardTarget};
+use super::setup::PendingBoard;
 use super::window::WaitWindow;
 use crate::commands::Failure;
 use crate::commands::board::{
@@ -88,14 +87,13 @@ pub(super) fn poll_session_boards(
         overall_deadline: session.window.deadline,
     };
 
-    let active_outcomes = {
-        let mut items: Vec<(&str, &RegistryEntry, &mut PollTracker)> = session
+    let active_outcomes = poll_boards_parallel(
+        session
             .boards
             .iter_mut()
-            .map(|b| (b.target.alias.as_str(), &b.target.entry, &mut b.tracker))
-            .collect();
-        poll_boards_parallel(&mut items, &poll_ctx)
-    };
+            .map(|b| (&b.target, &mut b.tracker)),
+        &poll_ctx,
+    );
 
     let mut min_wake_hint: Option<Duration> = None;
     let mut forgotten: Vec<usize> = Vec::new();

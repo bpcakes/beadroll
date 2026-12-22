@@ -72,6 +72,12 @@ impl PollTracker {
     }
 }
 
+pub(super) struct WaitBoardTarget {
+    pub(super) alias: String,
+    pub(super) entry: RegistryEntry,
+    pub(super) machine_handle: Option<String>,
+}
+
 pub(super) struct PollContext<'a> {
     pub(super) detached: &'a Arc<Settings>,
     pub(super) pull_mode: PullMode,
@@ -189,10 +195,13 @@ fn fresh_retry_hint(store: &BoardStore, ctx: &PollContext<'_>) -> Option<Duratio
         .map(|rem| rem.max(Duration::from_millis(25).min(ctx.interval)))
 }
 
-pub(super) fn poll_boards_parallel(
-    items: &mut [(&str, &RegistryEntry, &mut PollTracker)],
+pub(super) fn poll_boards_parallel<'a>(
+    targets: impl Iterator<Item = (&'a WaitBoardTarget, &'a mut PollTracker)>,
     ctx: &PollContext<'_>,
 ) -> Vec<Result<BoardPollOutcome, Failure>> {
+    let mut items: Vec<_> = targets
+        .map(|(target, tracker)| (target.alias.as_str(), &target.entry, tracker))
+        .collect();
     if ctx.scope != BoardScope::Multi || ctx.pull_mode == PullMode::Local || items.len() <= 1 {
         return items
             .iter_mut()
@@ -226,7 +235,7 @@ pub(super) fn poll_boards_parallel(
     results
 }
 
-pub(super) fn poll_one_board(
+fn poll_one_board(
     alias: &str,
     entry: &RegistryEntry,
     tracker: &mut PollTracker,
@@ -238,7 +247,7 @@ pub(super) fn poll_one_board(
     let local_store = match open_board_with_limits(ctx.detached, entry, ctx.overall_deadline, None)
     {
         Ok(store) => store,
-        Err(err) => return handle_local_error(alias, tracker, ctx, err),
+        Err(err) => return handle_local_error(alias, tracker, ctx, err, None),
     };
 
     if ctx.pull_mode == PullMode::Local {
@@ -273,7 +282,7 @@ pub(super) fn poll_one_board(
     };
     let pull_store = match open_board_with_limits(ctx.detached, entry, pull_deadline, net_cap) {
         Ok(store) => store,
-        Err(err) => return handle_local_error(alias, tracker, ctx, err),
+        Err(err) => return handle_local_error(alias, tracker, ctx, err, None),
     };
     let lock_wait = net_cap.map_or(WAIT_PULL_LOCK_TIMEOUT, |cap| {
         cap.min(WAIT_PULL_LOCK_TIMEOUT)
@@ -371,7 +380,7 @@ fn load_local_fresh(
                 next_wake_hint,
             })))
         }
-        Err(err) => handle_local_error(alias, tracker, ctx, Failure::from(err)),
+        Err(err) => handle_local_error(alias, tracker, ctx, err.into(), None),
     }
 }
 
@@ -390,26 +399,7 @@ fn fallback_local(
             warnings: warning.into_iter().collect(),
             next_wake_hint: None,
         }))),
-        Err(err) => {
-            let failure = Failure::from(err);
-            if is_fatal_limit_error(&failure, ctx.overall_deadline)
-                || failure.code == Code::NotJoined
-                || ctx.scope == BoardScope::Single
-            {
-                return Err(failure);
-            }
-            tracker.record_backoff(ctx.interval, BackoffKind::NonTransient);
-            let local_msg = format!(
-                "board {alias} local store unreadable ({}): {}",
-                failure.code.as_str(),
-                redact_urls_in_text(&failure.message)
-            );
-            let out_warn = warning.or_else(|| tracker.dedupe_warning(failure.code, local_msg));
-            Ok(BoardPollOutcome::Unavailable {
-                warning: out_warn,
-                error: failure,
-            })
-        }
+        Err(err) => handle_local_error(alias, tracker, ctx, err.into(), warning),
     }
 }
 
@@ -418,6 +408,7 @@ fn handle_local_error(
     tracker: &mut PollTracker,
     ctx: &PollContext<'_>,
     failure: Failure,
+    pull_warning: Option<Failure>,
 ) -> Result<BoardPollOutcome, Failure> {
     if is_fatal_limit_error(&failure, ctx.overall_deadline)
         || failure.code == Code::NotJoined
@@ -426,14 +417,57 @@ fn handle_local_error(
         return Err(failure);
     }
     tracker.record_backoff(ctx.interval, BackoffKind::NonTransient);
-    let msg = format!(
-        "board {alias} local store unreadable ({}): {}",
-        failure.code.as_str(),
-        redact_urls_in_text(&failure.message)
-    );
-    let warning = tracker.dedupe_warning(failure.code, msg);
+    let warning = pull_warning.or_else(|| {
+        let msg = format!(
+            "board {alias} local store unreadable ({}): {}",
+            failure.code.as_str(),
+            redact_urls_in_text(&failure.message)
+        );
+        tracker.dedupe_warning(failure.code, msg)
+    });
     Ok(BoardPollOutcome::Unavailable {
         warning,
         error: failure,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_failures_are_deduplicated_only_when_their_warning_was_emitted() {
+        let settings = Settings::from_process(
+            Default::default(),
+            None,
+            Default::default(),
+            "/".into(),
+            &|_| None,
+        )
+        .unwrap();
+        let ctx = PollContext {
+            detached: &Arc::new(settings),
+            pull_mode: PullMode::Online,
+            scope: BoardScope::Multi,
+            interval: Duration::from_secs(1),
+            overall_deadline: Deadline::Never,
+        };
+        let mut tracker = PollTracker::default();
+        let pull = tracker.dedupe_warning(Code::RemoteUnreachable, "offline".to_owned());
+        let local = Failure::new(Code::Config, "unreadable");
+        let mut fail = |prior| {
+            let BoardPollOutcome::Unavailable { warning, error } =
+                handle_local_error("ops", &mut tracker, &ctx, local.clone(), prior).unwrap()
+            else {
+                panic!("an unreadable board must pause delivery");
+            };
+            assert_eq!(error, local);
+            warning.map(|w| w.code)
+        };
+        assert_eq!(fail(pull), Some(Code::RemoteUnreachable));
+        assert_eq!(fail(None), Some(Code::Config));
+        assert_eq!(fail(None), None);
+        assert_eq!(tracker.backoff_kind, BackoffKind::NonTransient);
+        assert_eq!(tracker.backoff_step, 3);
+    }
 }

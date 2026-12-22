@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use beadroll_core::board::watch::{BoardKey, SeedBoardInput};
 use beadroll_core::code::Code;
-use beadroll_store::{BoardIdentityMode, RegistryEntry};
+use beadroll_store::BoardIdentityMode;
 
 use super::super::poll::{
-    BackoffKind, BoardPollOutcome, LoadedBoard, PollContext, PollTracker, is_fatal_limit_error,
+    BackoffKind, BoardPollOutcome, LoadedBoard, PollContext, is_fatal_limit_error,
     open_board_with_limits, poll_boards_parallel,
 };
 use super::super::seed_watch;
@@ -20,23 +20,17 @@ pub(super) fn retry_pending_boards(
     min_wake_hint: &mut Option<Duration>,
     emit_warning: &mut dyn FnMut(&Failure),
 ) -> Result<(), Failure> {
-    let pending = std::mem::take(&mut session.pending_boards);
-    let mut trackers: Vec<PollTracker> = pending.iter().map(|p| p.tracker.clone()).collect();
-    let outcomes = {
-        let mut items: Vec<(&str, &RegistryEntry, &mut PollTracker)> = pending
-            .iter()
-            .zip(trackers.iter_mut())
-            .map(|(p, tr)| (p.target.alias.as_str(), &p.target.entry, tr))
-            .collect();
-        poll_boards_parallel(&mut items, poll_ctx)
-    };
+    let mut pending = std::mem::take(&mut session.pending_boards);
+    let outcomes = poll_boards_parallel(
+        pending.iter_mut().map(|b| (&b.target, &mut b.tracker)),
+        poll_ctx,
+    );
 
     let mut still_pending = Vec::new();
     let first_new = session.boards.len();
     let now = session.context.detached.clock.real_ms();
 
-    for ((mut item, tracker), outcome) in pending.into_iter().zip(trackers).zip(outcomes) {
-        item.tracker = tracker;
+    for (mut item, outcome) in pending.into_iter().zip(outcomes) {
         match outcome {
             Ok(BoardPollOutcome::Loaded(loaded)) => {
                 match promote_pending_board(session, item, *loaded, now, emit_warning)? {

@@ -175,6 +175,43 @@ fn board_wait_all_boards_skips_corrupt_shared_cursor_and_recovers_when_repaired(
 }
 
 #[test]
+fn failed_local_fallback_preserves_the_pull_warning_and_reports_the_read_error() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
+    let env = init_board(&sandbox, sandbox.root(), "alpha", "alp");
+    clear_meta(&env, "alpha");
+    let events = env.board_dir("alpha").join(layout::EVENTS);
+    std::fs::create_dir_all(&events).unwrap();
+    std::os::unix::fs::symlink("missing", events.join("abcd1234")).unwrap();
+
+    let run = env
+        .cli
+        .pinned(
+            &machine,
+            [
+                "board",
+                "wait",
+                "--inbox",
+                "--all-boards",
+                "--as",
+                "georg",
+                "--timeout",
+                "10s",
+            ],
+        )
+        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE)")
+        .run_json();
+    run.assert_exit(1);
+    assert!(run.stdout.is_empty(), "{run:?}");
+    let mut docs = run.stderr.lines().map(|line| parse_json(line).unwrap());
+    assert_eq!(
+        docs.next().unwrap()["warning"]["code"].as_str(),
+        Some("REMOTE_UNREACHABLE")
+    );
+    assert_eq!(docs.next().unwrap()["error"]["code"].as_str(), Some("IO"));
+    assert!(docs.next().is_none(), "{run:?}");
+}
+
+#[test]
 fn board_wait_single_batch_emits_warnings_on_stderr_even_when_timing_out() {
     let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-timeout-warnings");
