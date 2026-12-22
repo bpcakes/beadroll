@@ -266,7 +266,12 @@ pub(crate) fn search(
         }
     }
     if output == OutputMode::Human && count == 0 {
-        lines.push(Line::from("No matching board messages."));
+        lines.push(Line::from(match args.scope {
+            ListScope::Active => {
+                "No matching board messages (pass --all to search resolved and archived threads)."
+            }
+            ListScope::All => "No matching board messages.",
+        }));
     } else if output == OutputMode::Human && count < matches.total {
         let hidden = counted(matches.total - count, "more message", "more messages");
         lines.push(Line::from(format!(

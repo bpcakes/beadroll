@@ -31,6 +31,29 @@ fn sigma_matches_at_word_boundaries_and_within_words_without_changing_the_excerp
 }
 
 #[test]
+fn an_empty_search_names_all_until_it_is_given() {
+    let sandbox = crate::sandbox();
+    let cli = BoardCli::in_root(&sandbox, sandbox.root());
+    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let post = cli.expect_json(["board", "post", "qa", "ship it", "--as", "amy", "--offline"]);
+    let tid = json_id(&post);
+    cli.expect_json(["board", "resolve", &tid, "--as", "amy", "--offline"]);
+    let said = |args: &[&str]| {
+        let found = cli
+            .cmd(["board", "search", "--local"].iter().chain(args))
+            .run();
+        found.assert_ok();
+        found.stdout
+    };
+    assert_eq!(
+        said(&["ship"]),
+        "No matching board messages (pass --all to search resolved and archived threads).\n"
+    );
+    assert!(said(&["ship", "--all"]).contains(&tid));
+    assert_eq!(said(&["absent", "--all"]), "No matching board messages.\n");
+}
+
+#[test]
 fn issue_search_checks_all_filters_before_trying_to_open_a_tracker() {
     let sandbox = crate::sandbox();
     let cli = BoardCli::in_root(&sandbox, sandbox.root());
