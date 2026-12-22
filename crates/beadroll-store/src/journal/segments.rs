@@ -2,7 +2,6 @@ use beadroll_core::id::ReplicaId;
 use std::borrow::Borrow;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
@@ -15,7 +14,10 @@ use crate::{
     BoardWsLock, FileMode,
     error::Error,
     failpoint::{Fired, kill_self},
-    fs::{check_exact_entry, flush_parent, flush_up_to, fsync, private_dirs, write_atomic},
+    fs::{
+        check_exact_entry, enforce_private_file, flush_parent, flush_up_to, fsync, private_dirs,
+        write_atomic,
+    },
     workspace::Workspace,
 };
 
@@ -78,10 +80,7 @@ fn open_append(ws: &Workspace, path: &Path) -> Result<File, Error> {
         )
         .into());
     }
-    if (meta.mode() & 0o777) != 0o600 {
-        rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
-            .map_err(|err| IoError::at(&io::Error::from(err), path))?;
-    }
+    enforce_private_file(&file, &meta, path)?;
     Ok(file)
 }
 

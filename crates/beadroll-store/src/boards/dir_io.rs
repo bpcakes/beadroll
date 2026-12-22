@@ -11,7 +11,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use crate::FileKey;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{open_for_read_at, open_or_create_subdir_at, open_regular_at};
+use crate::fs::{enforce_private_dir, open_for_read_at, open_or_create_subdir_at, open_regular_at};
 
 pub(super) fn open_existing_dir_if_present(dir: &Path) -> Result<Option<OwnedFd>, Error> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -219,12 +219,7 @@ pub(super) fn open_or_create_private_subdir_nofollow(
         failpoints,
         map_subdir_open_error,
     )?;
-    let stat =
-        rustix::fs::fstat(&sub_fd).map_err(|err| IoError::at(&io::Error::from(err), &sub_path))?;
-    if (stat.st_mode & 0o777) != 0o700 {
-        rustix::fs::fchmod(&sub_fd, Mode::RWXU)
-            .map_err(|err| IoError::at(&io::Error::from(err), &sub_path))?;
-    }
+    enforce_private_dir(&sub_fd).map_err(|err| IoError::at(&io::Error::from(err), &sub_path))?;
     Ok((sub_fd, sub_path))
 }
 

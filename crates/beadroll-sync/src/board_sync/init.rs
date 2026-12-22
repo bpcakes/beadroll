@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use beadroll_core::board::{
     BOARD_FORMAT, BOARD_KIND_CURRENT, BoardManifest, board_store_id, is_valid_board_alias,
@@ -14,6 +13,7 @@ use beadroll_store::{
     validate_board_ssh_command,
 };
 
+use super::ack::CLEANUP_LOCK_TIMEOUT;
 use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo};
 use crate::error::Error;
 use crate::link::{BoardManifestPolicy, BoardPushResult, Link, StagedBoardLinkSpec, SyncDirection};
@@ -266,7 +266,7 @@ pub fn init_board(
     };
     // Once the remote board ref has been created, use a short uncancelled install budget so
     // late interruption finishes local registration instead of leaving an unattached board.
-    let install_deadline = Deadline::after(Duration::from_secs(5));
+    let install_deadline = Deadline::after(CLEANUP_LOCK_TIMEOUT);
     let outcome = staged
         .install(
             Arc::clone(&settings),

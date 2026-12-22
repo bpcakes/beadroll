@@ -12,6 +12,7 @@ mod merge;
 mod origin;
 mod publish;
 mod read;
+mod replaced;
 mod write;
 
 pub(crate) use board::{
@@ -36,7 +37,7 @@ use std::path::PathBuf;
 
 use beadroll_core::json::Object;
 use beadroll_git::{
-    Env, IoError, ObjectFormat, Oid, sync_env, transport_config, transport_settings, with_settings,
+    Env, ObjectFormat, Oid, sync_env, transport_config, transport_settings, with_settings,
 };
 use beadroll_store::{
     Endpoint, Memo, SyncMeta, Workspace, dir_entries, has_suffix, hex_token, layout, private_dir,
@@ -309,15 +310,7 @@ impl<'a> Link<'a> {
 
     pub fn rebuild(&mut self) -> Result<(), Error> {
         self.before_replacement();
-        let aside = self.git_dir.with_file_name(format!(
-            "sync.git.damaged-{}",
-            self.ws.settings.clock.real_ns()
-        ));
-        match std::fs::rename(&self.git_dir, &aside) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(IoError::at(&error, &aside).into()),
-        }
+        let aside = replaced::keep_damaged(&self.git_dir, &self.ws.settings.clock)?;
         self.rebuilt = Some(aside.display().to_string());
         // Preserve pinned_object_format across rebuilds (immutable for boards).
         self.object_format = self.pinned_object_format();

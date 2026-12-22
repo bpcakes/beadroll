@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::board::{OldSegmentTruncate, SegmentData};
@@ -25,7 +24,7 @@ use super::io::{
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::flush_dir;
+use crate::fs::{enforce_private_dir, enforce_private_file, flush_dir};
 use crate::layout;
 use manifest::{
     MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_QUARANTINE_DIR,
@@ -94,13 +93,7 @@ pub(super) fn create_private_dir_excl(
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .and_then(|fd| {
-        let stat = rustix::fs::fstat(&fd)?;
-        if (stat.st_mode & 0o777) != 0o700 {
-            rustix::fs::fchmod(&fd, Mode::RWXU)?;
-        }
-        Ok(fd)
-    });
+    .and_then(|fd| enforce_private_dir(&fd).map(|()| fd));
     match opened {
         Ok(fd) => Ok(fd),
         Err(err) => {
@@ -127,10 +120,7 @@ pub(super) fn write_private_file_at(
     .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
     let mut file = File::from(fd);
     let meta = file.metadata().map_err(|err| IoError::at(&err, &path))?;
-    if (meta.mode() & 0o777) != 0o600 {
-        rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
-            .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
-    }
+    enforce_private_file(&file, &meta, &path)?;
     file.write_all(bytes)
         .map_err(|err| IoError::at(&err, &path))?;
     crate::fs::flush_atomic(&file, &path, failpoints)?;

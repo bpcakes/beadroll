@@ -8,6 +8,7 @@ use beadroll_core::projection::Projection;
 use beadroll_core::state::{Integrity, Rename, State};
 use beadroll_core::text::{printed_text, repr_bytes, str_of};
 use beadroll_git::safe_display_remote;
+use beadroll_store::layout::SYNC_GIT_DAMAGED_PREFIX;
 use beadroll_store::{
     Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending, projection,
     replica_id, segment_files, tracked_config_warning,
@@ -202,7 +203,10 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
     let damaged_sync_repos = dir_entries(&ws.dir)?
         .iter()
         .filter_map(|path| path.file_name())
-        .filter(|name| name.as_bytes().starts_with(b"sync.git.damaged-"))
+        .filter(|name| {
+            name.as_bytes()
+                .starts_with(SYNC_GIT_DAMAGED_PREFIX.as_bytes())
+        })
         .map(|name| printed_text(name.as_bytes()))
         .collect();
     Ok(Info {

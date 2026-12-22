@@ -183,7 +183,7 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
 - **Lint exemptions and `unsafe`.** Exemptions sit at crate or module roots (`#![allow(...,
   reason = "...")]`), never on items except `beadroll_git::runner::detach` (`unsafe_code`) and
   `sweep::sweep` (`module_inception`), enforced by `xtask`. Workspace `unsafe` is limited to three
-  documented `// SAFETY:` blocks: `beadroll::sys`, `beadroll_git::runner`, and
+  modules, each use documented by `// SAFETY:`: `beadroll::sys`, `beadroll_git::runner`, and
   `xtask::timing::heap`.
 - **Module and file hygiene.** Any remaining intra-doc links are verified by `cargo doc`; no
   `mod.rs` files; keep Rust files under 500 lines and split by subject well before the 800-line hard
