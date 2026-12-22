@@ -112,7 +112,7 @@ impl<'a> BlockerLists<'a> {
                 found
             }
         };
-        if issue.issue_type() == "epic" {
+        if issue.is_epic() {
             let children = self.state.children(issue.uid()).iter();
             let places = children.filter_map(|child| self.state.issues.get_index_of(child));
             found.extend(

@@ -266,7 +266,7 @@ impl State {
         };
         add(issue);
         self.ancestors_in(issue, TreeScope::Open).for_each(add);
-        if issue.issue_type() == "epic" {
+        if issue.is_epic() {
             for &uid in self.children(issue.uid()) {
                 if let Some(child) = self.issue(uid).filter(|child| scope.includes(self, child)) {
                     found.insert(uid, child);

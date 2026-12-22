@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
-use crate::event::{EXPORT_FIELDS, Field, status};
+use crate::event::{ESTIMATE_MAX, ESTIMATE_MIN, EXPORT_FIELDS, Field, status};
 use crate::id::EventId;
 use crate::json::{self, Fields, Int, Object, Value, WriteError};
 use crate::op::IntegerField;
@@ -24,7 +24,7 @@ fn beads_readable(field: Field, value: &Value) -> Option<Value> {
         Field::Priority => Some(integer().unwrap_or_else(|| value.clone())),
         Field::EstimatedMinutes if *value != Value::Null => {
             let minutes = integer()?;
-            let fits = matches!(&minutes, Value::Int(m) if Int::from(0) <= *m && *m <= Int::from(2_147_483_647));
+            let fits = matches!(&minutes, Value::Int(m) if (Int::from(ESTIMATE_MIN)..=Int::from(ESTIMATE_MAX)).contains(m));
             fits.then_some(minutes)
         }
         _ => Some(value.clone()),

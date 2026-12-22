@@ -77,6 +77,8 @@ pub struct Create {
     pub parent: Option<EventId>,
 }
 
+pub const CONFIRMED: &str = "online";
+
 pub const PROVISIONAL: &str = "offline";
 
 #[derive(Clone, Debug, PartialEq)]

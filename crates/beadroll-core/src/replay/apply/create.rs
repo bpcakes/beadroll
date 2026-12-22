@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{Doing, Names};
-use crate::event::Field;
+use crate::event::{Field, status};
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::key::child_number;
@@ -153,7 +153,7 @@ pub(in crate::replay) fn new_issue(
         }
     }
     let status = StatusEntry {
-        status: given(Field::Status).unwrap_or_else(|| Value::from("open")),
+        status: given(Field::Status).unwrap_or_else(|| Value::from(status::OPEN)),
         closed_at: given(Field::ClosedAt),
         close_reason: given(Field::CloseReason),
     };

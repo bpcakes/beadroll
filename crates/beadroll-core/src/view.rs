@@ -2,8 +2,9 @@ mod dependents;
 mod details;
 mod types;
 
-use crate::event::{EXPORT_FIELDS, Field};
+use crate::event::{EXPORT_FIELDS, Field, status};
 use crate::json::Value;
+use crate::query::Readiness;
 use crate::state::{Comment, HydratedIssue, Issue, State, branch_value};
 use crate::text::str_of;
 
@@ -16,12 +17,12 @@ pub use types::{
 
 pub fn icon(status: &str) -> &'static str {
     match status {
-        "open" => "○",
-        "in_progress" => "◐",
-        "blocked" => "●",
-        "deferred" => "❄",
-        "closed" => "✓",
-        "tombstone" => "✗",
+        status::OPEN => "○",
+        status::IN_PROGRESS => "◐",
+        status::BLOCKED => "●",
+        status::DEFERRED => "❄",
+        status::CLOSED => "✓",
+        status::TOMBSTONE => "✗",
         _ => "?",
     }
 }
@@ -83,19 +84,14 @@ impl State {
     }
 
     pub fn detail_with(&self, issue: HydratedIssue<'_>, dependents: &Dependents<'_>) -> Detail {
-        let blocked = if self.is_blocked(issue.as_issue()) {
-            BlockedState::Blocked
-        } else {
-            BlockedState::Free
-        };
-        self.detail_judged(issue, dependents, blocked)
+        self.detail_judged(issue, dependents, None)
     }
 
     pub(super) fn detail_judged(
         &self,
         hydrated: HydratedIssue<'_>,
         dependents: &Dependents<'_>,
-        blocked: BlockedState,
+        readiness: Option<&Readiness<'_>>,
     ) -> Detail {
         let issue = hydrated.as_issue();
         let fields = EXPORT_FIELDS
@@ -121,7 +117,11 @@ impl State {
                 alone.of(issue).unwrap_or_default()
             }
         };
-        let blocked = !self.is_done(issue) && blocked == BlockedState::Blocked;
+        let blocked = !self.is_done(issue)
+            && match readiness {
+                Some(readiness) => readiness.is_blocked(issue),
+                None => self.is_blocked(issue),
+            };
         Detail {
             id: issue.key().to_owned(),
             uid: issue.uid(),
@@ -205,12 +205,6 @@ impl State {
             disputed: disputed(self, issue),
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BlockedState {
-    Blocked,
-    Free,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

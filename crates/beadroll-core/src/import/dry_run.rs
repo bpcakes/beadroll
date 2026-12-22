@@ -35,7 +35,7 @@ pub fn preview(state: &State, records: &[Value]) -> Preview {
         let status = record
             .get("status")
             .and_then(Value::as_str)
-            .unwrap_or("open");
+            .unwrap_or(status::OPEN);
         *preview.statuses.entry(status.to_owned()).or_default() += 1;
         if status == status::IN_PROGRESS {
             preview.unowned.push(id_of(record).to_owned());

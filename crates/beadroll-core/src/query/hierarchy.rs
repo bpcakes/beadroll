@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::event::DONE;
+use crate::event::{DONE, issue_type};
 use crate::id::EventId;
 use crate::state::{Issue, State};
 use crate::view::Dependents;
@@ -219,7 +219,7 @@ impl State {
         let mut stack: Vec<EventId> = foreign_held
             .iter()
             .copied()
-            .filter(|uid| self.issue(*uid).is_some_and(|i| i.issue_type() == "epic"))
+            .filter(|uid| self.issue(*uid).is_some_and(|i| i.is_epic()))
             .chain(
                 self.ancestor_epics_of(&foreign_held)
                     .into_iter()
@@ -251,7 +251,11 @@ impl State {
     }
 
     pub fn needs_acceptance_criteria(&self, issue: &Issue) -> bool {
-        !DONE.contains(&issue.status()) && matches!(issue.issue_type(), "task" | "bug" | "feature")
+        !DONE.contains(&issue.status())
+            && matches!(
+                issue.issue_type(),
+                issue_type::TASK | issue_type::BUG | issue_type::FEATURE
+            )
     }
 }
 

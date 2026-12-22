@@ -159,9 +159,7 @@ impl State {
         self.parents_of(issue)
             .into_iter()
             .filter(move |parent| {
-                parent.uid() != issue.uid()
-                    && parent.issue_type() == "epic"
-                    && !self.is_done(parent)
+                parent.uid() != issue.uid() && parent.is_epic() && !self.is_done(parent)
             })
             .map(Issue::uid)
     }
