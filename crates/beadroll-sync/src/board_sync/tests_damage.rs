@@ -2,7 +2,6 @@ use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
@@ -80,38 +79,27 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
     let gate = Gate::from_path(root.join("rebind-fetched"));
     let fp = gate.at("fetch.fetched");
     let settings_rebind = setup.with_failpoints(&fp);
-    let remote_str = setup.remote.to_str().unwrap().to_owned();
-    let cwd_bg = setup.checkout;
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-
-    let handle = std::thread::spawn(move || {
-        let res = rebind_board(
-            settings_rebind,
-            BoardRebindRequest {
-                alias: "company".to_owned(),
-                new_remote: remote_str,
-                caller_cwd: cwd_bg,
-                ssh_command: SshCommandUpdate::Keep,
-                force: ForceMode::Safe,
-                lock_deadline: Deadline::Never,
-            },
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        plumbing_in(
-            &setup.remote,
-            &["update-ref", DEFAULT_BOARD_REF, pre_a.as_str()],
-            None,
-        );
-        pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
-    })
-    .expect("rebind thread missed fetch.fetched gate");
-
-    let rebind = handle.join().unwrap().unwrap();
+    let request = BoardRebindRequest {
+        alias: "company".to_owned(),
+        new_remote: setup.remote.to_str().unwrap().to_owned(),
+        caller_cwd: setup.checkout,
+        ssh_command: SshCommandUpdate::Keep,
+        force: ForceMode::Safe,
+        lock_deadline: Deadline::Never,
+    };
+    let (result, met) = gate.run_and_meet(
+        || rebind_board(settings_rebind, request),
+        || {
+            plumbing_in(
+                &setup.remote,
+                &["update-ref", DEFAULT_BOARD_REF, pre_a.as_str()],
+                None,
+            );
+            pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+        },
+    );
+    met.expect("rebind thread missed fetch.fetched gate");
+    let rebind = result.unwrap();
     let meta = BoardMeta::read(init.store.dir()).unwrap();
     let published = meta.published_state.unwrap();
     assert!(published.matches_binding(&rebind.binding));
@@ -242,24 +230,13 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
         None,
         Some(Arc::clone(&cancel)),
     );
-    let store_cancel = BoardStore::open_alias(settings_cancel, "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let handle = std::thread::spawn(move || {
-        let res = exchange_board(
-            &store_cancel,
-            &mut NoopBoardValidator,
-            None,
-            Deadline::Never,
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        cancel.cancel();
-    })
-    .expect("push thread missed push.after-ok gate");
-    let failure = handle.join().unwrap().unwrap_err();
+    let store_push = BoardStore::open_alias(settings_cancel, "company").unwrap();
+    let (result, met) = gate.run_and_meet(
+        move || exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never),
+        || cancel.cancel(),
+    );
+    met.expect("push thread missed push.after-ok gate");
+    let failure = result.unwrap_err();
     assert_eq!(failure.publication, BoardPublication::Confirmed);
     assert!(failure.error.interrupted(), "{}", failure.error);
     assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);
@@ -395,18 +372,12 @@ fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusa
         Some(Arc::clone(&cancel)),
     );
     let store_push = BoardStore::open_alias(cancel_settings, "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let handle = std::thread::spawn(move || {
-        let res = exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never);
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        cancel.cancel();
-    })
-    .expect("push missed push.after-ok gate");
-    let push_err = handle.join().unwrap().unwrap_err();
+    let (result, met) = gate.run_and_meet(
+        move || exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never),
+        || cancel.cancel(),
+    );
+    met.expect("push missed push.after-ok gate");
+    let push_err = result.unwrap_err();
     assert_eq!(push_err.publication, BoardPublication::Confirmed);
 
     // 3. Roll remote back to A and install a refusing pre-receive hook.

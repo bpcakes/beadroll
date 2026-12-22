@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
@@ -98,34 +97,22 @@ fn rejected_retry_succeeds_across_two_stores_and_preserves_prior_inflight() {
     let gate = Gate::from_path(root.join("race-gate"));
     let fp = format!("{};backoff@always=skip", gate.at("push.before"));
     let settings_a_gate = detached_settings(&home_a, &checkout, Some(&fp));
-    let store_a_gate = BoardStore::open_alias(Arc::clone(&settings_a_gate), "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-
-    let handle = std::thread::spawn(move || {
-        let res = exchange_board(
-            &store_a_gate,
-            &mut NoopBoardValidator,
-            None,
-            Deadline::Never,
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        append_line(&join_b.store, r#"{"v":2,"id":"b-wins-first"}"#);
-        exchange_board(
-            &join_b.store,
-            &mut NoopBoardValidator,
-            None,
-            Deadline::Never,
-        )
-        .unwrap();
-    })
-    .expect("push thread missed push.before gate");
-
-    let ex = handle.join().unwrap().unwrap();
+    let store_a = BoardStore::open_alias(Arc::clone(&settings_a_gate), "company").unwrap();
+    let (result, met) = gate.run_and_meet(
+        move || exchange_board(&store_a, &mut NoopBoardValidator, None, Deadline::Never),
+        || {
+            append_line(&join_b.store, r#"{"v":2,"id":"b-wins-first"}"#);
+            exchange_board(
+                &join_b.store,
+                &mut NoopBoardValidator,
+                None,
+                Deadline::Never,
+            )
+            .unwrap();
+        },
+    );
+    met.expect("push thread missed push.before gate");
+    let ex = result.unwrap();
     assert_eq!(ex.publication, BoardPublication::Confirmed);
     assert_eq!(ex.attempts, 2);
     assert_eq!(ex.pulled, 1);
@@ -336,30 +323,22 @@ fn rebind_racing_leave_alias_and_reattach_refresh_failure_preserve_state() {
 
     let gate = Gate::from_path(root.join("leave-race"));
     let settings_gate = detached_settings(&home, &checkout, Some(&gate.at("fetch.fetched")));
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let mirror_bg = mirror.clone();
-    let checkout_bg = checkout.clone();
-    let handle = std::thread::spawn(move || {
-        let res = rebind_board(
-            settings_gate,
-            BoardRebindRequest {
-                alias: "company".to_owned(),
-                new_remote: mirror_bg.to_str().unwrap().to_owned(),
-                caller_cwd: checkout_bg,
-                ssh_command: SshCommandUpdate::Keep,
-                force: ForceMode::Safe,
-                lock_deadline: Deadline::Never,
-            },
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        leave_alias(&settings, "company", Deadline::Never, None).unwrap();
-    })
-    .expect("rebind missed gate");
-    let raced_err = handle.join().unwrap().unwrap_err();
+    let request = BoardRebindRequest {
+        alias: "company".to_owned(),
+        new_remote: mirror.to_str().unwrap().to_owned(),
+        caller_cwd: checkout.clone(),
+        ssh_command: SshCommandUpdate::Keep,
+        force: ForceMode::Safe,
+        lock_deadline: Deadline::Never,
+    };
+    let (result, met) = gate.run_and_meet(
+        || rebind_board(settings_gate, request),
+        || {
+            leave_alias(&settings, "company", Deadline::Never, None).unwrap();
+        },
+    );
+    met.expect("rebind missed gate");
+    let raced_err = result.unwrap_err();
     assert!(matches!(
         raced_err,
         Error::Store(beadroll_store::Error::NotJoined(_))

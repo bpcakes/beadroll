@@ -45,7 +45,7 @@ impl Gate {
     /// Like run_at for a command whose failpoints already include this gate.
     #[track_caller]
     pub fn run_paused<T>(&self, command: Invocation<'_>, step: impl FnOnce() -> T) -> (Run, T) {
-        let (run, met) = beside(|| command.run(), |finished| self.meet(finished, step));
+        let (run, met) = self.run_and_meet(|| command.run(), step);
         let Some(value) = met else {
             panic!(
                 "command missed gate {}: {}",
@@ -54,6 +54,15 @@ impl Gate {
             );
         };
         (run, value)
+    }
+
+    /// Runs the worker on a scoped thread and the step on the caller if the gate is reached.
+    pub fn run_and_meet<R: Send, T>(
+        &self,
+        worker: impl FnOnce() -> R + Send,
+        step: impl FnOnce() -> T,
+    ) -> (R, Option<T>) {
+        with_worker(worker, |finished| self.meet(finished, step))
     }
 
     pub fn meet<T>(&self, finished: &dyn Fn() -> bool, step: impl FnOnce() -> T) -> Option<T> {
@@ -127,8 +136,15 @@ pub fn beside<T>(
     bead: impl FnOnce() -> Run + Send,
     test: impl FnOnce(&dyn Fn() -> bool) -> T,
 ) -> (Run, T) {
+    with_worker(bead, test)
+}
+
+fn with_worker<R: Send, T>(
+    worker: impl FnOnce() -> R + Send,
+    test: impl FnOnce(&dyn Fn() -> bool) -> T,
+) -> (R, T) {
     std::thread::scope(|scope| {
-        let running = scope.spawn(bead);
+        let running = scope.spawn(worker);
         let met = test(&|| running.is_finished());
         let run = running
             .join()
@@ -163,25 +179,51 @@ mod tests {
         let sandbox = sandbox();
         let gate = Gate::new(&sandbox, "g");
         let (ready, go) = (gate.ready(), sandbox.root().join("g.go"));
-        std::thread::scope(|scope| {
-            let paused = scope.spawn(|| {
+        let caller = std::thread::current().id();
+        let (worker, met) = gate.run_and_meet(
+            || {
                 std::fs::write(&ready, b"").expect("the ready file");
                 crate::wait_until("the gate to open", PATIENCE, || go.exists());
-            });
-            let met = gate.meet(&|| paused.is_finished(), || go.exists());
-            assert_eq!(met, Some(false), "the gate opened before the step");
-            paused.join().expect("the paused thread");
-        });
+                std::thread::current().id()
+            },
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                go.exists()
+            },
+        );
+        assert_ne!(worker, caller);
+        assert_eq!(met, Some(false), "the gate opened before the step");
     }
 
     #[test]
     fn a_process_that_finishes_without_reaching_the_gate_is_not_met() {
         let sandbox = sandbox();
         let gate = Gate::new(&sandbox, "g");
-        assert_eq!(gate.meet(&|| true, || ()), None);
+        let ((), met) = gate.run_and_meet(|| (), || ());
+        assert_eq!(met, None);
         assert!(
             sandbox.root().join("g.go").exists(),
             "the gate is left open"
         );
+    }
+
+    #[test]
+    fn a_worker_panic_reaches_the_caller_without_waiting_for_the_gate() {
+        let sandbox = sandbox();
+        let gate = Gate::new(&sandbox, "g");
+        let start = Instant::now();
+        let failure = std::panic::catch_unwind(|| {
+            gate.run_and_meet(
+                || panic!("worker failed before the gate"),
+                || panic!("step ran without a ready worker"),
+            )
+        })
+        .unwrap_err();
+        assert_eq!(
+            failure.downcast_ref::<&str>(),
+            Some(&"worker failed before the gate")
+        );
+        assert!(start.elapsed() < PATIENCE, "waited for the gate timeout");
+        assert!(sandbox.root().join("g.go").exists());
     }
 }

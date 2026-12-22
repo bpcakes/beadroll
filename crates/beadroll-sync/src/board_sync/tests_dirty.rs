@@ -1,6 +1,5 @@
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
@@ -93,18 +92,12 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
     );
     let cancel_settings = Arc::new(settings_mut);
     let store_push = BoardStore::open_alias(cancel_settings, "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let handle = std::thread::spawn(move || {
-        let res = exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never);
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        cancel.cancel();
-    })
-    .expect("push thread missed push.after-ok gate");
-    let push_err = handle.join().unwrap().unwrap_err();
+    let (result, met) = gate.run_and_meet(
+        move || exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never),
+        || cancel.cancel(),
+    );
+    met.expect("push thread missed push.after-ok gate");
+    let push_err = result.unwrap_err();
     assert_eq!(push_err.publication, BoardPublication::Confirmed);
     assert!(push_err.error.interrupted(), "{}", push_err.error);
 
@@ -401,28 +394,19 @@ fn exchange_cancel_after_fetch_and_offline_pull_both_keep_publication_dirty() {
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),
     );
-    let cancel_store = BoardStore::open_alias(Arc::new(settings_mut), "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let handle = std::thread::spawn(move || {
-        let res = exchange_board(
-            &cancel_store,
-            &mut NoopBoardValidator,
-            None,
-            Deadline::Never,
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        assert!(
-            dirty_path.exists(),
-            "publication-dirty must exist BEFORE fetch.fetched and cancellation"
-        );
-        cancel.cancel();
-    })
-    .expect("exchange missed fetch.fetched gate");
-    let fail = handle.join().unwrap().unwrap_err();
+    let store = BoardStore::open_alias(Arc::new(settings_mut), "company").unwrap();
+    let (result, met) = gate.run_and_meet(
+        move || exchange_board(&store, &mut NoopBoardValidator, None, Deadline::Never),
+        || {
+            assert!(
+                dirty_path.exists(),
+                "publication-dirty must exist BEFORE fetch.fetched and cancellation"
+            );
+            cancel.cancel();
+        },
+    );
+    met.expect("exchange missed fetch.fetched gate");
+    let fail = result.unwrap_err();
     assert!(fail.error.interrupted(), "{}", fail.error);
     assert!(dirty_path.exists());
     assert_safe_forget_contains(&setup.settings, "publication-dirty");
