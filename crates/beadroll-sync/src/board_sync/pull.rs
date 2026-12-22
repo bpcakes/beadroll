@@ -187,11 +187,21 @@ enum LockBudget {
 }
 
 impl LockBudget {
-    fn deadline(self, env_deadline: Deadline) -> Deadline {
-        match self {
-            Self::Until(deadline) => deadline.min(env_deadline),
-            Self::PerLock(wait) => Deadline::after(wait).min(env_deadline),
-        }
+    fn limits(self, store: &BoardStore) -> (Deadline, Option<&Cancel>) {
+        let env = &store.workspace().settings.git;
+        let deadline = match self {
+            Self::Until(deadline) => deadline,
+            Self::PerLock(wait) => Deadline::after(wait),
+        };
+        (
+            deadline.min(env.deadline()),
+            env.cancellation().map(Arc::as_ref),
+        )
+    }
+
+    fn lock_transport(self, store: &BoardStore) -> Result<BoardTransportLock<'_>, Error> {
+        let (deadline, cancel) = self.limits(store);
+        Ok(store.lock_transport(deadline, cancel)?)
     }
 }
 
@@ -231,10 +241,7 @@ pub fn pull_board_if_last_sync_stale<V: BoardValidator>(
     interval: Duration,
 ) -> Result<ThrottledBoardPull<V::State>, Error> {
     let lock_budget = LockBudget::PerLock(lock_wait);
-    let git_env = &store.workspace().settings.git;
-    let env_deadline = git_env.deadline();
-    let cancel = git_env.cancellation().map(Arc::as_ref);
-    let transport_lock = store.lock_transport(lock_budget.deadline(env_deadline), cancel)?;
+    let transport_lock = lock_budget.lock_transport(store)?;
     let now_ns = store.workspace().settings.clock.real_ns();
     if is_board_last_sync_fresh(store.dir(), now_ns, interval).is_some() {
         return Ok(ThrottledBoardPull::Fresh);
@@ -253,10 +260,7 @@ pub fn pull_board_if_stale<V: BoardValidator>(
     throttle: Duration,
 ) -> Result<ThrottledBoardPull<V::State>, Error> {
     let lock_budget = LockBudget::PerLock(lock_wait);
-    let git_env = &store.workspace().settings.git;
-    let env_deadline = git_env.deadline();
-    let cancel = git_env.cancellation().map(Arc::as_ref);
-    let transport_lock = store.lock_transport(lock_budget.deadline(env_deadline), cancel)?;
+    let transport_lock = lock_budget.lock_transport(store)?;
     let now_ns = store.workspace().settings.clock.real_ns();
     if is_board_pull_fresh(store.dir(), now_ns, throttle) {
         return Ok(ThrottledBoardPull::Fresh);
@@ -279,10 +283,7 @@ fn pull_board_inner<V: BoardValidator>(
     validator: &mut V,
     lock_budget: LockBudget,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    let git_env = &store.workspace().settings.git;
-    let env_deadline = git_env.deadline();
-    let cancel = git_env.cancellation().map(Arc::as_ref);
-    let transport_lock = store.lock_transport(lock_budget.deadline(env_deadline), cancel)?;
+    let transport_lock = lock_budget.lock_transport(store)?;
     pull_board_under_transport(store, &transport_lock, validator, lock_budget)
 }
 
@@ -292,15 +293,8 @@ fn pull_board_under_transport<V: BoardValidator>(
     validator: &mut V,
     lock_budget: LockBudget,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    let git_env = &store.workspace().settings.git;
-    let env_deadline = git_env.deadline();
-    let cancel = git_env.cancellation().map(Arc::as_ref);
-    recover_pending_rekey_under_transport(
-        store,
-        transport_lock,
-        lock_budget.deadline(env_deadline),
-        cancel,
-    )?;
+    let (deadline, cancel) = lock_budget.limits(store);
+    recover_pending_rekey_under_transport(store, transport_lock, deadline, cancel)?;
     let binding = transport_lock.binding().clone();
     let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
     let mut rebuild = Rebuild::Available;
@@ -434,9 +428,7 @@ fn pull_board_once<V: BoardValidator>(
     let tip = round_tip.into_oid();
     let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
     let uncertain = reconciled.summary();
-    let git_env = &store.workspace().settings.git;
-    let cancel = git_env.cancellation().map(Arc::as_ref);
-    let ws_deadline = lock_budget.deadline(git_env.deadline());
+    let (ws_deadline, cancel) = lock_budget.limits(store);
 
     // Declare validated state OUTSIDE ws_lock so ws_lock always drops first.
     let validated_result: Result<V::State, Error> = (|| {

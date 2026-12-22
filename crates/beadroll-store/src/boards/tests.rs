@@ -483,13 +483,17 @@ fn board_store_replaces_binding_under_transport_fence_and_detects_unlinked_locks
         Err(Error::Config(_))
     ));
 
-    std::fs::remove_file(store.dir().join(layout::LOCK)).unwrap();
-    assert!(matches!(
-        peer.lock_ws(Deadline::Never, None),
-        Err(Error::NotJoined(_))
-    ));
-    assert!(matches!(
-        BoardStore::open(Arc::clone(&settings), store.dir_name(), "0000000000000000"),
-        Err(Error::NotJoined(_))
-    ));
+    let remove_lock = |name: &str, kind: &str| {
+        let path = store.dir().join(name);
+        std::fs::remove_file(&path).unwrap();
+        Error::NotJoined(format!("board {kind} lock is gone: {}", path.display()))
+    };
+    let gone = remove_lock(layout::LOCK, "store");
+    assert_eq!(peer.lock_ws(Deadline::Never, None).unwrap_err(), gone);
+    let mismatch = BoardStore::open(Arc::clone(&settings), store.dir_name(), "0000000000000000");
+    assert!(matches!(mismatch, Err(Error::NotJoined(_))));
+
+    let gone = remove_lock(layout::BOARD_TRANSPORT_LOCK, "transport");
+    let err = peer.lock_transport(Deadline::Never, None).unwrap_err();
+    assert_eq!(err, gone);
 }

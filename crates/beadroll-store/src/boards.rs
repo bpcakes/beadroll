@@ -72,7 +72,7 @@ pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 pub use wait_cursor::{LockedCursorFile, PinnedCursorDir};
 
 use crate::error::Error;
-use crate::fs::{LockCreate, LockIdentity, LockedFile};
+use crate::fs::LockedFile;
 use crate::layout;
 use crate::settings::Settings;
 use crate::workspace::{LockState, Workspace, WorkspaceLock};
@@ -392,27 +392,8 @@ impl BoardStore {
             )));
         }
         let file =
-            match LockedFile::open_until(&lock_path, LockCreate::ExistingOnly, deadline, cancel) {
-                Ok(file) => file,
-                Err(Error::Io(io)) if io.errno == Some(rustix::io::Errno::NOENT.raw_os_error()) => {
-                    return Err(Error::NotJoined(format!(
-                        "board transport lock is gone: {}",
-                        lock_path.display()
-                    )));
-                }
-                Err(error) => return Err(error),
-            };
-        if file.verify_path(&lock_path)? == LockIdentity::UnlinkedOrReplaced {
-            return Err(Error::NotJoined(format!(
-                "board transport lock was unlinked or replaced: {}",
-                lock_path.display()
-            )));
-        }
-        let binding = load_verified_binding(
-            &self.workspace.dir,
-            &self.dir_name,
-            &self.expected_generation,
-        )?;
+            Workspace::open_board_lock(&lock_path, "board transport lock", deadline, cancel)?;
+        let binding = self.read_verified_binding()?;
         self.transport_holding.set(LockState::Locked);
         Ok(BoardTransportLock {
             store: self,
@@ -427,11 +408,7 @@ impl BoardStore {
         cancel: Option<&Cancel>,
     ) -> Result<BoardWsLock<'_>, Error> {
         let ws_lock = self.workspace.lock_board_existing(deadline, cancel)?;
-        let binding = load_verified_binding(
-            &self.workspace.dir,
-            &self.dir_name,
-            &self.expected_generation,
-        )?;
+        let binding = self.read_verified_binding()?;
         Ok(BoardWsLock {
             store: self,
             binding,
