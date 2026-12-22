@@ -10,6 +10,7 @@ macro_rules! regex {
 
 mod ambient_state;
 mod catch_alls;
+mod default_board;
 mod deferred;
 mod file_lengths;
 mod finding_names;

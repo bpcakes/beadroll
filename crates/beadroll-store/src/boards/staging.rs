@@ -220,7 +220,8 @@ impl StagedBoardDir {
         registry.register(&alias, req.binding, req.alias_handle, req.set_default);
         let prepared_reg = reg_lock.prepare_save(&registry, &settings.failpoints)?;
         self.commit_staged_dir(&reg_lock, &dir_name, &final_dir, prepared_reg, &settings)?;
-        let opened = BoardStore::open(settings, &dir_name, &req.binding.generation)?;
+        let opened =
+            BoardStore::open(settings, &dir_name, &req.binding.generation)?.known_as(&alias);
         drop(reg_lock);
         Ok(InstallOutcome::Installed {
             store: Box::new(opened),

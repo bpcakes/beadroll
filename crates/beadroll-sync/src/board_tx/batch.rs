@@ -4,6 +4,7 @@ use beadroll_core::board::{
 };
 use beadroll_core::id::{EventId, ReplicaId};
 
+#[cfg(test)]
 use super::checked_board_causes;
 use crate::error::Error;
 
@@ -68,14 +69,15 @@ fn validate_op_targets(projection: &BoardProjection, op: &BoardOp) -> Result<(),
 /// Build and pre-validate a Format 2 event batch in memory, emitting automatic inert `checkpoint`
 /// events whenever `(placed_frontier ∪ own_predecessor).len() > 1,024`, preserving own-predecessor
 /// linkage and enforcing the 262,144-byte encoded line limit before touching disk.
-pub fn build_board_event_batch(
+#[cfg(test)]
+pub(super) fn build_board_event_batch(
     projection: &BoardProjection,
     replica: ReplicaId,
     actor: &ActorMeta,
     op: BoardOp,
     mint_id: impl FnMut() -> EventId,
 ) -> Result<EncodedBoardBatch, Error> {
-    let causes = checked_board_causes(projection, replica)?;
+    let causes = checked_board_causes(projection, replica, "bead board sync")?;
     build_with_causes(projection, replica, causes, actor, op, mint_id)
 }
 

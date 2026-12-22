@@ -163,6 +163,7 @@ fn per_board_pull_budget(
 
 pub(super) fn open_board_with_limits(
     detached: &Settings,
+    alias: &str,
     entry: &RegistryEntry,
     deadline: Deadline,
     net_cap: Option<Duration>,
@@ -175,11 +176,7 @@ pub(super) fn open_board_with_limits(
             None => cap,
         });
     }
-    Ok(BoardStore::open(
-        Arc::new(settings),
-        &entry.dir,
-        &entry.generation,
-    )?)
+    Ok(BoardStore::open_entry(Arc::new(settings), alias, entry)?)
 }
 
 fn backoff_duration(interval: Duration, step: u32) -> Duration {
@@ -244,11 +241,11 @@ fn poll_one_board(
     let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
     check_wait_limits(ctx.overall_deadline, cancel)?;
 
-    let local_store = match open_board_with_limits(ctx.detached, entry, ctx.overall_deadline, None)
-    {
-        Ok(store) => store,
-        Err(err) => return handle_local_error(alias, tracker, ctx, err, None),
-    };
+    let local_store =
+        match open_board_with_limits(ctx.detached, alias, entry, ctx.overall_deadline, None) {
+            Ok(store) => store,
+            Err(err) => return handle_local_error(alias, tracker, ctx, err, None),
+        };
 
     if ctx.pull_mode == PullMode::Local {
         return load_local_fresh(&local_store, alias, tracker, ctx, None);
@@ -280,10 +277,11 @@ fn poll_one_board(
         Some(budget) => Deadline::after(budget).min(ctx.overall_deadline),
         None => ctx.overall_deadline,
     };
-    let pull_store = match open_board_with_limits(ctx.detached, entry, pull_deadline, net_cap) {
-        Ok(store) => store,
-        Err(err) => return handle_local_error(alias, tracker, ctx, err, None),
-    };
+    let pull_store =
+        match open_board_with_limits(ctx.detached, alias, entry, pull_deadline, net_cap) {
+            Ok(store) => store,
+            Err(err) => return handle_local_error(alias, tracker, ctx, err, None),
+        };
     let lock_wait = net_cap.map_or(WAIT_PULL_LOCK_TIMEOUT, |cap| {
         cap.min(WAIT_PULL_LOCK_TIMEOUT)
     });

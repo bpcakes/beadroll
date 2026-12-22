@@ -8,9 +8,10 @@ use beadroll_core::json;
 use beadroll_git::Deadline;
 use beadroll_store::{append_board_events_locked, load_board_projection_readonly};
 
+use super::batch::build_board_event_batch;
 use super::{
-    BoardWriteMode, ReplyAwaitMode, build_board_event_batch, emit_board_event,
-    plan_ask_await_delta, plan_reply_await_delta, plan_thread_status,
+    BoardWriteMode, ReplyAwaitMode, emit_board_event, plan_ask_await_delta, plan_reply_await_delta,
+    plan_thread_status,
 };
 use crate::Error;
 use crate::board_sync::tests_support::TestDir;

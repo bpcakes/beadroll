@@ -221,7 +221,7 @@ pub(crate) fn select_board(
         return Err(not_joined_alias(&alias, &registry));
     };
     ctx.detached.failpoints.hit("board.before-open");
-    let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
+    let store = BoardStore::open_entry(Arc::clone(&ctx.detached), &alias, &entry)?;
     Ok(SelectedBoard {
         alias,
         entry,
@@ -295,7 +295,7 @@ fn for_each_joined_board(
     }
     for (alias, entry) in registry.boards {
         ctx.detached.failpoints.hit("board.before-open");
-        let board = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)
+        let board = BoardStore::open_entry(Arc::clone(&ctx.detached), &alias, &entry)
             .map(|store| SelectedBoard {
                 alias: alias.clone(),
                 entry,

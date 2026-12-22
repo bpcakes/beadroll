@@ -69,12 +69,12 @@ pub fn exchange_board<V: BoardValidator>(
     seeded: Option<SeededTip>,
     lock_deadline: Deadline,
 ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
-    exchange_board_for(store, None, validator, seeded, lock_deadline, |_, _| {})
+    exchange_board_observed(store, validator, seeded, lock_deadline, |_, _| {})
 }
 
-pub(crate) fn exchange_board_for<V: BoardValidator>(
+/// `exchange_board`, showing `observe` the state each round validated.
+pub(crate) fn exchange_board_observed<V: BoardValidator>(
     store: &BoardStore,
-    alias: Option<&str>,
     validator: &mut V,
     mut seeded: Option<SeededTip>,
     lock_deadline: Deadline,
@@ -99,7 +99,6 @@ pub(crate) fn exchange_board_for<V: BoardValidator>(
         Ok(link) => link,
         Err(err) => return Err(acc.fail(err, BoardPublication::Unconfirmed, None)),
     };
-    link.set_board_sync_alias(alias);
     let mut rebuild = Rebuild::Available;
     let mut attempt: u32 = 1;
     let initial_remote_tip = link.remote_ref_tip().ok().flatten();

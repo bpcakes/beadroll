@@ -120,7 +120,13 @@ fn check_multi_board_target(
             ctx.overall_deadline,
             ctx.detached.git.cancellation().map(Arc::as_ref),
         )?;
-        match open_board_with_limits(ctx.detached, &board.entry, ctx.overall_deadline, None) {
+        match open_board_with_limits(
+            ctx.detached,
+            &board.alias,
+            &board.entry,
+            ctx.overall_deadline,
+            None,
+        ) {
             Ok(store) if store.initial_binding().prefix != prefix => continue,
             Err(err) if is_fatal_limit_error(&err, ctx.overall_deadline) => return Err(err),
             _ => {
@@ -368,8 +374,13 @@ pub(super) fn resolve_wait_filter(
                 return Err(Failure::new(Code::NotJoined, "no board selected"));
             };
             let anchor_uid = resolve_after_message(board, *thread_uid, after_raw, args.pull)?;
-            let store =
-                open_board_with_limits(detached, &board.target.entry, overall_deadline, None)?;
+            let store = open_board_with_limits(
+                detached,
+                &board.target.alias,
+                &board.target.entry,
+                overall_deadline,
+                None,
+            )?;
             let (binding, full_proj, anchor_proj) =
                 load_board_snapshot_with_anchor_readonly(&store, anchor_uid)?;
             if !anchor_proj.ancestry().contains(anchor_uid) {

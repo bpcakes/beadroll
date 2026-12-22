@@ -257,6 +257,7 @@ fn seed_or_load_board(
     };
     let store = open_board_with_limits(
         input.detached,
+        &board.target.alias,
         &board.target.entry,
         input.overall_deadline,
         None,

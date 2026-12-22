@@ -158,7 +158,8 @@ pub(super) fn commit_and_finish_rekey(
                 && ws_lock.binding().binding_epoch == next_epoch =>
         {
             warnings.push(format!(
-                "rekey committed new replica {new_replica}, but flushing binding.json failed ({err}); run `bead board sync` to finish recovery"
+                "rekey committed new replica {new_replica}, but flushing binding.json failed ({err}); run `{}` to finish recovery",
+                store.sync_command()
             ));
             BoardRekeyCompletion::PendingRecovery
         }
@@ -193,16 +194,18 @@ fn finish_post_commit_under_ws_lock(
     {
         let err = Error::injected(code, "rekey.after-commit");
         warnings.push(format!(
-            "rekey committed new replica {}, but promotion was interrupted ({err}); run `bead board sync` to finish recovery",
-            ws_lock.binding().replica
+            "rekey committed new replica {}, but promotion was interrupted ({err}); run `{}` to finish recovery",
+            ws_lock.binding().replica,
+            store.sync_command()
         ));
         return BoardRekeyCompletion::PendingRecovery;
     }
 
     if let Err(err) = recover_rekey_locked(ws_lock) {
         warnings.push(format!(
-            "rekey committed new replica {}, but staging promotion did not finish ({err}); run `bead board sync` to finish recovery",
-            ws_lock.binding().replica
+            "rekey committed new replica {}, but staging promotion did not finish ({err}); run `{}` to finish recovery",
+            ws_lock.binding().replica,
+            store.sync_command()
         ));
         return BoardRekeyCompletion::PendingRecovery;
     }
@@ -236,8 +239,9 @@ fn finish_post_commit_under_ws_lock(
 
     if let Err(err) = merge_result {
         warnings.push(format!(
-            "rekey committed new replica {}, but post-commit reconciliation did not finish ({err}); run `bead board sync`",
-            ws_lock.binding().replica
+            "rekey committed new replica {}, but post-commit reconciliation did not finish ({err}); run `{}`",
+            ws_lock.binding().replica,
+            store.sync_command()
         ));
         return BoardRekeyCompletion::PendingMerge;
     }

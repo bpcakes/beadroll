@@ -27,12 +27,6 @@ pub enum BoardWriteMode {
     Offline,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct BoardWriteTarget<'a> {
-    pub store: &'a BoardStore,
-    pub alias: Option<&'a str>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoardTxPlan<T> {
     Emit { op: BoardOp, output: T },
@@ -191,24 +185,17 @@ pub fn mutate_board<T>(
     lock_deadline: Deadline,
     build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, Error>,
 ) -> Result<BoardWriteOutcome<T>, Error> {
-    try_mutate_board(
-        BoardWriteTarget { store, alias: None },
-        actor,
-        mode,
-        lock_deadline,
-        build,
-    )
+    try_mutate_board(store, actor, mode, lock_deadline, build)
 }
 
 /// Preserve a caller's typed planning failure while converting transaction errors through `From`.
 pub fn try_mutate_board<T, E: From<Error>>(
-    target: BoardWriteTarget<'_>,
+    store: &BoardStore,
     actor: &ActorMeta,
     mode: BoardWriteMode,
     lock_deadline: Deadline,
     build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, E>,
 ) -> Result<BoardWriteOutcome<T>, E> {
-    let store = target.store;
     let git_env = &store.workspace().settings.git;
     git_env.check().map_err(Error::from)?;
     let effective_deadline = lock_deadline.min(git_env.deadline());
@@ -246,7 +233,7 @@ pub fn try_mutate_board<T, E: From<Error>>(
             sync_need,
         } => {
             return Ok(finish_noop(
-                target,
+                store,
                 PublishRequest {
                     mode,
                     effective_deadline,
@@ -286,7 +273,7 @@ pub fn try_mutate_board<T, E: From<Error>>(
     };
 
     Ok(publish_after_append(
-        target,
+        store,
         PublishRequest {
             mode,
             effective_deadline,
@@ -346,7 +333,7 @@ fn append_under_ws_lock<T, E: From<Error>>(
             );
         };
         let binding = ws_lock.binding().clone();
-        let causes = checked_board_causes(projection, binding.replica)?;
+        let causes = checked_board_causes(projection, binding.replica, &store.sync_command())?;
 
         let (op, output) = match build(projection, &binding)? {
             BoardTxPlan::NoOp { output } => {
