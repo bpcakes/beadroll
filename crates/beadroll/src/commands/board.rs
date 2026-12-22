@@ -53,10 +53,10 @@ pub(crate) use snooze::{PendingCounts, snooze};
 pub(crate) use types::{
     AckArgs, AckMode, AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs,
     ChoiceArgs, ConfigArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs,
-    JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs,
-    PendingView, PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot,
-    ReadTarget, RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SkippedBoard,
-    SnoozeArgs, StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
+    JoinArgs, LeaveArgs, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PendingView,
+    PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget,
+    RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SkippedBoard, SnoozeArgs,
+    StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
 pub(crate) use write::{

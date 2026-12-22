@@ -35,12 +35,6 @@ pub(crate) enum LeaveTarget {
     Store(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LeaveMode {
-    Retain,
-    Forget(ForceMode),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReadTarget {
     All,
@@ -141,9 +135,9 @@ pub(crate) struct ListArgs {
 }
 
 #[derive(Debug)]
-pub(crate) struct LeaveArgs {
-    pub(crate) target: LeaveTarget,
-    pub(crate) mode: LeaveMode,
+pub(crate) enum LeaveArgs {
+    Retain(String),
+    Forget(LeaveTarget, ForceMode),
 }
 
 #[derive(Debug)]

@@ -1,5 +1,8 @@
 use super::{Parsed, os_args, parse, parsed, text, usage, usage_with_globals};
+use crate::cli::spec::ArgValue;
 use crate::commands::OutputMode;
+use crate::commands::board::BoardAgent;
+use beadroll_git::ObjectFormat;
 
 #[test]
 fn the_offline_prefix_stays_available_beside_longer_option_prefixes() {
@@ -17,6 +20,81 @@ fn the_offline_prefix_stays_available_beside_longer_option_prefixes() {
         assert!(args.flag("offline"));
         assert_eq!(super::texts(&args, "option"), ["a=A", "b=B"]);
     }
+}
+
+/// The board commands read their arguments without checking these again.
+#[test]
+fn the_parser_refuses_what_the_board_specs_rule_out() {
+    for args in [
+        &["init"][..],
+        &["init", "URL", "--remote", "URL"],
+        &["leave"],
+        &["leave", "team", "--store", "0011223344556677", "--forget"],
+        &["leave", "--store", "0011223344556677"],
+        &["leave", "team", "--force"],
+        &["inbox", "--board", "team", "--all-boards"],
+        &["read", "general", "--channel", "general"],
+        &["read", "general", "--thread", "ID"],
+        &["read", "--channel", "general", "--thread", "ID"],
+        &["wait", "general", "--channel", "general"],
+        &["wait", "--thread", "ID", "--inbox"],
+        &["wait", "general", "--inbox"],
+        &["post", "general"],
+        &["post", "--file", "note"],
+        &["post", "general", "hi", "--file", "note"],
+        &["reply", "ID"],
+        &["reply", "ID", "hi", "--choose", "a"],
+        &["reply", "ID", "hi", "--keep-awaiting", "--clear-awaiting"],
+        &["ask", "ID"],
+        &["ask", "ID", "georg", "--clear"],
+    ] {
+        usage(&[&["board"][..], args].concat());
+    }
+    for args in [&["inbox"][..], &["search", "text"], &["read"]] {
+        let args = parsed(&[&["board"][..], args, &["--limit=-1"]].concat());
+        assert!(args.validate_bounds().is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn board_arguments_with_a_default_always_have_a_value() {
+    for (args, given) in [
+        (&["init", "URL"][..], &["prefix", "ref_name"][..]),
+        (&["join", "URL"], &["ref_name"]),
+        (&["wait"], &["timeout", "interval"]),
+        (&["hook", "codex"], &["timeout"]),
+        (&["post", "general", "hi"], &["kind"]),
+        (&["escalate", "ID"], &["kind"]),
+    ] {
+        let args = parsed(&[&["board"][..], args].concat());
+        for dest in given {
+            assert!(text(&args, dest).is_some(), "{dest}");
+        }
+    }
+    for args in [&["board", "inbox"][..], &["board", "search", "text"]] {
+        assert!(parsed(args).int("limit").is_some(), "{args:?}");
+    }
+}
+
+#[test]
+fn listed_board_choices_are_the_values_their_types_have() {
+    let listed = |command: &[&str], dest: &str| {
+        let args = parsed(command);
+        let arg = (args.spec.args.iter())
+            .find(|arg| arg.dest == dest)
+            .unwrap();
+        match arg.value {
+            ArgValue::Choice(values) => values.to_vec(),
+            _ => panic!("{dest} lists no choices"),
+        }
+    };
+    let agents = BoardAgent::ALL.map(BoardAgent::as_str);
+    assert_eq!(listed(&["board", "hook", "codex"], "agent"), agents);
+    assert_eq!(listed(&["board", "onboard"], "agent"), agents);
+    assert_eq!(
+        listed(&["board", "init", "URL"], "object_format"),
+        [ObjectFormat::Sha1, ObjectFormat::Sha256].map(ObjectFormat::as_str)
+    );
 }
 
 #[test]

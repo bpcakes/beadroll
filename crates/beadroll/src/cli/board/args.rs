@@ -1,10 +1,6 @@
 use std::ffi::OsStr;
-use std::time::Duration;
 
-use beadroll_core::board::{
-    BoardLink, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit,
-    is_valid_board_alias, is_valid_board_channel,
-};
+use beadroll_core::board::{BoardLink, InboxLimit, is_valid_board_alias, is_valid_board_channel};
 use beadroll_core::code::Code;
 use beadroll_git::ObjectFormat;
 use beadroll_store::{ForceMode, SetDefault};
@@ -16,9 +12,9 @@ use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
     BoardAgent, BoardContext, BoardSelect, ChannelsArgs, ConfigArgs, FieldChange, HookArgs,
-    InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs,
-    ListScope, OnboardArgs, PendingArgs, PendingView, PrimeArgs, PullMode, ReadArgs, ReadTarget,
-    RebindArgs, RekeyArgs, SearchArgs, SnoozeArgs, WhoamiArgs, select_issues,
+    InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveTarget, ListArgs, ListScope,
+    OnboardArgs, PendingArgs, PendingView, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs,
+    RekeyArgs, SearchArgs, SnoozeArgs, WhoamiArgs, select_issues,
 };
 
 pub(super) fn utf8(value: &OsStr, label: &str) -> Result<String, Failure> {
@@ -32,14 +28,17 @@ pub(super) fn opt_text(ns: &Namespace, dest: &str, label: &str) -> Result<Option
     ns.text(dest).map(|v| utf8(v, label)).transpose()
 }
 
+/// The value of an argument its spec requires or gives a default.
+pub(super) fn given_text(ns: &Namespace, dest: &str, label: &str) -> Result<String, Failure> {
+    opt_text(ns, dest, label)?.ok_or_else(|| missing(label))
+}
+
+fn missing(label: &str) -> Failure {
+    Failure::new(Code::Usage, format!("missing required {label}"))
+}
+
 pub(super) fn required_text(ns: &Namespace, dest: &str, label: &str) -> Result<String, Failure> {
-    let Some(raw) = ns.text(dest) else {
-        return Err(Failure::new(
-            Code::Usage,
-            format!("missing required {label}"),
-        ));
-    };
-    let text = utf8(raw, label)?;
+    let text = given_text(ns, dest, label)?;
     if text.is_empty() {
         return Err(Failure::new(
             Code::Validation,
@@ -100,26 +99,21 @@ fn remote(ns: &Namespace, positional: &str, option: &str) -> Result<String, Fail
 }
 
 pub(super) fn init(ns: &Namespace) -> Result<InitArgs, Failure> {
-    let object_format = match opt_text(ns, "object_format", "--object-format")? {
-        None => None,
-        Some(raw) => match raw.as_str() {
-            "sha1" => Some(ObjectFormat::Sha1),
-            "sha256" => Some(ObjectFormat::Sha256),
-            _ => {
-                return Err(Failure::new(
+    let object_format = opt_text(ns, "object_format", "--object-format")?
+        .map(|raw| {
+            ObjectFormat::parse(&raw).ok_or_else(|| {
+                Failure::new(
                     Code::Usage,
                     format!("invalid --object-format {raw:?}: expected sha1 or sha256"),
-                ));
-            }
-        },
-    };
+                )
+            })
+        })
+        .transpose()?;
     Ok(InitArgs {
         remote: remote(ns, "remote_arg", "remote")?,
         alias: opt_text(ns, "alias", "--alias")?,
-        prefix: opt_text(ns, "prefix", "--prefix")?
-            .unwrap_or_else(|| DEFAULT_BOARD_PREFIX.to_owned()),
-        ref_name: opt_text(ns, "ref_name", "--ref")?
-            .unwrap_or_else(|| DEFAULT_BOARD_REF.to_owned()),
+        prefix: given_text(ns, "prefix", "--prefix")?,
+        ref_name: given_text(ns, "ref_name", "--ref")?,
         object_format,
         handle: opt_text(ns, "handle", "--handle")?,
         ssh_command: opt_text(ns, "ssh_command", "--ssh-command")?,
@@ -131,8 +125,7 @@ pub(super) fn join(ns: &Namespace) -> Result<JoinArgs, Failure> {
     Ok(JoinArgs {
         remote: remote(ns, "remote", "remote_opt")?,
         alias: opt_text(ns, "alias", "--alias")?,
-        ref_name: opt_text(ns, "ref_name", "--ref")?
-            .unwrap_or_else(|| DEFAULT_BOARD_REF.to_owned()),
+        ref_name: given_text(ns, "ref_name", "--ref")?,
         handle: opt_text(ns, "handle", "--handle")?,
         ssh_command: opt_text(ns, "ssh_command", "--ssh-command")?,
         set_default: set_default(ns),
@@ -179,28 +172,16 @@ pub(super) fn list(ns: &Namespace) -> ListArgs {
 }
 
 pub(super) fn leave(ns: &Namespace) -> Result<LeaveArgs, Failure> {
-    let target = match (
-        opt_text(ns, "alias", "ALIAS")?,
-        opt_text(ns, "store", "--store")?,
-    ) {
-        (Some(alias), None) => LeaveTarget::Alias(alias),
-        (None, Some(store)) => LeaveTarget::Store(store),
-        _ => {
-            return Err(Failure::new(
-                Code::Usage,
-                "pass either ALIAS or --store HASH",
-            ));
-        }
-    };
-    let mode = if ns.flag("forget") {
-        LeaveMode::Forget(force_mode(ns))
+    Ok(if let Some(store) = opt_text(ns, "store", "--store")? {
+        LeaveArgs::Forget(LeaveTarget::Store(store), force_mode(ns))
     } else {
-        if matches!(target, LeaveTarget::Store(_)) {
-            return Err(Failure::new(Code::Usage, "--store HASH requires --forget"));
+        let alias = given_text(ns, "alias", "ALIAS")?;
+        if ns.flag("forget") {
+            LeaveArgs::Forget(LeaveTarget::Alias(alias), force_mode(ns))
+        } else {
+            LeaveArgs::Retain(alias)
         }
-        LeaveMode::Retain
-    };
-    Ok(LeaveArgs { target, mode })
+    })
 }
 
 pub(super) fn rekey(ns: &Namespace) -> Result<RekeyArgs, Failure> {
@@ -266,30 +247,23 @@ fn parse_kinds(ns: &Namespace) -> Result<Vec<String>, Failure> {
 
 fn parse_limit(ns: &Namespace) -> Result<Option<usize>, Failure> {
     ns.int("limit")
-        .map(|val| {
-            let raw = val.as_i128();
-            if raw < 0 {
-                return Err(Failure::new(
-                    Code::Validation,
-                    "--limit must be non-negative",
-                ));
-            }
-            usize::try_from(raw).map_err(|_| Failure::new(Code::Validation, "--limit is too large"))
+        .map(|limit| {
+            usize::try_from(limit.as_i128())
+                .map_err(|_| Failure::new(Code::Validation, "--limit is too large"))
         })
         .transpose()
 }
 
+fn given_limit(ns: &Namespace) -> Result<usize, Failure> {
+    parse_limit(ns)?.ok_or_else(|| missing("--limit"))
+}
+
 pub(super) fn parse_board_select(ns: &Namespace) -> Result<BoardSelect, Failure> {
-    let board = opt_text(ns, "board", "--board")?;
-    let all = ns.flag("all_boards");
-    match (board, all) {
-        (Some(_), true) => Err(Failure::new(
-            Code::Usage,
-            "--board and --all-boards cannot be used together",
-        )),
-        (None, true) => Ok(BoardSelect::All),
-        (flag, false) => Ok(BoardSelect::Single(flag)),
-    }
+    Ok(if ns.flag("all_boards") {
+        BoardSelect::All
+    } else {
+        BoardSelect::Single(opt_text(ns, "board", "--board")?)
+    })
 }
 
 pub(super) fn pending(ns: &Namespace) -> Result<PendingArgs, Failure> {
@@ -330,7 +304,7 @@ pub(super) fn snooze(ns: &Namespace) -> Result<SnoozeArgs, Failure> {
 }
 
 pub(super) fn inbox(ns: &Namespace) -> Result<InboxArgs, Failure> {
-    let limit = InboxLimit::from_cli(parse_limit(ns)?.unwrap_or(DEFAULT_INBOX_LIMIT));
+    let limit = InboxLimit::from_cli(given_limit(ns)?);
     let advance = if ns.flag("peek") {
         InboxAdvance::Peek
     } else {
@@ -356,7 +330,7 @@ pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, F
         ));
     }
     let kinds = parse_kinds(ns)?;
-    let limit = parse_limit(ns)?.unwrap_or(20);
+    let limit = given_limit(ns)?;
     let text = opt_text(ns, "text", "TEXT")?;
     if text.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(Failure::new(
@@ -402,21 +376,14 @@ pub(super) fn search(ns: &Namespace, ctx: &BoardContext) -> Result<SearchArgs, F
 }
 
 pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
-    let target = match (
-        opt_text(ns, "target", "TARGET")?,
-        opt_text(ns, "channel", "--channel")?,
-        opt_text(ns, "thread", "--thread")?,
-    ) {
-        (Some(raw), None, None) => ReadTarget::Auto(raw),
-        (None, Some(ch), None) => ReadTarget::Channel(ch),
-        (None, None, Some(id)) => ReadTarget::Thread(id),
-        (None, None, None) => ReadTarget::All,
-        _ => {
-            return Err(Failure::new(
-                Code::Usage,
-                "specify at most one of TARGET, --channel, or --thread",
-            ));
-        }
+    let target = if let Some(raw) = opt_text(ns, "target", "TARGET")? {
+        ReadTarget::Auto(raw)
+    } else if let Some(channel) = opt_text(ns, "channel", "--channel")? {
+        ReadTarget::Channel(channel)
+    } else if let Some(id) = opt_text(ns, "thread", "--thread")? {
+        ReadTarget::Thread(id)
+    } else {
+        ReadTarget::All
     };
     Ok(ReadArgs {
         resolve_links: ns.flag("resolve_links"),
@@ -429,8 +396,6 @@ pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
         pull: pull_mode(ns),
     })
 }
-
-const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn parse_agent(raw: &str, label: &str) -> Result<BoardAgent, Failure> {
     BoardAgent::parse(raw).ok_or_else(|| {
@@ -451,10 +416,7 @@ pub(super) fn onboard(ns: &Namespace) -> Result<OnboardArgs, Failure> {
 pub(super) fn hook(ns: &Namespace) -> Result<HookArgs, Failure> {
     let agent_raw = required_text(ns, "agent", "AGENT")?;
     let agent = parse_agent(&agent_raw, "AGENT")?;
-    let timeout = match opt_text(ns, "timeout", "--timeout")? {
-        Some(raw) => parse_hook(&raw)?,
-        None => DEFAULT_HOOK_TIMEOUT,
-    };
+    let timeout = parse_hook(&given_text(ns, "timeout", "--timeout")?)?;
     Ok(HookArgs {
         agent,
         board: opt_text(ns, "board", "--board")?,
@@ -464,6 +426,8 @@ pub(super) fn hook(ns: &Namespace) -> Result<HookArgs, Failure> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]

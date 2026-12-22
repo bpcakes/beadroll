@@ -240,7 +240,7 @@ pub(super) const RELEASE: &[ArgSpec] = &[
 pub(super) const TAKEOVER: &[ArgSpec] = &[
     IDS,
     REASON
-        .required()
+        .required_by_command()
         .help("required: why, and what you checked first"),
     EXPECT_OWNER,
     BY_UID,
@@ -262,7 +262,7 @@ pub(super) const RECLAIM: &[ArgSpec] = &[
         .metavar("DURATION")
         .help("also require owner inactivity of at least this long (e.g. 30m, 12h, 7d)"),
     REASON
-        .required()
+        .required_by_command()
         .no_hyphen_values()
         .help("required even for previews. Explain why the claim is abandoned"),
     EXPECT_OWNER.no_hyphen_values(),
@@ -278,7 +278,7 @@ pub(super) const RECLAIM: &[ArgSpec] = &[
 ];
 
 pub(super) const STALE: &[ArgSpec] = &[opt(&["--days"], "days")
-    .required()
+    .required_by_command()
     .non_negative_int(None)
     .metavar("N")
     .help("required minimum number of full days since the last update")];
