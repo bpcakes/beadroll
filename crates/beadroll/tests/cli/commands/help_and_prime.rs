@@ -86,6 +86,35 @@ fn a_misspelled_command_suggests_the_nearest_command() {
 }
 
 #[test]
+fn a_word_other_trackers_use_suggests_what_bead_calls_it() {
+    let (_sandbox, a) = set_up();
+    for (tried, meant) in [
+        (&["comment", "ex-1", "text"][..], "'comments add'"),
+        (&["done", "ex-1"], "'close'"),
+        (&["new", "title"], "'create'"),
+        (&["create", "title", "--desc", "text"], "'--description'"),
+        (&["close", "ex-1", "-m", "why"], "'--reason'"),
+        (&["list", "-n", "3"], "'--limit'"),
+    ] {
+        let refused = a.run(tried);
+        refused.assert_exit(2);
+        assert!(
+            refused
+                .stderr
+                .contains(&format!("exists: {meant}\n\nUsage: bead ")),
+            "{tried:?}: {}",
+            refused.stderr
+        );
+    }
+    let elsewhere = a.run(["comments", "ex-1", "--body", "text"]);
+    assert!(
+        !elsewhere.stderr.contains("--description"),
+        "{}",
+        elsewhere.stderr
+    );
+}
+
+#[test]
 fn prime_names_every_error_code() {
     let (_sandbox, a) = set_up();
     let primed = a.run(["prime"]);
