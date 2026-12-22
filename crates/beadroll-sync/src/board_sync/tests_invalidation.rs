@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::id::ReplicaId;
@@ -168,49 +167,42 @@ fn rebind_and_reattach_never_restore_obsolete_published_state_across_rollback_ra
     let gate = Gate::from_path(root.join("rebind-empty"));
     let fp = gate.at("fetch.fetched");
     let settings_rebind = detached_settings(&setup.home, &checkout, Some(&fp));
-    let remote_str = remote.to_str().unwrap().to_owned();
-    let cwd_bg = checkout.clone();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let rebind_thread = std::thread::spawn(move || {
-        let res = rebind_board(
-            settings_rebind,
-            BoardRebindRequest {
-                alias: "company".to_owned(),
-                new_remote: remote_str,
-                caller_cwd: cwd_bg,
-                ssh_command: SshCommandUpdate::Keep,
-                force: ForceMode::Safe,
-                lock_deadline: Deadline::Never,
-            },
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        let manifest_oid = plumbing_in(
-            &remote,
-            &["rev-parse", &format!("{pre_a}:manifest.json")],
-            None,
-        );
-        let div_blob = plumbing_in(
-            &remote,
-            &["hash-object", "-w", "--stdin"],
-            Some(b"{\"v\":2,\"id\":\"div\"}\n"),
-        );
-        commit_replica_segments(
-            &remote,
-            pre_a.as_str(),
-            manifest_oid.trim(),
-            init.binding.replica,
-            &[("000001.jsonl", div_blob.trim())],
-            "div",
-        );
-        let err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
-        assert!(matches!(err, Error::JournalFork(_)), "{err}");
-    })
-    .expect("rebind thread missed gate");
-    rebind_thread.join().unwrap().unwrap();
+    let request = BoardRebindRequest {
+        alias: "company".to_owned(),
+        new_remote: remote.to_str().unwrap().to_owned(),
+        caller_cwd: checkout.clone(),
+        ssh_command: SshCommandUpdate::Keep,
+        force: ForceMode::Safe,
+        lock_deadline: Deadline::Never,
+    };
+    let (result, met) = gate.run_and_meet(
+        || rebind_board(settings_rebind, request),
+        || {
+            let manifest_oid = plumbing_in(
+                &remote,
+                &["rev-parse", &format!("{pre_a}:manifest.json")],
+                None,
+            );
+            let div_blob = plumbing_in(
+                &remote,
+                &["hash-object", "-w", "--stdin"],
+                Some(b"{\"v\":2,\"id\":\"div\"}\n"),
+            );
+            commit_replica_segments(
+                &remote,
+                pre_a.as_str(),
+                manifest_oid.trim(),
+                init.binding.replica,
+                &[("000001.jsonl", div_blob.trim())],
+                "div",
+            );
+            let err =
+                pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+            assert!(matches!(err, Error::JournalFork(_)), "{err}");
+        },
+    );
+    met.expect("rebind thread missed gate");
+    result.unwrap();
     assert!(
         forget_board(
             &settings,

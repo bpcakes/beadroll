@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
@@ -27,17 +26,9 @@ fn unlocked_push_racing_offline_append_never_marks_appended_bytes_published() {
     let fp = gate.at("push.before");
     let settings_push = setup.with_failpoints(&fp);
     let store_push = BoardStore::open_alias(Arc::clone(&settings_push), "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-
-    let handle = std::thread::spawn(move || {
-        let res = exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never);
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-
-    let offline_len = gate
-        .meet(&|| done.load(Ordering::SeqCst), || {
+    let (result, met) = gate.run_and_meet(
+        move || exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never),
+        || {
             assert!(UncertainPush::read(init.store.dir()).unwrap().is_some());
             let ws_lock = init
                 .store
@@ -45,10 +36,10 @@ fn unlocked_push_racing_offline_append_never_marks_appended_bytes_published() {
                 .expect("ws.lock must be unlocked during Step 3 push");
             append_line(ws_lock.store(), r#"{"v":2,"id":"raced-offline"}"#);
             std::fs::metadata(&seg).unwrap().len()
-        })
-        .expect("push thread missed push.before gate");
-
-    let outcome = handle.join().unwrap().unwrap();
+        },
+    );
+    let offline_len = met.expect("push thread missed push.before gate");
+    let outcome = result.unwrap();
     assert_eq!(outcome.publication, BoardPublication::Confirmed);
     assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);
 
@@ -248,27 +239,16 @@ fn cancel_before_push_start_clears_uncertain_push_via_uncancelled_step4_and_init
     let mut base = (*detached_settings(&home, &checkout, Some(&fp))).clone();
     base.git = base.git.with_deadline(Deadline::Never, Arc::clone(&cancel));
     let settings_cancel = Arc::new(base);
-    let store_cancel = BoardStore::open_alias(Arc::clone(&settings_cancel), "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let handle = std::thread::spawn(move || {
-        let res = exchange_board(
-            &store_cancel,
-            &mut NoopBoardValidator,
-            None,
-            Deadline::Never,
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        assert!(UncertainPush::read(init.store.dir()).unwrap().is_some());
-        cancel.cancel();
-    })
-    .expect("push thread missed cancel gate");
-
-    let failed = handle.join().unwrap().unwrap_err();
+    let store_push = BoardStore::open_alias(Arc::clone(&settings_cancel), "company").unwrap();
+    let (result, met) = gate.run_and_meet(
+        move || exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never),
+        || {
+            assert!(UncertainPush::read(init.store.dir()).unwrap().is_some());
+            cancel.cancel();
+        },
+    );
+    met.expect("push thread missed cancel gate");
+    let failed = result.unwrap_err();
     assert_eq!(failed.publication, BoardPublication::Unconfirmed);
     assert!(
         matches!(failed.error, Error::Store(beadroll_store::Error::Cancelled)),
@@ -340,46 +320,35 @@ fn concurrent_rebind_during_probe_reprobes_with_new_epoch_and_updates_ssh_comman
     let gate = Gate::from_path(root.join("rebind-probe-gate"));
     let fp = gate.at("fetch.fetched");
     let settings_paused = detached_settings(&home, &checkout, Some(&fp));
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let remote_c_bg = remote_c.clone();
-    let checkout_bg = checkout.clone();
-
-    let handle = std::thread::spawn(move || {
-        let res = rebind_board(
-            settings_paused,
-            BoardRebindRequest {
-                alias: "company".to_owned(),
-                new_remote: remote_c_bg.to_str().unwrap().to_owned(),
-                caller_cwd: checkout_bg,
-                ssh_command: SshCommandUpdate::Keep,
-                force: ForceMode::Safe,
-                lock_deadline: Deadline::Never,
-            },
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        let mid = rebind_board(
-            Arc::clone(&settings),
-            BoardRebindRequest {
-                alias: "company".to_owned(),
-                new_remote: remote_b.to_str().unwrap().to_owned(),
-                caller_cwd: checkout.clone(),
-                ssh_command: SshCommandUpdate::Set("ssh -F /dev/null".to_owned()),
-                force: ForceMode::Safe,
-                lock_deadline: Deadline::Never,
-            },
-        )
-        .unwrap();
-        assert_eq!(mid.binding.binding_epoch, 2);
-        assert_eq!(mid.binding.ssh_command.as_deref(), Some("ssh -F /dev/null"));
-    })
-    .expect("rebind probe thread missed fetch.fetched gate");
-
-    let final_out = handle.join().unwrap().unwrap();
+    let request = BoardRebindRequest {
+        alias: "company".to_owned(),
+        new_remote: remote_c.to_str().unwrap().to_owned(),
+        caller_cwd: checkout.clone(),
+        ssh_command: SshCommandUpdate::Keep,
+        force: ForceMode::Safe,
+        lock_deadline: Deadline::Never,
+    };
+    let (result, met) = gate.run_and_meet(
+        || rebind_board(settings_paused, request),
+        || {
+            let mid = rebind_board(
+                Arc::clone(&settings),
+                BoardRebindRequest {
+                    alias: "company".to_owned(),
+                    new_remote: remote_b.to_str().unwrap().to_owned(),
+                    caller_cwd: checkout.clone(),
+                    ssh_command: SshCommandUpdate::Set("ssh -F /dev/null".to_owned()),
+                    force: ForceMode::Safe,
+                    lock_deadline: Deadline::Never,
+                },
+            )
+            .unwrap();
+            assert_eq!(mid.binding.binding_epoch, 2);
+            assert_eq!(mid.binding.ssh_command.as_deref(), Some("ssh -F /dev/null"));
+        },
+    );
+    met.expect("rebind probe thread missed fetch.fetched gate");
+    let final_out = result.unwrap();
     assert_eq!(final_out.binding.binding_epoch, 3);
     assert_eq!(
         final_out.binding.ssh_command.as_deref(),
@@ -456,22 +425,14 @@ fn pull_board_with_lock_wait_merges_when_fetch_exceeds_per_lock_budget() {
     let fp = gate.at("fetch.fetched");
     let settings_b_slow = detached_settings(&dir.peer_home(), &setup_a.checkout, Some(&fp));
     let store_b = BoardStore::open_alias(settings_b_slow, "company").unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-
-    let handle = std::thread::spawn(move || {
-        let res =
-            pull_board_with_lock_wait(&store_b, &mut NoopBoardValidator, Duration::from_millis(40));
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-
-    gate.meet(&|| done.load(Ordering::SeqCst), || {
-        std::thread::sleep(Duration::from_millis(120));
-    })
-    .expect("pull thread missed fetch.fetched gate");
-
-    let pulled = handle.join().unwrap().unwrap();
+    let (result, met) = gate.run_and_meet(
+        move || {
+            pull_board_with_lock_wait(&store_b, &mut NoopBoardValidator, Duration::from_millis(40))
+        },
+        || std::thread::sleep(Duration::from_millis(120)),
+    );
+    met.expect("pull thread missed fetch.fetched gate");
+    let pulled = result.unwrap();
     assert_eq!(pulled.pulled, 1);
     assert!(
         !join_b

@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::id::ReplicaId;
@@ -406,33 +405,25 @@ fn assert_rebind_refuses_reassigned_alias(
 
     let gate = Gate::from_path(root.join("reassign-gate"));
     let settings_gate = detached_settings(home, checkout, Some(&gate.at("fetch.fetched")));
-    let done = Arc::new(AtomicBool::new(false));
-    let done_bg = Arc::clone(&done);
-    let checkout_bg = checkout.to_path_buf();
-    let handle = std::thread::spawn(move || {
-        let res = rebind_board(
-            settings_gate,
-            BoardRebindRequest {
-                alias: "company".to_owned(),
-                new_remote: mirror.to_str().unwrap().to_owned(),
-                caller_cwd: checkout_bg,
-                ssh_command: SshCommandUpdate::Keep,
-                force: ForceMode::Force,
-                lock_deadline: Deadline::Never,
-            },
-        );
-        done_bg.store(true, Ordering::SeqCst);
-        res
-    });
-    let board_b_dir = gate
-        .meet(&|| done.load(Ordering::SeqCst), || {
+    let request = BoardRebindRequest {
+        alias: "company".to_owned(),
+        new_remote: mirror.to_str().unwrap().to_owned(),
+        caller_cwd: checkout.to_path_buf(),
+        ssh_command: SshCommandUpdate::Keep,
+        force: ForceMode::Force,
+        lock_deadline: Deadline::Never,
+    };
+    let (result, met) = gate.run_and_meet(
+        || rebind_board(settings_gate, request),
+        || {
             leave_alias(settings, "company", Deadline::Never, None).unwrap();
             let b_joined =
                 join_board(Arc::clone(settings), default_join_req(remote_b, checkout)).unwrap();
             b_joined.store.dir().to_path_buf()
-        })
-        .expect("rebind missed gate");
-    let err = handle.join().unwrap().unwrap_err();
+        },
+    );
+    let board_b_dir = met.expect("rebind missed gate");
+    let err = result.unwrap_err();
     assert!(matches!(
         err,
         Error::Store(beadroll_store::Error::NotJoined(_))
