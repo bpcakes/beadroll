@@ -46,8 +46,16 @@ impl<'a> BoardCli<'a> {
     }
 
     #[track_caller]
+    pub(super) fn join_team_peer(&self) -> Self {
+        self.join_peer(&self.sandbox.root().join("board.git"), "team")
+            .0
+    }
+
+    #[track_caller]
     pub(super) fn join_peer(&self, remote: &Path, alias: &str) -> (Self, Json) {
-        let peer = Self::in_root(self.sandbox, &self.sandbox.root().join("peer"));
+        let root = self.sandbox.root().join("peer");
+        std::fs::create_dir(&root).expect("a board peer needs a fresh directory");
+        let peer = Self::in_root(self.sandbox, &root);
         let joined = peer.expect_json(["board", "join", path_text(remote), "--alias", alias]);
         (peer, joined)
     }

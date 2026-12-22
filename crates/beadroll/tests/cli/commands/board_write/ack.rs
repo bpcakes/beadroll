@@ -353,7 +353,7 @@ fn a_concurrent_unseen_ask_survives_the_receipt_and_only_the_observed_ask_return
     let (sandbox, machine) = crate::fresh_this_build_machine("ack-race");
     let cli = board(&sandbox);
     let id = request(&cli, "bob");
-    let (other, _) = cli.join_peer(&sandbox.root().join("board.git"), "team");
+    let other = cli.join_team_peer();
     let gate = Gate::new(&sandbox, "after-local-receipt");
     let (run, later) = gate.run_at(
         "board.after-append",
@@ -373,7 +373,7 @@ fn two_replicas_can_send_concurrent_receipts_but_a_local_retry_adds_nothing() {
     let (sandbox, machine) = crate::fresh_this_build_machine("ack-pair");
     let cli = board(&sandbox);
     let id = request(&cli, "bob");
-    let (other, _) = cli.join_peer(&sandbox.root().join("board.git"), "team");
+    let other = cli.join_team_peer();
     let gate = Gate::new(&sandbox, "after-local-receipt");
     let (run, second) = gate.run_at(
         "board.after-append",

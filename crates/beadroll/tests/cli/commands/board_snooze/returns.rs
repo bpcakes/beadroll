@@ -162,7 +162,7 @@ fn concurrent_restores_of_the_same_request_do_not_wake_it_again_on_sync() {
             author,
         ];
         cli.expect_json(withdraw);
-        let (peer, _) = cli.join_peer(&sandbox.root().join("board.git"), "team");
+        let peer = cli.join_team_peer();
         for board in [&cli, &peer] {
             check_counts(board, 0, 0);
             board.expect_json(withdraw.into_iter().chain(["--undo", "--offline"]));
