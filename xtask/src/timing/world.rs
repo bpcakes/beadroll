@@ -1,7 +1,8 @@
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
+
+use beadroll_test_support::{GIT_IDENTITY, git_command, isolated_git_env};
 
 use super::history::{Files, Shape, history};
 use super::memory::{self, Peaks};
@@ -59,14 +60,8 @@ impl World {
         git(dir, &["init", "--quiet", "work"])?;
         let origin = origin.to_string_lossy().into_owned();
         git(&world.checkout, &["remote", "add", "origin", &origin])?;
-        let identity = [
-            "-c",
-            "user.name=timing",
-            "-c",
-            "user.email=timing@example.invalid",
-        ];
         let commit = ["commit", "--quiet", "--allow-empty", "-m", "timing"];
-        git(&world.checkout, &[&identity[..], &commit[..]].concat())?;
+        git(&world.checkout, &[&GIT_IDENTITY[..], &commit[..]].concat())?;
         Ok(world)
     }
 
@@ -100,8 +95,9 @@ impl World {
     }
 
     fn configure_bead(&self, command: &mut Command, args: &[&str]) {
-        isolate(command);
         command
+            .env_clear()
+            .envs(isolated_git_env())
             .args(args)
             .current_dir(&self.checkout)
             .env("BEAD_HOME", &self.home)
@@ -181,20 +177,9 @@ impl World {
     }
 }
 
-fn isolate(command: &mut Command) {
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name.starts_with("BEAD_") || name.starts_with("GIT_") {
-            command.env_remove(&key);
-        }
-    }
-}
-
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<(), Failure> {
-    let mut command = Command::new("git");
-    isolate(&mut command);
-    let output = command
-        .args(args.iter().map(OsStr::new))
+    let output = git_command()
+        .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
         .output()
@@ -218,22 +203,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scratch_gits_and_beads_inherit_no_repository_or_store() {
-        let mut command = Command::new("git");
-        isolate(&mut command);
-        let removed: Vec<String> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect();
-        for (key, _) in std::env::vars_os() {
-            let name = key.to_string_lossy().into_owned();
-            let ours = name.starts_with("BEAD_") || name.starts_with("GIT_");
-            assert_eq!(removed.contains(&name), ours, "{name}");
-        }
-    }
-
-    #[test]
     fn only_a_counted_command_reads_the_heap_report_from_standard_error() {
         let dir = tempfile::tempdir().unwrap();
         let tool = PathBuf::from(crate::workspace::fake_tool(
@@ -243,6 +212,7 @@ mod tests {
 [ "$#" -gt 0 ] || exit 0
 [ "$BEAD_WORKSPACE" = timing ] && [ "$BEAD_ROTATE_BYTES" = 4096 ] || exit 2
 [ -d "$BEAD_HOME" ] && [ -d .git ] || exit 3
+[ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ -z "${CLAUDECODE-}${CODEX_THREAD_ID-}" ] || exit 5
 case "$*" in
     "bead counted" | "plain") ;;
     *) exit 4 ;;

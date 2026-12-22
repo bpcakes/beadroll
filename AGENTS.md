@@ -170,7 +170,7 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
 - **No ambient state in libraries.** Only `beadroll::cli` reads environment variables, the working
   directory, and the wall clock (`Settings.clock`: `now_ns` for event stamps, `real_ns` for local
   wall time), passing explicit `Settings`, `Env`, and paths downwards (`xtask` enforces this, and
-  that only `beadroll-git` and the test sandbox start `git`).
+  that `git` starts in one place each for the product, its tests, and `xtask`).
 - **Structured errors with paths.** Crates define precise `thiserror` enums mapping to a `Code`
   (`bead prime` lists all of them). OS errors in `beadroll-store` and `beadroll-sync` always name
   their path via `IoError::at` (`"{strerror}: {path}"`, never `IoError::bare`).

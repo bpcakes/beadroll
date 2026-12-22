@@ -234,7 +234,6 @@ fn fallback_project(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -244,30 +243,15 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, home: &Path, args: &[&str]) {
-        let env = Env::new(
-            [
-                (
-                    OsString::from("PATH"),
-                    std::env::var_os("PATH").unwrap_or_default(),
-                ),
-                (OsString::from("HOME"), home.as_os_str().to_owned()),
-            ],
-            Some(dir.to_path_buf()),
-            home.to_path_buf(),
-        )
-        .unwrap();
+        let mut vars = beadroll_test_support::isolated_git_env();
+        vars.insert(OsString::from("HOME"), home.as_os_str().to_owned());
+        let env = Env::new(vars, Some(dir.to_path_buf()), home.to_path_buf()).unwrap();
         env.git(args).check().unwrap();
     }
 
     fn settings_for(cwd: &Path, home: &Path, extra: &[(&str, &str)]) -> Settings {
-        let mut vars = BTreeMap::from([
-            (
-                OsString::from("PATH"),
-                std::env::var_os("PATH").unwrap_or_default(),
-            ),
-            (OsString::from("HOME"), home.as_os_str().to_owned()),
-            (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-        ]);
+        let mut vars = beadroll_test_support::isolated_git_env();
+        vars.insert(OsString::from("HOME"), home.as_os_str().to_owned());
         for (k, v) in extra {
             vars.insert(OsString::from(k), OsString::from(v));
         }

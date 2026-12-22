@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[cfg(test)]
 use beadroll_test_support::os_args;
@@ -63,6 +64,17 @@ pub(crate) fn output_dir(name: &str) -> Result<PathBuf, Failure> {
     let dir = target_dir()?.join(name);
     std::fs::create_dir_all(&dir).map_err(|error| Failure::io("cannot create", &dir, &error))?;
     Ok(dir)
+}
+
+/// A git that answers about this checkout, whatever repository the caller's variables name. It
+/// keeps the global configuration, where `safe.directory` may be what admits the checkout.
+pub(crate) fn git() -> Command {
+    let mut command = Command::new("git");
+    command
+        .env_clear()
+        .envs(beadroll_test_support::scrubbed_env())
+        .current_dir(root());
+    command
 }
 
 pub(crate) fn python() -> OsString {

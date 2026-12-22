@@ -1,6 +1,5 @@
 mod policy;
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -16,14 +15,8 @@ pub(super) fn init_bare(dir: &Path) {
 }
 
 pub(super) fn detached_env(home: &Path, extra: &[(&str, &str)]) -> Env {
-    let mut vars = BTreeMap::from([
-        (
-            OsString::from("PATH"),
-            std::env::var_os("PATH").unwrap_or_default(),
-        ),
-        (OsString::from("HOME"), home.as_os_str().to_owned()),
-        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-    ]);
+    let mut vars = beadroll_test_support::isolated_git_env();
+    vars.insert(OsString::from("HOME"), home.as_os_str().to_owned());
     for (k, v) in extra {
         vars.insert(OsString::from(k), OsString::from(v));
     }

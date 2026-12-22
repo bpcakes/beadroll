@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 
@@ -31,18 +30,11 @@ fn discovery_runs_git_in_the_checkout_the_settings_name() {
         "origin",
         "https://example.invalid/org/elsewhere.git",
     ]);
-    let vars: BTreeMap<OsString, OsString> = [
-        (
-            OsString::from("BEAD_HOME"),
-            root.path().join("home").into_os_string(),
-        ),
-        (
-            OsString::from("PATH"),
-            std::env::var_os("PATH").unwrap_or_default(),
-        ),
-    ]
-    .into_iter()
-    .collect();
+    let mut vars = beadroll_test_support::isolated_git_env();
+    vars.insert(
+        OsString::from("BEAD_HOME"),
+        root.path().join("home").into_os_string(),
+    );
     let settings = Settings::from_process(
         vars,
         Some(checkout.clone()),
