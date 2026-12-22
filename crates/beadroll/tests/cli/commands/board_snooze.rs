@@ -15,8 +15,7 @@ const BODY: &str = "Private reminder test payload";
 const PENDING: [&str; 5] = ["board", "pending", "--as", "bob", "--local"];
 
 fn pending_board(sandbox: &Sandbox) -> (BoardCli<'_>, String) {
-    let cli = BoardCli::in_root(sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "team", "msg");
+    let (cli, _) = BoardCli::with_board(sandbox, "board", "team");
     let id = ask(&cli, "team", "bob,carol");
     (cli, id)
 }
@@ -253,8 +252,7 @@ fn changed_requests_and_escalations_wake_but_plain_comments_do_not() {
 #[test]
 fn session_ownership_and_explicit_shared_handles_have_independent_snoozes() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "team", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "team");
     let id = ask(&cli, "team", "codex-demo");
     let session = |thread: &str, args: &[&str]| {
         cli.cmd(args)

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use beadroll_core::board::{BOARD_MAX_BODY_BYTES, INBOX_BODY_BUDGET_BYTES};
 use beadroll_store::layout;
-use beadroll_test_support::{Json, exited_within, json_find, parse_json, path_text};
+use beadroll_test_support::{Json, exited_within, json_find, parse_json};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::super::board_fixture::ReapOnDrop;
@@ -267,8 +267,7 @@ fn assert_question_views(cli: &BoardCli<'_>, uid: &str, opened: &Json) {
 #[test]
 fn rekey_and_cold_replay_preserve_post_and_reply_options_and_respect_retractions() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "questions", "team", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "questions", "team");
     let args = ["board", "post", "qa", "Send?", "--as", "alice", "--offline"];
     let opened = cli.expect_json(args.into_iter().chain(OFFER));
     let uid = opened["uid"].as_str().unwrap();
@@ -293,8 +292,7 @@ fn rekey_and_cold_replay_preserve_post_and_reply_options_and_respect_retractions
     let rekey = cli.expect_json(["board", "rekey"]);
     assert_eq!(rekey["reemitted"], Json::from(2));
     cli.expect_json(["board", "sync"]);
-    let peer = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
-    peer.expect_json(["board", "join", path_text(&remote), "--alias", "other"]);
+    let (peer, _) = cli.join_peer(&remote, "other");
     peer.expect_json(["board", "sync"]);
     let list = peer.expect_json(["board", "read", "qa", "--local"]);
     let tid = list["threads"][0]["uid"].as_str().unwrap();

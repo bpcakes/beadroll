@@ -14,8 +14,7 @@ const REF: &str = "team/01a1498a-18af-7aca-88bf-3c1e02664c46";
 #[test]
 fn sigma_matches_at_word_boundaries_and_within_words_without_changing_the_excerpt() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let body = format!("{} ΟΣΑ", "İ".repeat(200));
     let post = cli.expect_json(["board", "post", "qa", &body, "--as", "amy", "--offline"]);
     let tid = json_id(&post);
@@ -33,8 +32,7 @@ fn sigma_matches_at_word_boundaries_and_within_words_without_changing_the_excerp
 #[test]
 fn an_empty_search_names_all_until_it_is_given() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let post = cli.expect_json(["board", "post", "qa", "ship it", "--as", "amy", "--offline"]);
     let tid = json_id(&post);
     cli.expect_json(["board", "resolve", &tid, "--as", "amy", "--offline"]);
@@ -92,8 +90,7 @@ fn issue_search_checks_all_filters_before_trying_to_open_a_tracker() {
 #[test]
 fn search_finds_later_lines_and_decoded_labels_with_safe_excerpts_without_reading_the_inbox() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let body = format!(
         "{}\n{}\n\x1b[31mCafé.* 👩‍💻\u{202e}\n{}",
         "x".repeat(33000),
@@ -186,8 +183,7 @@ fn check_reply_label(cli: &BoardCli<'_>, post: &Json, reply: &Json) {
 #[test]
 fn exact_references_apply_to_one_message_and_disappear_on_retraction_even_with_all() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let post = cli.expect_json([
         "board",
         "post",
@@ -333,8 +329,7 @@ fn identical_journals_are_ranked_by_message_time_then_uid_then_alias_with_one_gl
 #[test]
 fn unlimited_projection_keeps_the_requested_columns_in_order_and_preserves_metadata() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let kind = "k".repeat(16_384);
     let root = cli.expect_json([
         "board",

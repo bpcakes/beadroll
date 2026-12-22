@@ -18,8 +18,7 @@ pub(super) fn routine(cli: &BoardCli<'_>) -> String {
 #[test]
 fn triage_uses_active_pending_requests_and_rechecks_local_reminders_on_refresh() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
     let hidden = question(&cli);
     let active = routine(&cli);
     let tip = remote_ref_oid(&remote);
@@ -66,8 +65,7 @@ fn triage_uses_active_pending_requests_and_rechecks_local_reminders_on_refresh()
 #[test]
 fn acknowledging_a_reviewed_request_cancels_the_old_reply_and_shows_the_return() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let id = routine(&cli);
     let mut tty = Terminal::start(triage(&cli, &[]), None);
     tty.until(MENU);

@@ -6,8 +6,7 @@ use super::*;
 #[test]
 fn interruption_eof_and_closed_output_never_authorize_an_answer() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     for signal in [Some(Signal::INT), Some(Signal::TERM), None] {
         let mut tty = Terminal::start(triage(&cli, &[]), None);
@@ -38,8 +37,7 @@ fn interruption_eof_and_closed_output_never_authorize_an_answer() {
 #[test]
 fn confirmation_rechecks_the_request_after_allowing_concurrent_edits() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let mut tty = Terminal::start(triage(&cli, &[]), None);
     tty.until(MENU);
@@ -63,8 +61,7 @@ fn confirmation_rechecks_the_request_after_allowing_concurrent_edits() {
 #[test]
 fn interruption_after_the_local_append_reports_the_reply_once() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let gate = Gate::new(&sandbox, "saved");
     let command = cli
@@ -95,8 +92,7 @@ fn interruption_after_the_local_append_reports_the_reply_once() {
 
 fn interrupt_receipt(prepare: impl FnOnce(&std::path::Path)) -> (String, bool) {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let before = remote_ref_oid(&remote);
     let gate = Gate::new(&sandbox, "receipt");

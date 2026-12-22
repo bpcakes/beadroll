@@ -161,8 +161,7 @@ fn noninteractive_triage_points_scripts_to_pending_and_read_before_board_selecti
 #[test]
 fn choices_require_fresh_confirmation_and_name_the_board_author_and_effect() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let mut tty = Terminal::start(triage(&cli, &[]), None);
     let text = tty.until(MENU);
@@ -225,8 +224,7 @@ fn choices_require_fresh_confirmation_and_name_the_board_author_and_effect() {
 #[test]
 fn pages_preserve_graphemes_escape_controls_and_show_full_requests_and_thread() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = json_id(&cli.expect_json(["board", "post", "qa", "Root context", "--as", "alice"]));
     let body = format!(
         "{}\n123456789012345👨‍👩‍👧‍👦\n\x1b[31m\u{202e}\nEnd of request",
@@ -280,8 +278,7 @@ fn pages_preserve_graphemes_escape_controls_and_show_full_requests_and_thread() 
 #[test]
 fn ordinary_replies_target_the_ask_and_explain_unconfirmed_publication_once() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = json_id(&cli.expect_json(["board", "post", "qa", "Root context", "--as", "alice"]));
     let ask = cli.expect_json([
         "board",
@@ -420,8 +417,7 @@ fn filtering_and_refresh_keep_identical_thread_ids_scoped_to_their_boards() {
 #[test]
 fn unavailable_remotes_and_overlapping_requests_allow_review_only() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let stale = cli
         .pinned(

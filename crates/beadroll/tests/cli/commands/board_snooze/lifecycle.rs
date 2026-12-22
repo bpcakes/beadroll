@@ -184,9 +184,7 @@ fn retracting_a_concurrent_clear_that_never_saw_the_request_leaves_it_snoozed() 
     let sandbox = crate::sandbox();
     let (cli, id) = pending_board(&sandbox);
     cli.expect_json(["board", "ask", &id, "--clear", "--as", "alice"]);
-    let peer = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
-    let remote = sandbox.root().join("board.git");
-    peer.expect_json(["board", "join", path_text(&remote), "--alias", "team"]);
+    let (peer, _) = cli.join_peer(&sandbox.root().join("board.git"), "team");
     cli.expect_json([
         "board",
         "reply",
