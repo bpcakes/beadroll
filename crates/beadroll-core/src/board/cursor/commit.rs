@@ -326,9 +326,9 @@ fn reclassify_upgraded_unknowns(
             UpgradedAction::MoveToThreadRetracted(tid) => retracted.push((tid, id)),
             UpgradedAction::FindAsk => {
                 if let Some(thread) = source.and_then(|tid| fresh_proj.thread(tid))
-                    && let Ok(i) = thread.await_ops.binary_search_by_key(&id, |op| op.event_id)
+                    && let Some(op) = thread.await_op(id)
                 {
-                    return asks::keep_deferred(fresh_proj, caller, thread, &thread.await_ops[i]);
+                    return asks::keep_deferred(fresh_proj, caller, thread, op);
                 }
                 missing.insert(id);
             }

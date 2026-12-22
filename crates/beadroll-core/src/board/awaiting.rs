@@ -3,18 +3,37 @@ mod index;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ancestry::BoardAncestry;
 use super::event::{ActorMeta, AwaitAnswerKind, ClearAwaiting};
 use crate::id::EventId;
 use crate::state::IdMap;
 
 pub use eval::recompute_awaiting;
 
+// A replacement can add a fresh ask in the same event. Only its strict past is removed.
+pub(super) fn permanent_ask_removals(
+    ops: &[AwaitOpRecord],
+    ancestry: &BoardAncestry,
+    handle: &str,
+) -> impl Fn(EventId) -> bool {
+    let removers = ops
+        .iter()
+        .filter(|op| op.kind.permanently_removes_ask_for(handle))
+        .map(|op| op.event_id);
+    let removed = ancestry.strict_past_clock(removers);
+    move |id| {
+        ancestry
+            .get(id)
+            .is_some_and(|node| removed.reaches_node(ancestry, node))
+    }
+}
+
 // Message clears and acknowledgments can be retracted. Keep permanent removers
 // and discard retired answers before they can mask a later, restorable return.
 pub(super) fn has_potential_return(
     ops: &[AwaitOpRecord],
     excluded: &BTreeSet<EventId>,
-    ancestry: &super::BoardAncestry,
+    ancestry: &BoardAncestry,
     requester: &str,
 ) -> bool {
     let mut index = index::index_ops(ops, excluded, ancestry, index::AwaitScope::PotentialReturns);
@@ -104,6 +123,25 @@ impl AwaitOpKind {
             Self::ThreadOpen { awaiting } => awaiting,
             Self::MessageAdd { await_add, .. } | Self::ThreadAwait { await_add, .. } => await_add,
             Self::ThreadClose => &[],
+        }
+    }
+
+    /// Retires causally earlier explicit asks for this handle. Message clears
+    /// and answers are excluded because they can be retracted.
+    pub fn permanently_removes_ask_for(&self, handle: &str) -> bool {
+        match self {
+            Self::ThreadClose => true,
+            Self::ThreadAwait {
+                await_clear,
+                await_replace,
+                ..
+            } => {
+                await_clear.is_clear()
+                    || await_replace
+                        .as_ref()
+                        .is_some_and(|keep| !keep.iter().any(|h| h == handle))
+            }
+            Self::ThreadOpen { .. } | Self::MessageAdd { .. } => false,
         }
     }
 }

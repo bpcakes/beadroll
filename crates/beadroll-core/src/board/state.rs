@@ -197,15 +197,19 @@ impl BoardThread {
             .map_or(ThreadStatus::Open, |(_, head)| head.status)
     }
 
-    pub fn kind_change(&self, id: EventId) -> Option<&str> {
-        if id == self.uid {
-            return Some(&self.opening_kind);
-        }
+    pub(super) fn await_op(&self, id: EventId) -> Option<&AwaitOpRecord> {
         let index = self
             .await_ops
             .binary_search_by_key(&id, |op| op.event_id)
             .ok()?;
-        match &self.await_ops[index].kind {
+        Some(&self.await_ops[index])
+    }
+
+    pub fn kind_change(&self, id: EventId) -> Option<&str> {
+        if id == self.uid {
+            return Some(&self.opening_kind);
+        }
+        match &self.await_op(id)?.kind {
             AwaitOpKind::ThreadAwait { kind, .. } => kind.as_deref(),
             _ => None,
         }

@@ -138,23 +138,7 @@ impl<'a> RequestHistory<'a> {
         let ancestry = self.projection.ancestry();
         let mut changed = BTreeSet::new();
         for op in &self.changed_replies {
-            let AwaitOpKind::MessageAdd {
-                await_answer,
-                await_clear,
-                ..
-            } = &op.kind
-            else {
-                continue;
-            };
-            let own = op.actor.name == handle;
-            let removed = if await_clear.is_clear() {
-                Some(AwaitAnswerKind::Both)
-            } else if own {
-                *await_answer
-            } else {
-                None
-            };
-            if let Some(removed) = removed
+            if let Some(removed) = message_removal(op, handle)
                 && tags.iter().any(|tag| {
                     let affected = match tag.handoff {
                         HandoffKind::Explicit => removed.includes_explicit(),
@@ -241,27 +225,54 @@ fn asks_for(op: &AwaitOpRecord, requester: &str, recipient: &str) -> bool {
 }
 
 fn removes_ask(op: &AwaitOpRecord, recipient: &str) -> bool {
-    match &op.kind {
-        AwaitOpKind::ThreadOpen { .. } => false,
-        AwaitOpKind::ThreadClose => true,
-        AwaitOpKind::ThreadAwait {
-            await_clear,
-            await_replace,
-            ..
-        } => {
-            await_clear.is_clear()
-                || await_replace
-                    .as_ref()
-                    .is_some_and(|keep| !keep.iter().any(|h| h == recipient))
-        }
-        AwaitOpKind::MessageAdd {
-            await_clear,
-            await_answer,
-            ..
-        } => {
-            await_clear.is_clear()
-                || (op.actor.name == recipient
-                    && await_answer.is_some_and(|kind| kind.includes_explicit()))
-        }
+    op.kind.permanently_removes_ask_for(recipient)
+        || message_removal(op, recipient).is_some_and(AwaitAnswerKind::includes_explicit)
+}
+
+fn message_removal(op: &AwaitOpRecord, recipient: &str) -> Option<AwaitAnswerKind> {
+    let AwaitOpKind::MessageAdd {
+        await_clear,
+        await_answer,
+        ..
+    } = &op.kind
+    else {
+        return None;
+    };
+    if await_clear.is_clear() {
+        Some(AwaitAnswerKind::Both)
+    } else if op.actor.name == recipient {
+        *await_answer
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::id_at;
+    use beadroll_core::board::{ActorMeta, ClearAwaiting};
+
+    #[test]
+    fn message_clears_and_answers_can_interrupt_a_return_without_retiring_the_ask() {
+        let reply = |await_clear, await_answer| AwaitOpRecord {
+            event_id: id_at(100, 1),
+            actor: ActorMeta::named("bob"),
+            at_ms: 100,
+            kind: AwaitOpKind::MessageAdd {
+                await_add: vec![],
+                await_clear,
+                await_answer,
+            },
+        };
+        let clear = reply(ClearAwaiting::Clear, None);
+        let answer = reply(ClearAwaiting::Keep, Some(AwaitAnswerKind::Explicit));
+        let ack = reply(ClearAwaiting::Keep, Some(AwaitAnswerKind::Auto));
+        assert!(removes_ask(&clear, "alice"));
+        assert!(!clear.kind.permanently_removes_ask_for("alice"));
+        assert!(removes_ask(&answer, "bob"));
+        assert!(!answer.kind.permanently_removes_ask_for("bob"));
+        assert!(!removes_ask(&answer, "alice"));
+        assert!(!removes_ask(&ack, "bob"));
     }
 }

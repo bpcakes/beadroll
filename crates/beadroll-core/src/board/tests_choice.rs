@@ -187,6 +187,29 @@ fn return_to_alice(events: &mut Vec<BoardEvent>) -> BoardProjection {
 }
 
 #[test]
+fn replacement_only_removes_earlier_asks_for_omitted_handles() {
+    let r = rep("11111111");
+    for keep in ["bob", "carol"] {
+        let ask = ask_ev(
+            id(2),
+            r,
+            vec![id(1)],
+            "alice",
+            id(1),
+            Some(&[keep]),
+            &["bob"],
+        );
+        let proj = replay(&[ask_bob(), ask]);
+        let thread = proj.thread(id(1)).unwrap();
+        assert_eq!(
+            proj.has_other_explicit_request(thread, "bob", id(2)),
+            keep == "bob"
+        );
+        assert!(proj.has_other_explicit_request(thread, "bob", id(1)));
+    }
+}
+
+#[test]
 fn permanent_clear_replacement_or_close_separates_a_later_answer_to_someone_else() {
     let r = rep("11111111");
     let replace = ask_ev(
@@ -232,6 +255,7 @@ fn permanent_clear_replacement_or_close_separates_a_later_answer_to_someone_else
         let proj = return_to_alice(&mut events);
         let thread = proj.thread(id(1)).unwrap();
         assert!(thread.awaiting.auto["dave"].contains_key(&id(5)));
+        assert!(!proj.has_other_explicit_request(thread, "bob", id(4)));
         assert!(!proj.has_other_auto_request(thread, "alice", id(9)));
     }
 }

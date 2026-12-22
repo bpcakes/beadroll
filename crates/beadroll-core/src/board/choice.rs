@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest as _, Sha256};
 
+use super::awaiting::{has_potential_return, permanent_ask_removals};
 use super::{
     ActionableTag, AwaitOpKind, BoardMessage, BoardProjection, BoardThread, HandoffKind,
     MessageDetails, QuestionOption,
@@ -43,8 +44,9 @@ fn hash_message(hash: &mut Sha256, thread: &BoardThread, message: &BoardMessage)
     field(hash, message.actor.thread.as_deref().unwrap_or_default());
     field(hash, message.actor.project.as_deref().unwrap_or_default());
     field(hash, &message.body);
-    let recipients = request_op(thread, message.uid)
-        .map(AwaitOpKind::requested_handles)
+    let recipients = thread
+        .await_op(message.uid)
+        .map(|op| op.kind.requested_handles())
         .unwrap_or_default();
     field(hash, &recipients.len().to_string());
     for handle in recipients {
@@ -145,33 +147,12 @@ impl BoardProjection {
         handle: &str,
         request: EventId,
     ) -> bool {
-        let removed = self
-            .ancestry()
-            .strict_past_clock(thread.await_ops.iter().filter_map(|op| {
-                let clears = match &op.kind {
-                    AwaitOpKind::ThreadClose => true,
-                    AwaitOpKind::ThreadAwait {
-                        await_clear,
-                        await_replace,
-                        ..
-                    } => {
-                        await_clear.is_clear()
-                            || await_replace
-                                .as_ref()
-                                .is_some_and(|keep| !keep.iter().any(|entry| entry == handle))
-                    }
-                    _ => false,
-                };
-                clears.then_some(op.event_id)
-            }));
+        let removed = permanent_ask_removals(&thread.await_ops, self.ancestry(), handle);
         thread.await_ops.iter().any(|op| {
             let adds = op.kind.requested_handles();
             op.event_id != request
                 && adds.iter().any(|entry| entry == handle)
-                && self
-                    .ancestry()
-                    .get(op.event_id)
-                    .is_none_or(|node| !removed.reaches_node(self.ancestry(), node))
+                && !removed(op.event_id)
         })
     }
 
@@ -191,7 +172,7 @@ impl BoardProjection {
     ) -> bool {
         let mut excluded = self.mismatched_answers(thread);
         excluded.insert(request);
-        super::awaiting::has_potential_return(&thread.await_ops, &excluded, self.ancestry(), handle)
+        has_potential_return(&thread.await_ops, &excluded, self.ancestry(), handle)
     }
 
     pub fn has_question_history(&self, thread: &BoardThread) -> bool {
@@ -258,14 +239,6 @@ impl BoardProjection {
         }
         reports
     }
-}
-
-fn request_op(thread: &BoardThread, id: EventId) -> Option<&AwaitOpKind> {
-    let index = thread
-        .await_ops
-        .binary_search_by_key(&id, |op| op.event_id)
-        .ok()?;
-    Some(&thread.await_ops[index].kind)
 }
 
 fn decoded_choice(body: &str) -> Option<(QuestionOption, &str)> {
