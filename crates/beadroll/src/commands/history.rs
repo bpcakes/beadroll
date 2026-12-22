@@ -19,6 +19,7 @@ use beadroll_store::{history, machine_aliases};
 pub(crate) use self::machines::{machines, machines_seen};
 
 use super::activity::{EventSummaries, check_cursor_known, load_snapshot, parse_cursor};
+use super::stamp::to_second;
 use super::{
     Context, Failure, Line, Lookup, Reply, Tone, machine_name, need_tracker, say_not_shown,
     split_args, text,
@@ -417,7 +418,7 @@ fn logged_summary(
         event.operation.as_str().to_owned()
     };
     let mut line = Line::new()
-        .with(Tone::Dim, at.chars().take(19).collect::<String>())
+        .with(Tone::Dim, to_second(&at))
         .with(Tone::Plain, format!("  {machine:<10} "))
         .with(Tone::Who, format!("{who:<15}"))
         .with(Tone::Plain, format!("  {op:<12} "))

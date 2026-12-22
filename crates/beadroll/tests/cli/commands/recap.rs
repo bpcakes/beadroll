@@ -265,7 +265,7 @@ fn an_issue_row_names_who_wrote_its_last_event_and_when() {
         .find(|line| line.contains(key))
         .unwrap();
     let machine = rows[1]["machine"].as_str().unwrap();
-    let last = format!("  {machine} Alex  {}", at(rows[1]));
+    let last = format!("  {machine} Alex  {}Z", at(rows[1]));
     assert!(line.ends_with(&last), "{line}\n{last}");
     assert!(!line.contains(&at(rows[0])), "{line}");
 }

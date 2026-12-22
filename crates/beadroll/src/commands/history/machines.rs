@@ -13,6 +13,7 @@ use beadroll_store::{
     write_atomic,
 };
 
+use crate::commands::stamp::to_second;
 use crate::commands::{Context, Failure, Reply, need_tracker, text};
 
 struct MachineEntry {
@@ -61,7 +62,7 @@ pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Reply,
         lines.push(format!(
             "{replica}  {shown:<14} {:>6} events  last {}",
             stats.events,
-            last.chars().take(19).collect::<String>()
+            to_second(&last)
         ));
         rows.push(MachineEntry {
             machine: replica.to_owned(),

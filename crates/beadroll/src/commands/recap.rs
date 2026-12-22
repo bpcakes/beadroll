@@ -15,9 +15,10 @@ use beadroll_store::{
     machine_aliases, view_outline,
 };
 
-use self::layout::{activity, time};
+use self::layout::activity;
 use super::activity::{event_commit, summary};
 use super::history::{LogEntry, logged};
+use super::stamp::to_second;
 use super::{Delivered, Failure, Line, Reply, Tone, counted, tracker_name};
 
 pub(crate) use self::layout::Layout;
@@ -328,7 +329,7 @@ fn opening(
             1 => "; 1 earlier event not shown (--all shows it)".to_owned(),
             n => format!("; {n} earlier events not shown (--all shows them)"),
         };
-        let since = time(&event_time(millis));
+        let since = to_second(&event_time(millis));
         let line = format!("  first seen here: since {since}{earlier}");
         lines.push(Line::toned(Tone::Dim, line));
     }
