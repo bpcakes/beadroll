@@ -11,7 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "infra"))
-import selected  # noqa: E402  (the module under test, beside this file)
+import environment  # noqa: E402  (beside this file, as the module under test is)
+import selected  # noqa: E402
 
 
 # the throwaway repository the drivers' tests name, never reached: the preflight only asks git about it
@@ -37,9 +38,8 @@ class DrivePreflight(unittest.TestCase):
         self.git("-C", str(self.clone), "remote", "add", "origin", REMOTE)
 
     def git(self, *args):
-        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        subprocess.run(["git", *args], check=True, capture_output=True, env={**env, "HOME": str(self.root)},
-                       timeout=60)
+        subprocess.run(["git", *args], check=True, capture_output=True, timeout=60,
+                       env={**environment.scrubbed(), "HOME": str(self.root)})
 
     def executable(self, path, text):
         path.write_text(text)
@@ -51,7 +51,7 @@ class DrivePreflight(unittest.TestCase):
         return self.executable(self.root / name, f'#!/bin/sh\necho "$0 $*" >> {self.log}\necho "{version}"\n')
 
     def drive(self, beads=None, expect="0.2.0", local=None, *args, caller=None):
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("BEAD_", "GIT_"))}
+        env = environment.scrubbed()
         env.update(PATH=self.path, HOME=str(self.home), BEAD_TEST_REMOTE=REMOTE,
                    BEAD_DRIVE_HOSTS="one=u@one.invalid,two=two.invalid,three=u@three.invalid",
                    BEAD_UNDER_TEST=str(local or self.bead("local-bead", "bead 0.2.0")))
@@ -186,7 +186,7 @@ class SoakPreflight(unittest.TestCase):
     def soak(self, bead, expect):
         with tempfile.TemporaryDirectory(prefix="bead-soak-test-") as tmp:
             log = Path(tmp) / "soak.log"
-            env = {key: value for key, value in os.environ.items() if not key.startswith("BEAD_")}
+            env = environment.scrubbed()
             if expect:
                 env["BEAD_EXPECT_VERSION"] = expect
             proc = subprocess.run([sys.executable, str(ROOT / "infra" / "soak.py"), str(bead), tmp, "0", "1", str(log)],
@@ -237,7 +237,7 @@ class SoakPreflight(unittest.TestCase):
                 bead.write_text(f'#!/bin/sh\necho "$0" >> {runs}\n'
                                 f'if [ "$1" = --version ]; then echo "{version}"; else echo "{{}}"; fi\n')
                 bead.chmod(0o755)
-            env = {key: value for key, value in os.environ.items() if not key.startswith("BEAD_")}
+            env = environment.scrubbed()
             proc = subprocess.run([sys.executable, str(ROOT / "infra" / "soak.py"), "./bead", str(repo), "0", "1", str(log)],
                                   cwd=here, env=env, capture_output=True, text=True, timeout=120)
             self.assertNotEqual(proc.returncode, 0)

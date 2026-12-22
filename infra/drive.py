@@ -33,7 +33,7 @@ import time
 import environment
 import selected
 
-TAG = time.strftime("%H%M%S")
+TAG = time.strftime("%Y%m%d-%H%M%S")  # names what one run creates: no later run of any day repeats it
 
 HOSTS = {"local": None}  # role -> ssh target; None runs here
 for pair in filter(None, os.environ.get("BEAD_DRIVE_HOSTS", "").split(",")):
@@ -158,6 +158,14 @@ def run(host, *args, thread=None, agent="codex", env="", raw=False, timeout=TIME
     return {"ok": json.loads(proc.stdout) if proc.stdout.strip() else None, "ms": ms}
 
 
+def succeeded(host, *args, **more):
+    """What `run` returns for a command the scenario stands on: one that failed stops the run, where its
+    milliseconds or its missing answer would pass for a result."""
+    r = run(host, *args, **more)
+    assert "ok" in r, (host, args, r)
+    return r
+
+
 def parallel(fn, items):
     with cf.ThreadPoolExecutor(len(items)) as pool:
         return list(pool.map(fn, items))
@@ -174,8 +182,7 @@ def export_hash(host):
 def settle():
     for _ in range(2):
         for host in HOSTS:
-            r = run(host, "sync")
-            assert "ok" in r, (host, r)
+            succeeded(host, "sync")
     hashes = {h: export_hash(h) for h in HOSTS}
     same = len({v for v in hashes.values()}) == 1
     return same, hashes
@@ -215,8 +222,8 @@ def main(argv):
     section("S2 everyone edits, then everyone syncs at once")
     for h in HOSTS:
         for n in range(3):
-            assert "ok" in run(h, "create", f"{h} item {n}", "-l", h)
-        assert "ok" in run(h, "comments", "add", target, f"note from {h} (run {os.getpid()})")
+            succeeded(h, "create", f"{h} item {n}", "-l", h)
+        succeeded(h, "comments", "add", target, f"note from {h} (run {os.getpid()})")
     syncs = parallel(lambda h: (h, run(h, "sync")), list(HOSTS))
     print("sync results:", {h: (r.get("ok", {}).get("attempts") if "ok" in r else r.get("error")) for h, r in syncs},
           "| ms:", {h: r["ms"] for h, r in syncs})
@@ -227,14 +234,14 @@ def main(argv):
 
     section("S3 the same field changed on two machines without syncing")
     victim = ready_ids("one")[1]
-    run("local", "update", victim, "--priority", "0")
-    run("one", "update", victim, "--priority", "4")
+    succeeded("local", "update", victim, "--priority", "0")
+    succeeded("one", "update", victim, "--priority", "4")
     same, _ = settle()
     views = {h: show(h, victim) for h in HOSTS}
     flagged = all("priority" in v.get("conflicts", {}) for v in views.values())
     values = sorted(o["value"] for o in views["three"]["conflicts"]["priority"])
     print("converged:", same, "| flagged everywhere:", flagged, "| alternatives:", values, "| shown:", views["three"]["priority"])
-    run("local", "update", victim, "--priority", "2")  # has seen both
+    succeeded("local", "update", victim, "--priority", "2")  # has seen both
     same, _ = settle()
     cleared = all("conflicts" not in show(h, victim) for h in HOSTS)
     print("settled by a later write:", cleared)
@@ -295,11 +302,11 @@ def main(argv):
     for h in HOSTS:
         ms = {}
         for op in (("show", target), ("ready",), ("sync",)):
-            ms[op[0]] = sorted(run(h, *op)["ms"] for _ in range(3))[1]
-        k = run(h, "create", f"latency probe {h}")["ok"]["id"]
-        ms["claim"] = run(h, "claim", k)["ms"]
+            ms[op[0]] = sorted(succeeded(h, *op)["ms"] for _ in range(3))[1]
+        k = succeeded(h, "create", f"latency probe {h}")["ok"]["id"]
+        ms["claim"] = succeeded(h, "claim", k)["ms"]
         print(f"{h:4s} {ms}  (includes ssh round trip for remote hosts)")
-    results["S8"] = True
+    results["S8"] = True  # every command above succeeded, or the run stopped at it
 
     section("S11 a linked worktree on this machine sees the same tracker and stays clean")
     wt = REPO_LOCAL + "-wt"
@@ -307,7 +314,7 @@ def main(argv):
     try:
         cmd = f"cd {word(wt)} && BEAD_HOME={STATE} {word(BEADS['local'])} info --json"
         info = json.loads(ran(["bash", "-c", cmd], capture_output=True, text=True, check=True).stdout)
-        status = ran(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True).stdout
+        status = ran(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
         print("same workspace:", info["workspace"] == run("local", "info")["ok"]["workspace"], "| worktree clean:", status == "")
         results["S11"] = info["workspace"] == run("local", "info")["ok"]["workspace"] and status == ""
 
@@ -327,7 +334,10 @@ def main(argv):
         results["S12"] = (claimed.returncode == 0 and same and all(b == f"feature-{TAG}" for b in branches.values())
                           and all("from-worktree" in l for l in labels.values()) and rows and rows[0].get("branch") == f"feature-{TAG}")
     finally:
-        ran(["git", "-C", REPO_LOCAL, "worktree", "remove", "--force", wt], capture_output=True)
+        for undo in (["worktree", "remove", "--force", wt], ["branch", "-D", f"feature-{TAG}"]):
+            left = ran(["git", "-C", REPO_LOCAL, *undo], capture_output=True, text=True)
+            if left.returncode:  # said, not raised: what failed above is what the run reports
+                print(f"left behind: git {shlex.join(undo)}: {left.stderr.strip()}", flush=True)
 
     print("\n### summary:", {k: ("PASS" if v else "FAIL") for k, v in results.items()})
     return 0 if all(results.values()) else 1

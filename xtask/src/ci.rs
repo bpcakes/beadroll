@@ -64,6 +64,7 @@ pub(super) fn step_with(steps: &[Step<'_>], parts: &[&str]) -> usize {
 mod coverage_report;
 mod documentation;
 mod fuzzing;
+mod git_identity;
 mod growth_guards;
 mod locale_tests;
 mod supported_environments;
