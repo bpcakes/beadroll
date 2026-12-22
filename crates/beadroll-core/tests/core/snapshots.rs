@@ -1,8 +1,7 @@
 use beadroll_core::journal::{Journal, JournalOrder};
-use beadroll_core::json::{Value, write_lines};
+use beadroll_core::json::Value;
 use beadroll_core::order::{causal_order, effective_deps};
 use beadroll_core::projection::{Extended, Projection, decode_state, project};
-use beadroll_core::published::Tree;
 use beadroll_core::recap::{Window, unseen};
 use beadroll_core::replay::replay;
 use beadroll_core::snapshot::Snapshot;
@@ -10,7 +9,7 @@ use beadroll_core::state::KnowledgeScope;
 use beadroll_test_support::events::{Event, id, journal, uid as eid};
 use beadroll_test_support::json;
 
-use crate::fixtures::{chained, init, load_texts, sequenced};
+use crate::fixtures::{chained, init, load_texts, sequenced, tree};
 
 fn records() -> Vec<Value> {
     vec![
@@ -56,6 +55,7 @@ fn dirty_journals_expose_no_settled_read_until_all_records_are_judged() {
     assert_eq!(read.settled_view().events().len(), 1);
     read.add(conflicting, "a", "conflict", JournalOrder::Sequenced);
     read.add(fresh, "a", "fresh", JournalOrder::Sequenced);
+    assert!(!read.is_settled());
     assert!(read.settled().is_none());
     let settled = read.settled_view();
     assert_eq!(settled.events().len(), 2);
@@ -67,6 +67,7 @@ fn dirty_journals_expose_no_settled_read_until_all_records_are_judged() {
     assert_eq!(unseen(settled, Window::All).placed, placed);
     assert_eq!(effective_deps(settled, eid(1)), Some(vec![eid(0)]));
     assert_eq!(effective_deps(settled, eid(99)), None);
+    assert!(read.is_settled());
     assert!(read.settled().is_some());
 }
 
@@ -155,27 +156,6 @@ fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
     assert!(extended.state().full_knowledge().is_none());
     assert!(extended.state().hydrated().is_ok());
     assert!(full.clone().full_knowledge().is_some());
-}
-
-fn tree(events: &[Value]) -> Tree {
-    let records = events.iter().cloned().map(|mut event| {
-        if let Value::Object(members) = &mut event {
-            members.insert("replica".into(), Value::from("aaaa0001"));
-        }
-        event
-    });
-    let lines = write_lines(records).unwrap();
-    Tree::read(
-        [
-            (
-                "manifest.json".into(),
-                b"{\"format\":1,\"workspace\":\"workspace\"}".to_vec(),
-            ),
-            ("events/aaaa0001/000001.jsonl".into(), lines.into_bytes()),
-        ],
-        "workspace",
-    )
-    .unwrap()
 }
 
 #[test]

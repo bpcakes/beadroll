@@ -227,7 +227,7 @@ pub enum OpName {
 }
 
 impl OpName {
-    pub(crate) const ALL: [OpName; 14] = [
+    pub const ALL: [OpName; 14] = [
         OpName::Init,
         OpName::Create,
         OpName::Set,
@@ -288,7 +288,7 @@ impl Op {
         }
     }
 
-    pub(crate) fn kind(&self) -> Option<OpName> {
+    pub fn kind(&self) -> Option<OpName> {
         Some(match self {
             Op::Init { .. } => OpName::Init,
             Op::Create(_) => OpName::Create,
@@ -376,10 +376,10 @@ impl Op {
 #[cfg(test)]
 mod tests {
     use crate::event::payload_problem_of;
-    use crate::json::{Object, parse};
+    use crate::json::parse;
     use crate::state::Target;
 
-    use super::{DepRemoval, Op, OpName};
+    use super::{DepRemoval, Op};
 
     #[test]
     fn admitted_dependency_removals_use_a_nonempty_key_before_to() {
@@ -422,23 +422,6 @@ mod tests {
                 problem.as_deref(),
                 Some("dep_remove event has no valid target"),
                 "{raw}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_operation_is_read_back_from_its_name() {
-        for op in OpName::ALL {
-            assert_eq!(OpName::from_name(op.as_str()), Some(op));
-            let read = Op::read(op.as_str(), Object::new());
-            assert_eq!((read.kind(), read.name()), (Some(op), op.as_str()));
-        }
-        for stand_in in ["quarantined", "invalid", "rename", ""] {
-            assert_eq!(OpName::from_name(stand_in), None, "{stand_in:?}");
-            assert_eq!(
-                Op::read(stand_in, Object::new()).kind(),
-                None,
-                "{stand_in:?}"
             );
         }
     }

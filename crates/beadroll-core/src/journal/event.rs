@@ -336,7 +336,7 @@ impl Event {
         &self.rest().op
     }
 
-    pub(crate) fn op_name(&self) -> &str {
+    pub fn op_name(&self) -> &str {
         self.op().name()
     }
 
