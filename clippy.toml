@@ -5,3 +5,7 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
 max-fn-params-bools = 0
+disallowed-methods = [
+    { path = "std::fs::File::sync_all", reason = "it is F_FULLFSYNC on macOS: flush with beadroll_store's fsync(2)" },
+    { path = "std::fs::File::sync_data", reason = "it is F_FULLFSYNC on macOS: flush with beadroll_store's fsync(2)" },
+]

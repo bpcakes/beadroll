@@ -17,11 +17,8 @@ const UNBLOCKED_NAMED: usize = 5;
 
 pub(super) fn excluded_from(checks: &Verification) -> HashSet<EventId> {
     let mut excluded: HashSet<EventId> = checks.superseded.keys().copied().collect();
-    for &(uid, field) in &checks.disputed {
-        if field == Field::Status {
-            excluded.insert(uid);
-        }
-    }
+    let disputed = (checks.disputed.iter()).filter(|(_, field)| *field == Field::Status);
+    excluded.extend(disputed.map(|&(uid, _)| uid));
     excluded
 }
 

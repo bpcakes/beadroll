@@ -30,6 +30,8 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 allow_attributes_without_reason = "deny"
+ignore_without_reason = "deny"
+iter_over_hash_type = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [workspace]

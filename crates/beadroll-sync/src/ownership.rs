@@ -438,33 +438,27 @@ fn note_fetched_with(
         return;
     }
     let counts = meta.published();
-    let mut updated = Vec::new();
-    let mut added = Vec::new();
-    for (name, &held) in remote {
-        let held = Int::from(held as i64);
-        let kept = counts.and_then(|counts| counts.count(name));
-        if kept.is_none_or(|kept| kept < held) {
-            if counts.is_some_and(|counts| counts.contains_key(name)) {
-                updated.push((name.as_str(), held));
-            } else {
-                added.push((name.as_str(), held));
-            }
-        }
-    }
-    if updated.is_empty() && added.is_empty() {
+    let mut raised: Vec<(&str, Int)> = (remote.iter())
+        .map(|(name, &held)| (name.as_str(), Int::from(held as i64)))
+        .filter(|(name, held)| {
+            let kept = counts.and_then(|counts| counts.count(name));
+            kept.is_none_or(|kept| kept < *held)
+        })
+        .collect();
+    if raised.is_empty() {
         drop(meta);
         if ws.settings.git.check().is_ok() {
             let _ = ws.drop_remembered_origin();
         }
         return;
     }
-    added.sort_unstable_by_key(|&(name, _)| name);
+    raised.sort_unstable_by_key(|&(name, _)| name);
     let mut published = match (*meta).clone().into_object().shift_remove("published") {
         Some(Value::Object(published)) => *published,
         _ => Object::new(),
     };
     drop(meta);
-    for (name, held) in updated.into_iter().chain(added) {
+    for (name, held) in raised {
         published.insert(name.to_owned(), Value::Int(held));
     }
     let place = ("published_to", destination());
