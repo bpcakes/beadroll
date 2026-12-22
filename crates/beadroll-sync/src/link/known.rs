@@ -263,23 +263,14 @@ impl KnownObjects {
     }
 
     pub(super) fn board_replica_dirs(&self) -> BTreeSet<ReplicaId> {
-        let mut replicas = BTreeSet::new();
-        for path in self.listed.keys() {
-            if let Some(parsed) = JournalPath::canonical(path)
-                && parsed.kind == JournalOrder::Sequenced
-            {
-                replicas.insert(parsed.replica);
-            }
-        }
-        for path in self.trees.keys() {
-            if let Some(rest) = path.strip_prefix(b"events/")
-                && let Ok(name) = std::str::from_utf8(rest)
-                && let Some(id) = ReplicaId::parse(name)
-            {
-                replicas.insert(id);
-            }
-        }
-        replicas
+        let sequenced = (self.listed.keys())
+            .filter_map(|path| JournalPath::canonical(path))
+            .filter(|parsed| parsed.kind == JournalOrder::Sequenced)
+            .map(|parsed| parsed.replica);
+        let folders = (self.trees.keys())
+            .filter_map(|path| std::str::from_utf8(path.strip_prefix(b"events/")?).ok())
+            .filter_map(ReplicaId::parse);
+        sequenced.chain(folders).collect()
     }
 
     pub(super) fn matches_listed_for_board(

@@ -8,6 +8,7 @@ macro_rules! regex {
     }};
 }
 
+mod ambient_state;
 mod catch_alls;
 mod deferred;
 mod file_lengths;
@@ -17,6 +18,7 @@ mod lint_exemptions;
 mod markdown;
 mod modes_read_as_flags;
 mod pathless_errors;
+mod product;
 mod raw_bead_commands;
 mod repository;
 pub(crate) mod scan;

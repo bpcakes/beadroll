@@ -1,87 +1,10 @@
-use super::scan::{TokenKind, code_only, scan};
+use super::product::{block_end, is_test_only, product_code};
 
 const SYNC_SRC: &str = "crates/beadroll-sync/src/";
 const ALLOWED: &str = "crates/beadroll-sync/src/tx/deferred.rs";
 
 fn is_checked_path(name: &str) -> bool {
-    name.starts_with(SYNC_SRC)
-        && name != ALLOWED
-        && !name.ends_with("/tests.rs")
-        && !name.ends_with("_tests.rs")
-        && !name.contains("/tests/")
-}
-
-fn parent_module_path(name: &str) -> Option<(String, &str)> {
-    let (dir, file) = name.rsplit_once('/')?;
-    let stem = file.strip_suffix(".rs")?;
-    Some((format!("{dir}.rs"), stem))
-}
-
-fn declared_cfg_test_in_parent(parent_text: &str, stem: &str) -> bool {
-    let code = code_only(parent_text);
-    let mod_decl = regex!(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;");
-    mod_decl
-        .captures_iter(&code)
-        .any(|cap| cap.get(1).is_some_and(|m| m.as_str() == stem))
-}
-
-fn is_cfg_test_only_file(name: &str) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    if !base.starts_with("tests_") {
-        return false;
-    }
-    let Some((parent_rel, stem)) = parent_module_path(name) else {
-        return false;
-    };
-    let parent_abs = crate::workspace::root().join(parent_rel);
-    let Ok(parent_text) = std::fs::read_to_string(parent_abs) else {
-        return false;
-    };
-    declared_cfg_test_in_parent(&parent_text, stem)
-}
-
-fn without_inline_test_modules(text: &str) -> String {
-    let code = code_only(text);
-    let start = regex!(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{");
-    let mut out = String::with_capacity(code.len());
-    let mut cursor = 0;
-    while let Some(found) = start.find(&code[cursor..]) {
-        let block_start = cursor + found.start();
-        let open = cursor + found.end() - 1;
-        out.push_str(&code[cursor..block_start]);
-        let end = inline_module_end(text, open);
-        for byte in code[block_start..end].bytes() {
-            out.push(if byte == b'\n' { '\n' } else { ' ' });
-        }
-        cursor = end;
-    }
-    out.push_str(&code[cursor..]);
-    out
-}
-
-fn inline_module_end(text: &str, open: usize) -> usize {
-    let mut depth = 0usize;
-    for token in scan(&text[open..]) {
-        if token.kind != TokenKind::Code {
-            continue;
-        }
-        for (offset, byte) in text[open + token.range.start..open + token.range.end]
-            .bytes()
-            .enumerate()
-        {
-            match byte {
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return open + token.range.start + offset + 1;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    text.len()
+    name.starts_with(SYNC_SRC) && name != ALLOWED && !is_test_only(name)
 }
 
 fn strip_raw_ident_prefixes(code: &str) -> String {
@@ -106,7 +29,7 @@ fn strip_raw_ident_prefixes(code: &str) -> String {
 }
 
 fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
-    let scanned = strip_raw_ident_prefixes(&without_inline_test_modules(text));
+    let scanned = strip_raw_ident_prefixes(&product_code(text));
     let store_import = regex!(
         r"(?s)\buse\s+(?:(?:::\s*)?\{[^;]*?\b|(?:::\s*)?)beadroll_store(?:\s+as\b|\s*::\s*[^;]*(?:\bprojection(?:_[a-z]+)?\b|\bboards(?:\s*(?:,|}|;|$)|\s+as\b|\s*::\s*(?:\*|\bself\s+as\b|\{[^}]*\bself\b))|\*|\bself\s+as\b))|\bextern\s+crate\s+(?:beadroll_store|beadroll_core)\b",
     );
@@ -139,7 +62,7 @@ fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
         .collect();
     for header in impl_header.find_iter(&scanned) {
         let open = header.end() - 1;
-        let end = inline_module_end(text, open);
+        let end = block_end(text, open);
         for matched in self_dispatch.find_iter(&scanned[open..end]) {
             let start = open + matched.start();
             let stop = open + matched.end();
@@ -157,7 +80,7 @@ fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
 }
 
 fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
-    if !is_checked_path(name) || is_cfg_test_only_file(name) {
+    if !is_checked_path(name) {
         return Vec::new();
     }
     direct_projection_reads_raw(name, text)
@@ -292,7 +215,6 @@ fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
         36
     );
     assert!(direct_projection_reads(ALLOWED, bad_board).is_empty());
-    // Real #[cfg(test)] mod tests_drops; is exempted, while an undeclared tests_sneaky.rs is NOT.
     assert!(
         direct_projection_reads(
             "crates/beadroll-sync/src/board_tx/tests_drops.rs",

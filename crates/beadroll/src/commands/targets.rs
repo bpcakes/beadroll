@@ -297,14 +297,10 @@ fn check_pinned(
     for &op in required {
         *needed.entry(op).or_default() += 1;
     }
-    for uid in distinct {
-        for (&op, &min_count) in &needed {
-            if counts.get(&(uid, op)).copied().unwrap_or(0) < min_count {
-                return false;
-            }
-        }
-    }
-    true
+    (distinct.iter()).all(|&uid| {
+        (needed.iter())
+            .all(|(&op, &least)| counts.get(&(uid, op)).is_some_and(|&count| count >= least))
+    })
 }
 
 fn resolve_in_state(

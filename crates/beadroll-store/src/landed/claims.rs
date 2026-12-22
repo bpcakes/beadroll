@@ -177,19 +177,12 @@ impl DefaultBranch {
                 broken: HashSet::new(),
             });
         };
-        let mut valid = HashMap::new();
-        let mut broken = HashSet::new();
-        for (name, oid) in raw {
-            if known.contains(oid.as_str().as_bytes()) {
-                valid.insert(name, oid);
-            } else {
-                broken.insert(name);
-            }
-        }
+        let (valid, broken): (HashMap<_, _>, HashMap<_, _>) =
+            (raw.into_iter()).partition(|(_, oid)| known.contains(oid.as_str().as_bytes()));
         Ok(ScannedRefs {
             availability: RefAvailability::Available,
             valid,
-            broken,
+            broken: broken.into_keys().collect(),
         })
     }
 
