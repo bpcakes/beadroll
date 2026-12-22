@@ -12,19 +12,17 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
 use super::super::board_fixture::{BoardCli, interrupt_board_during_git};
 use super::io_bounds::{run_hook_with_stdio, setup_hook_board};
-use super::{backdate_last_sync, init_board, init_git_checkout, make_bare_remote, store_dir_for};
+use super::{
+    backdate_last_sync, init_board, init_git_checkout, init_team_board_in_repo, make_bare_remote,
+    store_dir_for,
+};
 use crate::commands::fixtures::make_pty_pair;
 
 #[test]
 fn board_hook_matches_inbox_and_whoami_identity_under_bead_agent_and_bead_thread() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("hook-identity-parity");
-    let work = root.join("repo");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    init_git_checkout(&work, "https://example.com/org/repo.git");
-    let remote = make_bare_remote(&root, "parity.git");
-    init_board(&cli, &remote, "team");
+    let (cli, _) = init_team_board_in_repo(&sandbox, &root, "parity.git");
 
     // Post as BEAD_AGENT=custombot with no BEAD_THREAD (sessionless Handle ownership).
     cli.cmd([
@@ -103,12 +101,7 @@ fn board_hook_matches_inbox_and_whoami_identity_under_bead_agent_and_bead_thread
 fn board_hook_returns_silently_on_hard_sync_error_without_emitting_stale_notice() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("hook-hard-sync-error");
-    let work = root.join("repo");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    init_git_checkout(&work, "https://example.com/org/repo.git");
-    let remote = make_bare_remote(&root, "deleted-ref.git");
-    init_board(&cli, &remote, "team");
+    let (cli, remote) = init_team_board_in_repo(&sandbox, &root, "deleted-ref.git");
 
     cli.expect_json([
         "board",
@@ -122,7 +115,7 @@ fn board_hook_returns_silently_on_hard_sync_error_without_emitting_stale_notice(
         "--as",
         "alice",
     ]);
-    let store_dir = store_dir_for(&home, "team");
+    let store_dir = store_dir_for(&cli.home, "team");
     backdate_last_sync(&store_dir);
 
     // Delete the bound remote ref so PullOnly returns ManifestMissing (a hard binding error).
@@ -232,13 +225,8 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
 fn board_hook_exits_zero_silently_on_sigint_during_stalled_fetch() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("hook-sigint");
-    let work = root.join("repo");
-    let home = root.join("home");
-    init_git_checkout(&work, "https://example.com/org/repo.git");
-    let remote = make_bare_remote(&root, "sigint.git");
-    let cli = BoardCli::new(&sandbox, work, &home);
-    init_board(&cli, &remote, "team");
-    backdate_last_sync(&store_dir_for(&home, "team"));
+    let (cli, _) = init_team_board_in_repo(&sandbox, &root, "sigint.git");
+    backdate_last_sync(&store_dir_for(&cli.home, "team"));
 
     let cmd = cli
         .cmd(["board", "hook", "claude", "--timeout", "6s"])

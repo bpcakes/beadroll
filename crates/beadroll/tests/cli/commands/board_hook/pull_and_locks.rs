@@ -11,19 +11,14 @@ use beadroll_test_support::{executable, git_on_path, path_text, prepend_path, sh
 use super::super::board_fixture::{BoardCli, remote_ref_oid};
 use super::{
     backdate_last_sync, cursor_entries, detached_settings, init_board, init_git_checkout,
-    make_bare_remote, store_dir_for,
+    init_team_board_in_repo, make_bare_remote, store_dir_for,
 };
 
 #[test]
 fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_without_hanging() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("hook-held-locks");
-    let work = root.join("repo");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    init_git_checkout(&work, "https://example.com/org/repo.git");
-    let remote = make_bare_remote(&root, "locks.git");
-    init_board(&cli, &remote, "team");
+    let (cli, _) = init_team_board_in_repo(&sandbox, &root, "locks.git");
 
     let posted = cli.expect_json([
         "board",
@@ -38,10 +33,10 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
         "alice",
     ]);
     let tid = posted["id"].as_str().unwrap().to_owned();
-    let store_dir = store_dir_for(&home, "team");
+    let store_dir = store_dir_for(&cli.home, "team");
     backdate_last_sync(&store_dir);
 
-    let settings = detached_settings(&home, &work);
+    let settings = detached_settings(&cli.home, &cli.work);
     let store = BoardStore::open_alias(Arc::clone(&settings), "team").unwrap();
     let fetch_marker = root.join("fetch-invoked");
     let bin = root.join("bin-mark-fetch");
@@ -212,12 +207,7 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
 fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tight() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("hook-throttle-and-budget");
-    let work = root.join("repo");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    init_git_checkout(&work, "https://example.com/org/repo.git");
-    let remote = make_bare_remote(&root, "throttle.git");
-    init_board(&cli, &remote, "team");
+    let (cli, _) = init_team_board_in_repo(&sandbox, &root, "throttle.git");
 
     let posted = cli.expect_json([
         "board",
@@ -262,9 +252,9 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
     assert!(tight_warm.stderr.is_empty());
 
     // Delete board-projection cache and pass a tight timeout (< 250ms): cold replay must be skipped.
-    let store_dir = store_dir_for(&home, "team");
+    let store_dir = store_dir_for(&cli.home, "team");
     let cache = board_projection_path(
-        &BoardStore::open_alias(detached_settings(&home, &work), "team").unwrap(),
+        &BoardStore::open_alias(detached_settings(&cli.home, &cli.work), "team").unwrap(),
     );
     if cache.exists() {
         std::fs::remove_file(&cache).unwrap();
@@ -290,12 +280,7 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
 fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("hook-stalled-git");
-    let work = root.join("repo");
-    let home = root.join("home");
-    let cli = BoardCli::new(&sandbox, &work, &home);
-    init_git_checkout(&work, "https://example.com/org/repo.git");
-    let remote = make_bare_remote(&root, "stalled.git");
-    init_board(&cli, &remote, "team");
+    let (cli, _) = init_team_board_in_repo(&sandbox, &root, "stalled.git");
     let posted = cli.expect_json([
         "board",
         "post",
@@ -307,7 +292,7 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
         "alice",
     ]);
     let tid = posted["id"].as_str().unwrap().to_owned();
-    let store_dir = store_dir_for(&home, "team");
+    let store_dir = store_dir_for(&cli.home, "team");
     let real_git = shell_quoted(git_on_path());
 
     for (label, match_cmd) in [("fetch", "fetch"), ("cat-file", "cat-file")] {

@@ -11,7 +11,7 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{Errno, dup, write};
 
 use super::super::board_fixture::{BoardCli, ReapOnDrop};
-use super::{init_board, init_git_checkout, make_bare_remote, store_dir_for};
+use super::{init_team_board_in_repo, store_dir_for};
 use crate::commands::fixtures::make_pty_pair;
 
 fn has_nonblock(fd: impl AsFd) -> bool {
@@ -38,12 +38,7 @@ fn fill_nonblocking_fd(fd: impl AsFd) {
 
 pub(super) fn setup_hook_board<'s>(sandbox: &'s Sandbox, name: &str) -> (BoardCli<'s>, String) {
     let root = sandbox.root().join(name);
-    let work = root.join("repo");
-    let home = root.join("home");
-    init_git_checkout(&work, "https://example.com/org/repo.git");
-    let remote = make_bare_remote(&root, "io.git");
-    let cli = BoardCli::new(sandbox, work, home);
-    init_board(&cli, &remote, "team");
+    let (cli, _) = init_team_board_in_repo(sandbox, &root, "io.git");
     let posted = cli.expect_json([
         "board",
         "post",
