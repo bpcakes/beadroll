@@ -6,6 +6,10 @@ use beadroll_sync::NetworkMode;
 use super::parse::Namespace;
 use crate::commands;
 
+fn int_or_zero(ns: &Namespace, dest: &str) -> Int {
+    ns.int(dest).cloned().unwrap_or_else(|| Int::from(0))
+}
+
 pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
     let claim = if ns.flag("mine") {
         commands::ClaimScope::Mine
@@ -29,7 +33,8 @@ pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
         subtree: owned(ns, "subtree"),
         claim,
         conflicted,
-        offset: ns.int("offset").cloned().unwrap_or_else(|| Int::from(0)),
+        offset: int_or_zero(ns, "offset"),
+        limit: int_or_zero(ns, "limit"),
         filters: filters(ns),
         lookup: lookup(ns),
     }
@@ -78,6 +83,7 @@ pub(super) fn search_args(ns: &Namespace) -> commands::SearchArgs {
         query: owned(ns, "query").unwrap_or_default(),
         scope,
         status: ns.texts("status").to_vec(),
+        limit: int_or_zero(ns, "limit"),
         filters: filters(ns),
         epic: owned(ns, "epic"),
         parent: owned(ns, "parent"),
@@ -383,7 +389,6 @@ pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
         priority: owned(ns, "priority"),
         max_priority: owned(ns, "max_priority"),
         assignee: owned(ns, "assignee"),
-        limit: ns.int("limit").cloned().unwrap_or_else(|| Int::from(0)),
         sort: owned(ns, "sort"),
         uncontested,
         exclude_policy,

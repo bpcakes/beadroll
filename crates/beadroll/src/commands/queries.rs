@@ -14,7 +14,7 @@ pub(crate) use self::stale::stale;
 
 use beadroll_core::event::DONE;
 use beadroll_core::id::EventId;
-use beadroll_core::json::Value;
+use beadroll_core::json::{Int, Value};
 use beadroll_core::state::Issue;
 use beadroll_core::view::Brief;
 
@@ -50,6 +50,7 @@ pub(crate) struct SearchArgs {
     pub(crate) query: OsString,
     pub(crate) scope: SearchScope,
     pub(crate) status: Vec<OsString>,
+    pub(crate) limit: Int,
     pub(crate) filters: FilterArgs,
     pub(crate) epic: Option<OsString>,
     pub(crate) parent: Option<OsString>,
@@ -244,7 +245,7 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Reply, Fail
             .cmp(&b.priority())
             .then_with(|| a.key().cmp(b.key()))
     });
-    let (hits, left_out) = first(hits, &args.filters.limit);
+    let (hits, left_out) = first(hits, &args.limit);
     let want_snippets = ctx.output == OutputMode::Json || args.snippets == SnippetMode::Show;
     let mut lines: Vec<Line> = Vec::new();
     let mut items: Vec<Value> = Vec::with_capacity(hits.len());

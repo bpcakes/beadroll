@@ -77,7 +77,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
     with_matches(ctx, args, |st, mut items| {
         sort_items(st, None, &mut items, sort);
         let total = items.len();
-        let limit = &args.filters.limit;
+        let limit = &args.limit;
         let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
         match ctx.output {
             OutputMode::Human => Ok(render::human(
