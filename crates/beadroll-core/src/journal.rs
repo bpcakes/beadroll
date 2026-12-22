@@ -378,8 +378,7 @@ impl Journal {
         &self.raw
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.settled
     }
 }
