@@ -102,10 +102,6 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
       - name: Set up Rust tests
         uses: ./.github/actions/setup-tests
-      - name: A git identity for the repositories the tests create
-        run: |
-          git config --global user.name check
-          git config --global user.email check@example.invalid
       # Every machine of every test runs the bead this build makes: the beadroll package's tests
       # are given it by Cargo, the other crates' find it in the profile directory above them.
       - name: Run the tests
@@ -163,10 +159,9 @@ jobs:
       - name: The same for fuzz/'s own workspace, under fuzz/deny.toml
         run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
 
-  # The infra/ drivers stay stdlib Python and run on the maintainer's
-  # machines with whatever Python each has, so their tests run on the Pythons check.sh ran them on
-  # before the cutover: 3.11 to 3.14 on Linux, the newest on macOS. They drive stand-ins, never a
-  # bead.
+  # The infra/ drivers are stdlib Python and run on whatever Python 3.11 or later a machine has, so
+  # their tests run on each of those on Linux and on the newest on macOS. They drive stand-ins,
+  # never a bead.
   infra:
     name: infra drivers (${{ matrix.os }}, python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}

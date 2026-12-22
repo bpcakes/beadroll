@@ -1,6 +1,5 @@
 """infra/compat_real.py: where it writes, with no Beads export to check (its loop over them never runs),
 a stand-in bead and no br or bv."""
-import os
 import subprocess
 import sys
 import tempfile
@@ -8,6 +7,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "infra"))
+import environment  # noqa: E402  (beside this file)
 
 
 class CompatRealOutput(unittest.TestCase):
@@ -24,7 +25,7 @@ class CompatRealOutput(unittest.TestCase):
         self.bead.chmod(0o755)
 
     def compat(self, *args):
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("BEAD_", "GIT_"))}
+        env = environment.scrubbed()
         env.update(TMPDIR=str(self.scratch), BEAD_UNDER_TEST=str(self.bead))
         return subprocess.run([sys.executable, str(ROOT / "infra" / "compat_real.py"), "--documents",
                                str(self.root / "documents"), *args], env=env, capture_output=True, text=True,
