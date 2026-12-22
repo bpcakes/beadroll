@@ -1,0 +1,1 @@
+{"v":1,"id":"01a29dd8-2110-7400-8191-1091daa4477b","replica":"194cc432","deps":["01a29dd7-9652-7d60-a339-e1da52b1eee8"],"actor":{"agent":"claude","thread":"e8c4a1d0-7804-4d09-ba7e-23aace9a041d"},"op":"claim","issue":"01a29dd7-9652-7374-a98d-df68e056c39f","data":{"mode":"online","generation":1},"where":{"branch":"main","commit":"9333203f6cb5dae82e7c87eb320db9b291977c83"}}
