@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,11 +10,12 @@ use beadroll_store::{
     BoardMeta, BoardStore, ForceMode, ForgetTarget, Settings, UncertainPush, forget_board,
 };
 use beadroll_test_support::{
-    Gate, git_on_path, plumbing_in, replace_loose_object, shell_quoted, unpack_objects, wait_until,
+    Gate, executable, git_on_path, git_shim, plumbing_in, replace_loose_object, shell_quoted,
+    unpack_objects, wait_until,
 };
 
 use super::init::attach_created_board_hint;
-use super::tests_support::{TestDir, append_line, detached_settings};
+use super::tests_support::{TestDir, append_line, detached_settings, with_path};
 use super::*;
 use crate::error::Error;
 
@@ -24,7 +24,7 @@ fn settings_with_overrides(
     checkout: &Path,
     failpoints: Option<&str>,
     repack_loose: Option<i128>,
-    extra_path: Option<&Path>,
+    path: Option<&OsString>,
     cancel: Option<Arc<Cancel>>,
 ) -> Arc<Settings> {
     let base = detached_settings(home, checkout, failpoints);
@@ -33,17 +33,8 @@ fn settings_with_overrides(
         settings.repack_loose = limit;
         settings.repack_packs = limit;
     }
-    if let Some(bin_dir) = extra_path {
-        let mut vars = settings.git.vars().clone();
-        let current = vars
-            .get(std::ffi::OsStr::new("PATH"))
-            .cloned()
-            .unwrap_or_default();
-        let mut combined = OsString::from(bin_dir.as_os_str());
-        combined.push(":");
-        combined.push(&current);
-        vars.insert(OsString::from("PATH"), combined);
-        settings.git = settings.git.with_vars(vars).unwrap();
+    if let Some(path) = path {
+        settings = with_path(&settings, path.clone());
     }
     if let Some(cancel) = cancel {
         settings.git = settings
@@ -53,17 +44,12 @@ fn settings_with_overrides(
     Arc::new(settings)
 }
 
-fn write_repack_shim(root: &Path, on_repack: &str) -> std::path::PathBuf {
-    let bin = root.join("shim-bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let git_path = bin.join("git");
+fn repack_shim(root: &Path, on_repack: &str) -> OsString {
     let real_git = shell_quoted(git_on_path());
     let script = format!(
         "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = repack ]; then\n    {on_repack}\n  fi\ndone\nexec {real_git} \"$@\"\n"
     );
-    std::fs::write(&git_path, script).unwrap();
-    std::fs::set_permissions(&git_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    bin
+    git_shim(&root.join("shim-bin"), script)
 }
 
 #[test]
@@ -275,7 +261,7 @@ fn maintenance_warnings_distinguish_accepted_pushes_from_merged_tips() {
     let dir = TestDir::new();
     let (init, _, setup) = dir.init_board_pair();
     let segment = append_line(&init.store, r#"{"v":2,"id":"new-line"}"#);
-    let shim = write_repack_shim(dir.path(), "echo refused >&2; exit 1");
+    let shim = repack_shim(dir.path(), "echo refused >&2; exit 1");
     let exchange = |home: &Path| {
         let settings =
             settings_with_overrides(home, &setup.checkout, None, Some(0), Some(&shim), None);
@@ -319,7 +305,7 @@ fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
     append_line(&init.store, r#"{"v":2,"id":"trigger-pull-repack"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
     let ready = root.join("repack-ready");
-    let shim = write_repack_shim(
+    let shim = repack_shim(
         root,
         &format!(": > {}\n    kill -STOP $$", shell_quoted(&ready)),
     );
@@ -345,25 +331,18 @@ fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
 
     // 4. Fetch retry after lost_to_other_fetch re-verifies endpoint on attempt 2 and succeeds.
     let retry_marker = root.join("fetch-retried");
-    let retry_bin = root.join("retry-shim");
-    std::fs::create_dir_all(&retry_bin).unwrap();
     let real_git = shell_quoted(git_on_path());
     let marker_q = shell_quoted(&retry_marker);
     let retry_script = format!(
         "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = fetch ] && [ ! -f {marker_q} ]; then\n    : > {marker_q}\n    echo \"fatal: cannot lock ref 'refs/beads/fetch/race': File exists\" >&2\n    exit 128\n  fi\ndone\nexec {real_git} \"$@\"\n"
     );
-    std::fs::write(retry_bin.join("git"), retry_script).unwrap();
-    std::fs::set_permissions(
-        retry_bin.join("git"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    let retry_path = git_shim(&root.join("retry-shim"), retry_script);
     let retry_settings = settings_with_overrides(
         &home_b,
         &checkout,
         Some("fetch.retry@always=skip"),
         None,
-        Some(&retry_bin),
+        Some(&retry_path),
         None,
     );
     let retry_store = BoardStore::open_alias(retry_settings, "company").unwrap();
@@ -428,8 +407,7 @@ fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusa
     let hooks_dir = remote.join("hooks");
     std::fs::create_dir_all(&hooks_dir).unwrap();
     let hook = hooks_dir.join("pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
 
     // 4. Seeded exchange must detect seed A contradicts meta.json, refresh via fresh fetch,
     // prune X from meta.json before push refusal, and block subsequent safe forget.

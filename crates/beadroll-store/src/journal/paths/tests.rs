@@ -1,7 +1,6 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use beadroll_core::journal::Journal;
@@ -446,8 +445,7 @@ fn excluded_file_swapped_for_fifo_before_open_does_not_block() {
     let dir = tempfile::tempdir().unwrap();
     let swap_to_fifo = |path: &Path| {
         std::fs::remove_file(path).unwrap();
-        let status = Command::new("mkfifo").arg(path).status().unwrap();
-        assert!(status.success(), "mkfifo failed for {}", path.display());
+        beadroll_test_support::make_fifo(path);
         open_nonblocking(path)
     };
 
@@ -469,8 +467,7 @@ fn excluded_file_swapped_for_fifo_before_open_does_not_block() {
     symlink(&target, &link).unwrap();
     let (outcome, stamp) = SegmentOutcome::inspect_with(&link, 1024, None, 0, |path| {
         std::fs::remove_file(&target).unwrap();
-        let status = Command::new("mkfifo").arg(&target).status().unwrap();
-        assert!(status.success(), "mkfifo failed for {}", target.display());
+        beadroll_test_support::make_fifo(&target);
         open_nonblocking(path)
     })
     .unwrap();

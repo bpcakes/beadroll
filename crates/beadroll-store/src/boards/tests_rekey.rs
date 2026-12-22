@@ -410,13 +410,7 @@ fn board_append_rejects_fifo_without_blocking() {
         .join(binding.replica.as_str());
     std::fs::create_dir_all(&rep_dir).unwrap();
     let fifo_path = rep_dir.join("000001.jsonl");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&fifo_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    beadroll_test_support::make_fifo(&fifo_path);
 
     // Opening a readerless FIFO must fail immediately (O_NONBLOCK) rather than hanging.
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();

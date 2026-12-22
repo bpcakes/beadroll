@@ -51,10 +51,7 @@ impl Sandbox {
     }
 
     pub fn git_shim(&self, name: &str, script: impl AsRef<[u8]>) -> OsString {
-        let bin = self.root().join(name);
-        std::fs::create_dir(&bin).expect("a Git shim directory");
-        executable(bin.join("git"), script);
-        prepend_path(&bin)
+        git_shim(&self.root().join(name), script)
     }
 
     pub fn nonzero_after_push(&self) -> OsString {
@@ -94,6 +91,14 @@ pub fn shell_quoted(word: impl AsRef<OsStr>) -> String {
         .to_str()
         .unwrap_or_else(|| panic!("{word:?} is not UTF-8"));
     format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Installs `script` as the only `git` of the folder `bin` and returns a PATH that finds it first.
+#[track_caller]
+pub fn git_shim(bin: &Path, script: impl AsRef<[u8]>) -> OsString {
+    std::fs::create_dir_all(bin).unwrap_or_else(|error| panic!("{}: {error}", bin.display()));
+    executable(bin.join("git"), script);
+    prepend_path(bin)
 }
 
 pub fn prepend_path(dir: &Path) -> OsString {

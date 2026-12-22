@@ -88,6 +88,15 @@ pub fn segments(store: &Path) -> Vec<PathBuf> {
     found
 }
 
+#[track_caller]
+pub fn make_fifo(path: &Path) {
+    let status = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo starts");
+    assert!(status.success(), "mkfifo {} failed", path.display());
+}
+
 pub fn copy_tree(from: &Path, to: &Path) {
     assert!(!to.exists(), "{} exists", to.display());
     let status = Command::new("cp")

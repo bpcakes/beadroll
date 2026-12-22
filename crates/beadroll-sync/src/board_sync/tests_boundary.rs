@@ -10,13 +10,13 @@ use beadroll_store::{
     BoardStore, BoardWsLock, ForceMode, ForgetTarget, forget_board, layout, leave_alias,
 };
 use beadroll_test_support::{
-    plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
+    make_fifo, plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
 };
 
 use super::init::attach_created_board_hint;
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, make_fifo,
+    init_sha1_checkout,
 };
 use super::*;
 use crate::error::Error;

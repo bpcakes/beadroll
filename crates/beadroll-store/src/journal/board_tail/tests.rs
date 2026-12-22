@@ -157,13 +157,7 @@ fn repair_board_tail_rejects_symlinks_directories_and_fifos() {
     std::fs::create_dir(&subdir).unwrap();
 
     let fifo = dir.path().join("000005.jsonl");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
+    beadroll_test_support::make_fifo(&fifo);
     for path in [&subdir, &fifo] {
         let err = repair_board_tail(path, &clock, &no_faults).unwrap_err();
         assert_eq!(

@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +8,7 @@ use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardStore, ForceMode, load_board_projection_readonly};
-use beadroll_test_support::{Gate, wait_until};
+use beadroll_test_support::{Gate, git_on_path, git_shim, make_fifo, shell_quoted, wait_until};
 
 use super::write::{is_pre_write_pull_fallback, publish_after_append_for_test};
 use super::{
@@ -18,7 +16,7 @@ use super::{
     mutate_board, plan_thread_status, rekey_board,
 };
 use crate::Error;
-use crate::board_sync::tests_support::{TestDir, detached_settings, open_op};
+use crate::board_sync::tests_support::{TestDir, detached_settings, open_op, with_path};
 use crate::board_sync::{BoardPublication, pull_board};
 
 #[test]
@@ -156,50 +154,27 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
     let (init, setup) = dir.init_tx_board();
 
     let stall_fifo = dir.path().join("stall.fifo");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&stall_fifo)
-            .status()
-            .unwrap()
-            .success()
+    make_fifo(&stall_fifo);
+    let path = git_shim(
+        &dir.path().join("fake-bin"),
+        format!(
+            "#!/bin/sh\n\
+             for arg in \"$@\"; do\n\
+               if [ \"$arg\" = \"--resolve-git-dir\" ]; then\n\
+                 exec 3<> {}\n\
+                 read _ <&3\n\
+                 exit 1\n\
+               fi\n\
+             done\n\
+             exec {} \"$@\"\n",
+            shell_quoted(&stall_fifo),
+            shell_quoted(git_on_path()),
+        ),
     );
-    let fake_bin = dir.path().join("fake-bin");
-    std::fs::create_dir_all(&fake_bin).unwrap();
-    let real_git = std::process::Command::new("which")
-        .arg("git")
-        .output()
-        .unwrap();
-    assert!(real_git.status.success());
-    let real_git_path = String::from_utf8(real_git.stdout)
-        .unwrap()
-        .trim()
-        .to_owned();
-    let wrapper = fake_bin.join("git");
-    let script = format!(
-        "#!/bin/sh\n\
-         for arg in \"$@\"; do\n\
-           if [ \"$arg\" = \"--resolve-git-dir\" ]; then\n\
-             exec 3<> \"{}\"\n\
-             read _ <&3\n\
-             exit 1\n\
-           fi\n\
-         done\n\
-         exec \"{real_git_path}\" \"$@\"\n",
-        stall_fifo.display()
-    );
-    std::fs::write(&wrapper, script).unwrap();
-    let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&wrapper, perms).unwrap();
 
-    let mut stalled_settings = (*detached_settings(&setup.home, &setup.checkout, None)).clone();
-    let cur_path = std::env::var_os("PATH").unwrap_or_default();
-    let mut paths = vec![fake_bin];
-    paths.extend(std::env::split_paths(&cur_path));
-    let joined_path = std::env::join_paths(paths).unwrap();
-    let mut vars = stalled_settings.git.vars().clone();
-    vars.insert(OsString::from("PATH"), joined_path);
-    stalled_settings.git = stalled_settings.git.with_vars(vars).unwrap().with_deadline(
+    let mut stalled_settings =
+        with_path(&detached_settings(&setup.home, &setup.checkout, None), path);
+    stalled_settings.git = stalled_settings.git.with_deadline(
         Deadline::after(Duration::from_millis(150)),
         Arc::new(Cancel::new().unwrap()),
     );

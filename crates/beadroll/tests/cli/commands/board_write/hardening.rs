@@ -295,12 +295,7 @@ fn board_post_rejects_closed_stdin_as_io_and_empty_fifo_as_validation() {
 
     // Unattended named FIFO with no writer does not block in `open(2)` — returns VALIDATION.
     let fifo = root.join("empty.fifo");
-    let mk = Command::new("mkfifo")
-        .env_clear()
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(mk.success());
+    beadroll_test_support::make_fifo(&fifo);
     cli.run([
         "board",
         "post",

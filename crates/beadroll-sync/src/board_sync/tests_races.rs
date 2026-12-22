@@ -408,7 +408,6 @@ fn assert_retained_rejoin_on_mirror_bumps_epoch(
 #[test]
 fn pull_board_with_lock_wait_merges_when_fetch_exceeds_per_lock_budget() {
     let dir = TestDir::new();
-    let root = dir.path();
     let (init_a, join_b, setup_a) = dir.init_board_pair();
     let _ = append_line(&init_a.store, r#"{"v":2,"id":"slow-fetch-event"}"#);
     exchange_board(
@@ -419,20 +418,18 @@ fn pull_board_with_lock_wait_merges_when_fetch_exceeds_per_lock_budget() {
     )
     .unwrap();
 
-    // Pause inside `fetch.fetched` longer than the 40ms per-lock wait budget so a single shared
+    // Take longer in `fetch.fetched` than the 40ms per-lock wait budget so a single shared
     // pre-fetch deadline would have expired before post-fetch `ws.lock`.
-    let gate = Gate::from_path(root.join("slow-fetch-gate"));
-    let fp = gate.at("fetch.fetched");
-    let settings_b_slow = detached_settings(&dir.peer_home(), &setup_a.checkout, Some(&fp));
-    let store_b = BoardStore::open_alias(settings_b_slow, "company").unwrap();
-    let (result, met) = gate.run_and_meet(
-        move || {
-            pull_board_with_lock_wait(&store_b, &mut NoopBoardValidator, Duration::from_millis(40))
-        },
-        || std::thread::sleep(Duration::from_millis(120)),
+    let settings_b_slow = detached_settings(
+        &dir.peer_home(),
+        &setup_a.checkout,
+        Some("fetch.fetched=sleep(120)"),
     );
-    met.expect("pull thread missed fetch.fetched gate");
-    let pulled = result.unwrap();
+    let store_b = BoardStore::open_alias(Arc::clone(&settings_b_slow), "company").unwrap();
+    let pulled =
+        pull_board_with_lock_wait(&store_b, &mut NoopBoardValidator, Duration::from_millis(40))
+            .unwrap();
+    assert_eq!(settings_b_slow.failpoints.hits("fetch.fetched"), 1);
     assert_eq!(pulled.pulled, 1);
     assert!(
         !join_b

@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -10,12 +8,13 @@ use beadroll_store::{
     UncertainPush, forget_board, git_blob_oid_of_path, layout, leave_alias,
 };
 use beadroll_test_support::{
-    git_command, git_on_path, plumbing_in, replace_loose_object, shell_quoted, unpack_objects,
+    git_command, git_on_path, git_shim, plumbing_in, replace_loose_object, shell_quoted,
+    unpack_objects,
 };
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, remote_tip, write_synthetic_uncertain,
+    init_sha1_checkout, remote_tip, with_path, write_synthetic_uncertain,
 };
 use super::*;
 use crate::error::Error;
@@ -340,15 +339,11 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
     // Wrap git so attempt 1 of `fetch` asserts publication-dirty is ALREADY present, prints a
     // retryable fetch-ref lock error, and terminates itself with SIGTERM. If bead retried a
     // signalled fetch, attempt 2 would exit 1 cleanly and clear the fresh marker.
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
     let saw_dirty = root.join("saw-dirty-during-fetch");
     let retried = root.join("signalled-fetch-retried");
     let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
-    let real_git = git_on_path();
-    let shim = bin.join("git");
-    std::fs::write(
-        &shim,
+    let path = git_shim(
+        &root.join("bin"),
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = fetch ]; then\n    \
              if [ -f {} ]; then\n      : > {}\n      echo 'connection refused' >&2\n      exit 1\n    \
@@ -359,21 +354,11 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
             shell_quoted(&retried),
             shell_quoted(&dirty_path),
             shell_quoted(&saw_dirty),
-            shell_quoted(&real_git),
+            shell_quoted(git_on_path()),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
-    let mut shim_settings = (*detached_settings(&setup.home, &setup.checkout, None)).clone();
-    let mut vars = shim_settings.git.vars().clone();
-    let mut path_val = OsString::from(bin.as_os_str());
-    path_val.push(":");
-    if let Some(cur) = vars.get(std::ffi::OsStr::new("PATH")) {
-        path_val.push(cur);
-    }
-    vars.insert(OsString::from("PATH"), path_val);
-    shim_settings.git = shim_settings.git.with_vars(vars).unwrap();
+    let shim_settings = with_path(&detached_settings(&setup.home, &setup.checkout, None), path);
     let shim_store = BoardStore::open_alias(Arc::new(shim_settings), "company").unwrap();
     let sig_err = pull_board(&shim_store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(sig_err, Error::RemoteUnreachable(_)), "{sig_err}");

@@ -1,14 +1,13 @@
-use std::ffi::OsString;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::sync::Arc;
 
 use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, Settings, layout};
-use beadroll_test_support::{git_on_path, shell_quoted, skipped_as_root};
+use beadroll_test_support::{git_on_path, git_shim, shell_quoted, skipped_as_root};
 
 use super::merge::{path_absent, read_if_present, regular_file_present};
-use super::tests_support::{TestDir, append_line, detached_settings};
+use super::tests_support::{TestDir, append_line, detached_settings, with_path};
 use super::*;
 use crate::error::Error;
 
@@ -18,28 +17,15 @@ fn settings_with_git_shim(
     bin_dir: &Path,
     fetch_body: &str,
 ) -> Arc<Settings> {
-    std::fs::create_dir_all(bin_dir).unwrap();
-    let shim = bin_dir.join("git");
-    std::fs::write(
-        &shim,
+    let path = git_shim(
+        bin_dir,
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = fetch ]; then\n{fetch_body}\n  fi\n\
              done\nexec {} \"$@\"\n",
             shell_quoted(git_on_path()),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut settings = (*detached_settings(home, checkout, None)).clone();
-    let mut vars = settings.git.vars().clone();
-    let mut pv = OsString::from(bin_dir.as_os_str());
-    pv.push(":");
-    if let Some(cur) = vars.get(std::ffi::OsStr::new("PATH")) {
-        pv.push(cur);
-    }
-    vars.insert(OsString::from("PATH"), pv);
-    settings.git = settings.git.with_vars(vars).unwrap();
-    Arc::new(settings)
+    );
+    Arc::new(with_path(&detached_settings(home, checkout, None), path))
 }
 
 #[test]

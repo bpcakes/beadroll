@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use beadroll_core::board::{
     BOARD_KIND_CURRENT, BoardOp, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_THREAD_KIND,
@@ -14,7 +12,6 @@ use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, Env, ObjectFormat, Oid};
 use beadroll_store::{
     BoardBinding, BoardStore, ForceMode, PublishedState, SetDefault, Settings, UncertainPush,
-    hex_token,
 };
 use beadroll_test_support::git_command;
 
@@ -22,9 +19,7 @@ use super::{
     BoardInitOutcome, BoardInitRequest, BoardJoinOutcome, BoardJoinRequest, init_board, join_board,
 };
 
-static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
-
-pub(crate) struct TestDir(PathBuf);
+pub(crate) struct TestDir(tempfile::TempDir);
 
 pub(crate) struct BoardSetup {
     pub(crate) remote: PathBuf,
@@ -67,19 +62,11 @@ impl BoardSetup {
 
 impl TestDir {
     pub(crate) fn new() -> Self {
-        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "beadroll-board-sync-{}-{seq}-{}",
-            std::process::id(),
-            hex_token(8)
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(tempfile::tempdir().unwrap())
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 
     fn board_setup(&self, home_name: &str) -> BoardSetup {
@@ -114,12 +101,6 @@ impl TestDir {
     pub(crate) fn init_tx_board(&self) -> (BoardInitOutcome, BoardSetup) {
         let setup = self.tx_board_setup("home");
         (setup.init(), setup)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -223,9 +204,12 @@ pub(crate) fn init_sha1_checkout(dir: &Path) -> PathBuf {
     checkout
 }
 
-pub(super) fn make_fifo(path: &Path) {
-    let status = Command::new("mkfifo").arg(path).status().unwrap();
-    assert!(status.success(), "mkfifo failed for {}", path.display());
+pub(crate) fn with_path(settings: &Settings, path: OsString) -> Settings {
+    let mut settings = settings.clone();
+    let mut vars = settings.git.vars().clone();
+    vars.insert(OsString::from("PATH"), path);
+    settings.git = settings.git.with_vars(vars).unwrap();
+    settings
 }
 
 pub(super) fn append_line(store: &BoardStore, line: &str) -> PathBuf {

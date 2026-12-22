@@ -561,13 +561,7 @@ mod tests {
         ));
 
         let fifo = dir.path().join("fifo.lock");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
+        beadroll_test_support::make_fifo(&fifo);
         assert!(matches!(
             LockedFile::open_until(
                 &fifo,
