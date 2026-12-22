@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::edges::Target;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
-use crate::op::OpName;
+use crate::op::{OpName, PROVISIONAL};
 use crate::text::str_of;
 use crate::time::event_time;
 
@@ -215,7 +215,7 @@ impl ReleasedOffline {
             .with("agent", self.claim.agent.as_deref())
             .with("thread", self.claim.thread.as_deref())
             .with("since", self.claim.since())
-            .with("mode", "offline")
+            .with("mode", PROVISIONAL)
             .with_some("where", self.claim.where_.as_deref().cloned())
             .with("ended", self.ended())
             .with("ended_by", &*self.ended_by)

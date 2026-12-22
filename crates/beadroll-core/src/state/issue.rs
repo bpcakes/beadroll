@@ -15,7 +15,7 @@ use super::register::{Registers, StatusEntry};
 use super::small::{IdSet, VecMap};
 use super::texts::{Texts, is_text};
 use super::tips::IssueWork;
-use crate::event::Field;
+use crate::event::{Field, issue_type};
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::op::IntegerField;
@@ -80,7 +80,7 @@ impl Stamps {
 fn default(field: Field) -> Option<&'static Value> {
     static TITLE: LazyLock<Value> = LazyLock::new(|| Value::from(""));
     static PRIORITY: LazyLock<Value> = LazyLock::new(|| Value::from(2));
-    static ISSUE_TYPE: LazyLock<Value> = LazyLock::new(|| Value::from("task"));
+    static ISSUE_TYPE: LazyLock<Value> = LazyLock::new(|| Value::from(issue_type::TASK));
     match field {
         Field::Title => Some(&TITLE),
         Field::Priority => Some(&PRIORITY),
@@ -208,6 +208,10 @@ impl Issue {
 
     pub fn issue_type(&self) -> &str {
         self.text(Field::IssueType)
+    }
+
+    pub fn is_epic(&self) -> bool {
+        self.issue_type() == issue_type::EPIC
     }
 
     pub fn priority(&self) -> IntegerField {

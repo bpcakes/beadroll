@@ -17,6 +17,7 @@ mod import_lines;
 mod lint_exemptions;
 mod markdown;
 mod modes_read_as_flags;
+mod named_values;
 mod pathless_errors;
 mod product;
 mod raw_bead_commands;

@@ -27,6 +27,13 @@ pub mod status {
     pub const TOMBSTONE: &str = "tombstone";
 }
 
+pub mod issue_type {
+    pub const TASK: &str = "task";
+    pub const BUG: &str = "bug";
+    pub const FEATURE: &str = "feature";
+    pub const EPIC: &str = "epic";
+}
+
 pub const STATUSES: [&str; 6] = [
     status::OPEN,
     status::IN_PROGRESS,

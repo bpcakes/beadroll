@@ -1,3 +1,5 @@
+use beadroll_core::event::status;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
     Plain,
@@ -23,11 +25,11 @@ pub(crate) enum Tone {
 impl Tone {
     pub(crate) fn of_status(status: &str) -> Tone {
         match status {
-            "closed" => Tone::Done,
-            "in_progress" => Tone::Active,
-            "blocked" => Tone::Held,
-            "deferred" => Tone::Deferred,
-            "tombstone" => Tone::Gone,
+            status::CLOSED => Tone::Done,
+            status::IN_PROGRESS => Tone::Active,
+            status::BLOCKED => Tone::Held,
+            status::DEFERRED => Tone::Deferred,
+            status::TOMBSTONE => Tone::Gone,
             _ => Tone::Plain,
         }
     }

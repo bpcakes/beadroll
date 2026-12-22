@@ -86,10 +86,10 @@ pub(crate) fn build_context(
     let mut epic_uids: Vec<EventId> = neighborhood
         .ancestors
         .iter()
-        .filter(|a| a.issue_type() == "epic")
+        .filter(|a| a.is_epic())
         .map(|a| a.uid())
         .collect();
-    let own_epic = !st.is_done(issue) && issue.issue_type() == "epic";
+    let own_epic = !st.is_done(issue) && issue.is_epic();
     if own_epic && !epic_uids.contains(&issue.uid()) {
         epic_uids.push(issue.uid());
     }

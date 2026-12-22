@@ -72,7 +72,7 @@ impl State {
         let held = (self.issues().enumerate())
             .map(|(at, issue)| {
                 flag(&own, at)
-                    || issue.issue_type() == "epic"
+                    || issue.is_epic()
                         && (self.children(issue.uid()).iter()).any(|child| {
                             self.issues
                                 .get_index_of(child)
@@ -121,7 +121,7 @@ impl State {
     }
 
     fn waits_for_children(&self, issue: &Issue) -> bool {
-        issue.issue_type() == "epic"
+        issue.is_epic()
             && (self.children(issue.uid()).iter())
                 .any(|child| self.issue(*child).is_some_and(|child| !self.is_done(child)))
     }

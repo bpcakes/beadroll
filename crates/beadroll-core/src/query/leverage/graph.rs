@@ -78,7 +78,7 @@ pub(super) fn build_relay_edges(state: &State) -> RelayEdges<'_> {
         let Some(r_p) = relay_of[p_at] else {
             continue;
         };
-        let is_epic = active[p_at].issue_type() == "epic";
+        let is_epic = active[p_at].is_epic();
         for &c_at in children {
             edges[r_p].push(c_at);
             if let Some(r_c) = relay_of[c_at] {
@@ -141,7 +141,7 @@ fn compute_unblocks_now(
     let mut unblocks_now = vec![0usize; real_count];
     for (v_at, issue) in active.iter().enumerate() {
         let mut summary = scc_summary[dag.assigned()[v_at]];
-        if issue.issue_type() == "epic" {
+        if issue.is_epic() {
             for &c_at in &active_children[v_at] {
                 summary = summary.merge(BlockerSummary::Sole(c_at));
             }

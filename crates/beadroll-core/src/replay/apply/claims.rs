@@ -4,7 +4,7 @@ use super::{CLAIM_GENERATION_EXHAUSTED, Ctx, Held};
 use crate::event::{Field, status};
 use crate::id::EventId;
 use crate::json::Value;
-use crate::op::{Claiming, Ending, IntegerField, OpName};
+use crate::op::{CONFIRMED, Claiming, Ending, IntegerField, OpName};
 use crate::state::{
     Claim, ClaimEnding, EndedClaim, Issue, LostClaim, PlacedTip, Provisional, ReleasedOffline,
     ReopenNote, Target, ValueField, actor_of,
@@ -64,7 +64,7 @@ pub(super) fn claim(
                 issue.work.update_provisional(c.eid, update);
             }
             if c.claim.is_none() {
-                c.write_status(issue, "in_progress", None, &[]);
+                c.write_status(issue, status::IN_PROGRESS, None, &[]);
             }
         }
     } else if c.claim.is_none() || takes_over(c.claim, claiming) {
@@ -92,7 +92,7 @@ pub(super) fn claim(
         issue.claim_generation = given.filter(|given| *given > next).unwrap_or(next);
         let mode = (claiming.mode.as_deref())
             .filter(|m| !m.is_empty())
-            .unwrap_or("online");
+            .unwrap_or(CONFIRMED);
         issue.claim = Some(Box::new(Claim {
             id: c.eid,
             owner: c.name(who),
@@ -105,7 +105,7 @@ pub(super) fn claim(
             assignee_before,
         }));
         issue.work.start_confirmed(c.eid, tip);
-        c.write_status(issue, "in_progress", None, &[]);
+        c.write_status(issue, status::IN_PROGRESS, None, &[]);
         c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
     } else if c.claim.is_some_and(|held| !held.owns_work()) {
         let held_by =
@@ -158,7 +158,7 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
         let tip = issue.work.take_confirmed();
         end_claim(c, issue, ClaimEnding::Release, ending.reason.as_deref());
         issue.work.release_confirmed(c.eid, held.id, owner, tip);
-        c.write_status(issue, "open", None, &[held.id]);
+        c.write_status(issue, status::OPEN, None, &[held.id]);
         c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     } else if issue.provisional_claims.iter().any(|p| *p.owner == *c.who) {
         let (released, kept) = (std::mem::take(&mut issue.provisional_claims).into_iter())
@@ -199,7 +199,7 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
                 c.k,
             );
             if issue.provisional_claims.is_empty() {
-                c.write_status(issue, "open", None, &[]);
+                c.write_status(issue, status::OPEN, None, &[]);
             }
         }
     } else {
@@ -260,7 +260,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
 }
 
 pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
-    c.write_status(issue, "open", None, &[]);
+    c.write_status(issue, status::OPEN, None, &[]);
     issue.closed_on = None;
     issue.work.clear_on_reopen(|id| c.k.saw_at(c.at, id));
     issue

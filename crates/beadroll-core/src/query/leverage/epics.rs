@@ -122,8 +122,7 @@ pub(super) fn compute_epics_excluding(
         .iter()
         .copied()
         .filter(|issue| {
-            issue.issue_type() == "epic"
-                && scope.is_none_or(|allowed| allowed.contains(&issue.uid()))
+            issue.is_epic() && scope.is_none_or(|allowed| allowed.contains(&issue.uid()))
         })
         .collect();
     let mut epics = compute_epics_for_excluding(state, &active_epics, readiness, excluded);
