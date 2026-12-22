@@ -5,8 +5,7 @@ use beadroll_test_support::{Json, Sandbox, json_find};
 use super::board_fixture::BoardCli;
 
 fn query_board(sandbox: &Sandbox) -> (BoardCli<'_>, String) {
-    let cli = BoardCli::in_root(sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "team", "msg");
+    let (cli, _) = BoardCli::with_board(sandbox, "board", "team");
     let post = cli.expect_json([
         "board",
         "post",

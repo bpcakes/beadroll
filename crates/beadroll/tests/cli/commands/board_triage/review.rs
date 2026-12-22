@@ -11,8 +11,7 @@ fn check_read_only(tty: &mut Terminal) {
 #[test]
 fn overlapping_requests_show_a_standalone_asks_question_but_cannot_be_answered_together() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = json_id(&cli.expect_json(["board", "post", "qa", "Release notes", "--as", "alice"]));
     cli.expect_json([
         "board",
@@ -65,8 +64,7 @@ fn overlapping_requests_show_a_standalone_asks_question_but_cannot_be_answered_t
 #[test]
 fn registry_changes_between_items_offer_refresh_before_enabling_a_new_confirmation() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
     question(&cli);
     question(&cli);
     let tip = remote_ref_oid(&remote);
@@ -154,8 +152,7 @@ fn refresh_rereads_the_checkout_project_before_enabling_a_reply() {
 #[test]
 fn normalized_read_identities_must_pass_write_validation_before_confirmation() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
     question(&cli);
     let tip = remote_ref_oid(&remote);
     let actor = cli
@@ -185,8 +182,7 @@ fn normalized_read_identities_must_pass_write_validation_before_confirmation() {
 fn requests_on_closed_threads_explain_the_status_and_how_to_reopen() {
     for (operation, status) in [("resolve", "resolved"), ("archive", "archived")] {
         let sandbox = crate::sandbox();
-        let cli = BoardCli::in_root(&sandbox, sandbox.root());
-        let remote = cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+        let (cli, remote) = BoardCli::with_board(&sandbox, "remote", "ops");
         let tid =
             json_id(&cli.expect_json(["board", "post", "qa", "Read the report", "--as", "alice"]));
         cli.expect_json(["board", operation, &tid, "Already sent", "--as", "alice"]);

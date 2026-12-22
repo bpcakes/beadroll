@@ -1,4 +1,4 @@
-use beadroll_test_support::git;
+use beadroll_test_support::{git, path_text};
 
 use super::*;
 
@@ -18,8 +18,7 @@ fn a_rebind_after_refresh_cannot_acknowledge_a_request_on_the_new_remote() {
         ],
         Some(sandbox.root()),
     );
-    let other = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
-    other.expect_json(["board", "join", path_text(&mirror), "--alias", "team"]);
+    let (other, _) = cli.join_peer(&mirror, "team");
     other.expect_json([
         "board", "escalate", &id, "--kind", "approval", "--as", "alice",
     ]);

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Gate, Machine, path_text, wait_until};
+use beadroll_test_support::{Gate, Machine, wait_until};
 
 use super::queue::routine;
 use super::*;
@@ -29,8 +29,7 @@ pub(super) fn paused_snooze(
 #[test]
 fn ack_reviews_the_exact_reply_and_handoff_before_sending_once() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     let id = routine(&cli);
     let mut tty = Terminal::start(triage(&cli, &[]), None);
     assert!(tty.until(MENU).contains("reply · ack · snooze 30m"));
@@ -92,8 +91,7 @@ fn ack_reviews_the_exact_reply_and_handoff_before_sending_once() {
 #[test]
 fn approvals_prior_decisions_and_structured_fyis_allow_snooze_but_never_ack() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "board", "ops");
     let post = |kind| {
         json_id(&cli.expect_json([
             "board",
@@ -140,8 +138,7 @@ fn approvals_prior_decisions_and_structured_fyis_allow_snooze_but_never_ack() {
 #[test]
 fn a_pasted_snooze_cannot_defer_the_next_unseen_request() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     routine(&cli);
     routine(&cli);
     let mut tty = Terminal::start(triage(&cli, &[]), None);
@@ -156,8 +153,7 @@ fn a_pasted_snooze_cannot_defer_the_next_unseen_request() {
 #[test]
 fn a_local_snooze_advances_to_the_next_request_without_answering_or_reading() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let first = cli.init_named_board(sandbox.root(), "first", "ops", "msg");
+    let (cli, first) = BoardCli::with_board(&sandbox, "first", "ops");
     let id = question(&cli);
     let second = cli.init_named_board(sandbox.root(), "second", "other", "msg");
     cli.expect_json([
@@ -222,8 +218,7 @@ fn a_local_snooze_advances_to_the_next_request_without_answering_or_reading() {
 #[test]
 fn local_and_stale_reviews_never_acknowledge_or_snooze() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "board", "ops");
     let id = routine(&cli);
     let tip = remote_ref_oid(&remote);
     let stale = pinned_triage(&cli, &machine, "fetch.result=error(REMOTE_UNREACHABLE)");
@@ -269,11 +264,9 @@ fn reject_changed_request(command: Command, action: &str, change: impl FnOnce())
 #[test]
 fn both_actions_refresh_and_refuse_changed_remote_context() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "board", "ops");
     let id = routine(&cli);
-    let writer = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
-    writer.expect_json(["board", "join", path_text(&remote), "--alias", "ops"]);
+    let (writer, _) = cli.join_peer(&remote, "ops");
     for action in ["snooze", "ack"] {
         reject_changed_request(triage(&cli, &[]), action, || {
             writer.expect_json([
@@ -294,8 +287,7 @@ fn both_actions_refresh_and_refuse_changed_remote_context() {
 #[test]
 fn an_overlapping_request_expires_the_review_before_snoozing() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     let id = routine(&cli);
     reject_changed_request(triage(&cli, &[]), "snooze", || {
         cli.expect_json([
@@ -353,8 +345,7 @@ fn both_actions_recheck_the_project_while_the_request_is_on_screen() {
 #[test]
 fn a_failed_snooze_refresh_cannot_hide_a_cached_request() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     routine(&cli);
     let cmd = pinned_triage(
         &cli,
@@ -372,8 +363,7 @@ fn a_failed_snooze_refresh_cannot_hide_a_cached_request() {
 #[test]
 fn ack_reports_a_local_receipt_and_stops_when_publication_fails() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, remote) = BoardCli::with_board(&sandbox, "board", "ops");
     let ids = [routine(&cli), routine(&cli)];
     let tip = remote_ref_oid(&remote);
     let mut tty = Terminal::start(triage(&cli, &[]), None);
@@ -394,8 +384,7 @@ fn ack_reports_a_local_receipt_and_stops_when_publication_fails() {
 #[test]
 fn snooze_rechecks_registry_selection_under_the_store_lock() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     routine(&cli);
     let gate = Gate::new(&sandbox, "snooze-check");
     let mut tty = paused_snooze(&cli, &machine, &gate, "snooze.before-lock");
@@ -411,8 +400,7 @@ fn snooze_keeps_the_registry_selected_through_the_local_write() {
     use rustix::fs::{FlockOperation, flock};
 
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     routine(&cli);
     let gate = Gate::new(&sandbox, "snooze-write");
     let mut tty = paused_snooze(&cli, &machine, &gate, "atomic-written:snoozes.json");
@@ -428,8 +416,7 @@ fn snooze_keeps_the_registry_selected_through_the_local_write() {
 #[test]
 fn ack_refuses_a_request_that_was_answered_while_confirming() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     let id = routine(&cli);
     let mut tty = Terminal::start(triage(&cli, &[]), None);
     tty.until(MENU);
@@ -447,10 +434,8 @@ fn a_fork_warning_survives_a_snooze_refused_after_refresh() {
     use beadroll_test_support::board::rewrite_board_segments;
 
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    let remote = cli.init_named_board(sandbox.root(), "board", "ops", "msg");
-    let writer = BoardCli::in_root(&sandbox, &sandbox.root().join("peer"));
-    let joined = writer.expect_json(["board", "join", path_text(&remote), "--alias", "ops"]);
+    let (cli, remote) = BoardCli::with_board(&sandbox, "board", "ops");
+    let (writer, joined) = cli.join_peer(&remote, "ops");
     let replica = joined["replica"].as_str().unwrap();
     routine(&writer);
     let segment = store_dir_for(&writer.home, "ops")

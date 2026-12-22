@@ -10,8 +10,7 @@ const REF: &str = "team/01a1498a-18af-7aca-88bf-3c1e02664c46";
 #[test]
 fn detached_links_are_exact_visible_and_retractable() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let post = cli.expect_json([
         "board",
         "post",
@@ -80,8 +79,7 @@ fn detached_links_are_exact_visible_and_retractable() {
 #[test]
 fn only_explicit_identifiers_are_accepted_in_scripts() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let post = [
         "board",
         "post",

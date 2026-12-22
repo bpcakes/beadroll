@@ -38,6 +38,28 @@ impl<'a> BoardCli<'a> {
         cli
     }
 
+    #[track_caller]
+    pub(super) fn with_board(sandbox: &'a Sandbox, name: &str, alias: &str) -> (Self, PathBuf) {
+        let cli = Self::in_root(sandbox, sandbox.root());
+        let remote = cli.init_named_board(sandbox.root(), name, alias, "msg");
+        (cli, remote)
+    }
+
+    #[track_caller]
+    pub(super) fn join_team_peer(&self) -> Self {
+        self.join_peer(&self.sandbox.root().join("board.git"), "team")
+            .0
+    }
+
+    #[track_caller]
+    pub(super) fn join_peer(&self, remote: &Path, alias: &str) -> (Self, Json) {
+        let root = self.sandbox.root().join("peer");
+        std::fs::create_dir(&root).expect("a board peer needs a fresh directory");
+        let peer = Self::in_root(self.sandbox, &root);
+        let joined = peer.expect_json(["board", "join", path_text(remote), "--alias", alias]);
+        (peer, joined)
+    }
+
     pub(super) fn cmd(
         &self,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
@@ -88,6 +110,7 @@ impl<'a> BoardCli<'a> {
             .to_owned()
     }
 
+    #[track_caller]
     pub(super) fn init_named_board(
         &self,
         root: &Path,

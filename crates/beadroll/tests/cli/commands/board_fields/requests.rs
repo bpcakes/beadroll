@@ -142,8 +142,7 @@ fn a_reciprocal_reply_has_separate_explicit_and_automatic_requests_until_retract
 #[test]
 fn request_tokens_distinguish_sessions_even_for_an_explicit_shared_handle() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "team", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "team");
     cli.expect_json([
         "board",
         "post",
@@ -265,8 +264,7 @@ fn rejoining_a_retained_alias_rekeying_and_rebinding_each_expire_reviews() {
 #[test]
 fn identical_request_ids_are_bound_to_the_selected_board_and_transitive_history() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "team", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "team");
     cli.init_named_board(sandbox.root(), "second", "other", "msg");
     cli.expect_json([
         "board",

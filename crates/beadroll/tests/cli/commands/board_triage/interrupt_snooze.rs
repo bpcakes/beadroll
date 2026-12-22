@@ -8,8 +8,7 @@ use super::*;
 #[test]
 fn interrupting_before_snooze_rename_keeps_existing_reminders_intact() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     let hidden = question(&cli);
     cli.expect_json(["board", "snooze", &hidden, "--as", "bob", "--for", "1h"]);
     let active = routine(&cli);
@@ -29,8 +28,7 @@ fn interrupting_before_snooze_rename_keeps_existing_reminders_intact() {
 #[test]
 fn interrupting_after_snooze_rename_reports_the_saved_reminder_once() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "board", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "board", "ops");
     let id = routine(&cli);
     let gate = Gate::new(&sandbox, "snooze-renamed");
     let mut tty = paused_snooze(&cli, &machine, &gate, "atomic-written:snoozes.json");

@@ -16,8 +16,7 @@ fn resized(cli: &BoardCli<'_>, width: u16, height: u16) -> Terminal {
 #[test]
 fn a_prompt_must_leave_at_least_one_visible_row_of_content() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let mut tty = resized(&cli, 47, 3);
     let text = tty.until("needs at least 4 rows");
@@ -40,8 +39,7 @@ fn a_prompt_must_leave_at_least_one_visible_row_of_content() {
 #[test]
 fn the_complete_choice_menu_and_the_last_page_fit_a_narrow_terminal() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let mut tty = resized(&cli, 20, 90);
     let whole = tty.until(MENU);
@@ -71,8 +69,7 @@ fn the_complete_choice_menu_and_the_last_page_fit_a_narrow_terminal() {
 #[test]
 fn back_leaves_a_long_discussion_at_the_same_actionable_request() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let tid = question(&cli);
     let discussion = format!("{}End of discussion", "More context\n".repeat(90));
     cli.expect_json(["board", "reply", &tid, &discussion, "--as", "dana"]);
@@ -103,8 +100,7 @@ fn back_leaves_a_long_discussion_at_the_same_actionable_request() {
 #[test]
 fn message_tabs_expand_at_display_cell_stops_without_passing_terminal_controls() {
     let sandbox = crate::sandbox();
-    let cli = BoardCli::in_root(&sandbox, sandbox.root());
-    cli.init_named_board(sandbox.root(), "remote", "ops", "msg");
+    let (cli, _) = BoardCli::with_board(&sandbox, "remote", "ops");
     let body = "Review this\n\tfn safe()\n\n界\tb\t\x1b[31m\u{202e}";
     cli.expect_json(["board", "post", "qa", body, "--ask", "bob", "--as", "alice"]);
     let mut tty = Terminal::start(triage(&cli, &["--local"]), None);

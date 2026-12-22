@@ -1,6 +1,6 @@
 mod guard;
 
-use beadroll_test_support::{Gate, Json, Sandbox, json_find, parse_json, path_text};
+use beadroll_test_support::{Gate, Json, Sandbox, json_find, parse_json};
 
 use super::super::board_hook::cursor_entries;
 use super::{BoardCli, init_board_env};
@@ -348,19 +348,12 @@ fn ack_requires_a_thread_and_only_accepts_a_review_token_and_identity_options() 
     assert!(!cli.home.exists());
 }
 
-fn peer<'s>(sandbox: &'s Sandbox) -> BoardCli<'s> {
-    let cli = BoardCli::in_root(sandbox, &sandbox.root().join("peer"));
-    let remote = sandbox.root().join("board.git");
-    cli.expect_json(["board", "join", path_text(&remote), "--alias", "team"]);
-    cli
-}
-
 #[test]
 fn a_concurrent_unseen_ask_survives_the_receipt_and_only_the_observed_ask_returns() {
     let (sandbox, machine) = crate::fresh_this_build_machine("ack-race");
     let cli = board(&sandbox);
     let id = request(&cli, "bob");
-    let other = peer(&sandbox);
+    let other = cli.join_team_peer();
     let gate = Gate::new(&sandbox, "after-local-receipt");
     let (run, later) = gate.run_at(
         "board.after-append",
@@ -380,7 +373,7 @@ fn two_replicas_can_send_concurrent_receipts_but_a_local_retry_adds_nothing() {
     let (sandbox, machine) = crate::fresh_this_build_machine("ack-pair");
     let cli = board(&sandbox);
     let id = request(&cli, "bob");
-    let other = peer(&sandbox);
+    let other = cli.join_team_peer();
     let gate = Gate::new(&sandbox, "after-local-receipt");
     let (run, second) = gate.run_at(
         "board.after-append",
