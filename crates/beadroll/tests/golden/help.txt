@@ -28,10 +28,11 @@ Do work     claim ID...                 take ownership (or: update ID --status
             set-state ID DIM=VALUE [-r REASON]
                                         set or clear an exclusive dimension
                                         label (dim:value)
-            close ID -r REASON          finish: ends your claim and publishes at
+            close ID [-r REASON]        finish: ends your claim and publishes at
                                         once
             duplicate ID --of CANON   supersede OLD --with NEW
-            release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
+            release ID   takeover ID -r REASON   reopen ID
+              delete ID [-r REASON]
 Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID]
               [-l LABEL]
             create TITLE --external-ref KEY --if-absent
@@ -123,13 +124,13 @@ Do work
   set-state ID DIM=VALUE [-r REASON]
     set or clear an exclusive dimension
     label (dim:value)
-  close ID -r REASON
+  close ID [-r REASON]
     finish: ends your claim and
     publishes at once
   duplicate ID --of CANON
     supersede OLD --with NEW
   release ID   takeover ID -r REASON
-    reopen ID   delete ID -r REASON
+    reopen ID   delete ID [-r REASON]
 Shape work
   create TITLE [-t TYPE] [-p 0-4]
     [--parent P] [--deps blocks:ID]
@@ -220,9 +221,9 @@ Do work     claim ID...                 take ownership (or: update ID --status i
             update ID [--title T] [--notes N] [--add-label L] [--parent P] [--status S]
             set-state ID DIM=VALUE [-r REASON]
                                         set or clear an exclusive dimension label (dim:value)
-            close ID -r REASON          finish: ends your claim and publishes at once
+            close ID [-r REASON]        finish: ends your claim and publishes at once
             duplicate ID --of CANON   supersede OLD --with NEW
-            release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
+            release ID   takeover ID -r REASON   reopen ID   delete ID [-r REASON]
 Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID] [-l LABEL]
             create TITLE --external-ref KEY --if-absent
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
