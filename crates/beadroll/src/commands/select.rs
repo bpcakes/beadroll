@@ -256,7 +256,10 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
 fn claim_matches(issue: &Issue, filter: &ClaimFilter) -> bool {
     match filter {
         ClaimFilter::Any => true,
-        ClaimFilter::Mine(me) => issue.active_holders().any(|h| me.is(h.owner)),
+        ClaimFilter::Mine(me) => match issue.claim() {
+            Some(confirmed) => me.is(&confirmed.owner),
+            None => issue.active_holders().any(|h| me.is(h.owner)),
+        },
         ClaimFilter::Unclaimed => !issue.is_held(),
     }
 }
