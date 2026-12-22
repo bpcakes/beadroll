@@ -102,6 +102,20 @@ pub(super) fn usage_error(
     }
 }
 
+/// `bead board help post` asks for what `bead help board post` shows.
+pub(super) fn help_asked_beneath(error: &clap::Error, args: &[OsString]) -> Option<Vec<OsString>> {
+    let Some(ContextValue::String(unknown)) = error.get(ContextKind::InvalidSubcommand) else {
+        return None;
+    };
+    let at = args.iter().position(|arg| arg == "help")?;
+    if unknown != "help" || at == 0 {
+        return None;
+    }
+    let mut asked = args.to_vec();
+    asked[..=at].rotate_right(1);
+    Some(asked)
+}
+
 fn invalid_arg_flag(error: &clap::Error) -> Option<&str> {
     if error.kind() != ErrorKind::UnknownArgument {
         return None;

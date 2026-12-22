@@ -17,7 +17,8 @@ pub(crate) use globals::Globals;
 use globals::{global_arg, globals_from, scan_fallback_in};
 pub(super) use prefixes::find_subcommand_mut_path;
 use prefixes::{
-    LongOwner, command_longs, help_arg, root_longs, unambiguous_prefixes, usage, usage_error,
+    LongOwner, command_longs, help_arg, help_asked_beneath, root_longs, unambiguous_prefixes,
+    usage, usage_error,
 };
 
 use super::layout::lay_out_lines;
@@ -399,6 +400,9 @@ pub(super) fn parse_with(commands: &'static [CommandSpec], args: &[OsString]) ->
     let matches = match root.try_get_matches_from_mut(&argv) {
         Ok(matches) => matches,
         Err(strict_err) => {
+            if let Some(asked) = help_asked_beneath(&strict_err, args) {
+                return parse_with(commands, &asked);
+            }
             let kind = strict_err.kind();
             let (page, globals) = scan_fallback_in(commands, args, kind);
             if kind == ErrorKind::DisplayHelp {

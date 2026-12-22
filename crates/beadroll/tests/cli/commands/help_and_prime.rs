@@ -45,6 +45,37 @@ fn help_command_shows_one_commands_usage() {
 }
 
 #[test]
+fn help_reaches_a_commands_word_forms_and_the_board_from_either_side() {
+    let (_sandbox, a) = set_up();
+    let dep = ["add", "remove", "rm", "list", "tree", "cycles"].map(|form| ("dep", form));
+    let comments = ["add", "list"].map(|form| ("comments", form));
+    for (command, form) in dep.into_iter().chain(comments) {
+        let page = a.run([command, form, "--help"]);
+        page.assert_ok();
+        let helped = a.run(["help", command, form]);
+        helped.assert_ok();
+        assert_eq!(helped.stdout, page.stdout, "help {command} {form}");
+    }
+    for (asked, page) in [
+        (
+            &["board", "help", "post"][..],
+            &["board", "post", "--help"][..],
+        ),
+        (&["board", "help"], &["board", "--help"]),
+    ] {
+        let helped = a.run(asked);
+        helped.assert_ok();
+        assert_eq!(helped.stdout, a.run(page).stdout, "{asked:?}");
+    }
+    for unknown in [
+        &["board", "help", "nonsense"][..],
+        &["help", "dep", "nonsense"],
+    ] {
+        a.run_json(unknown).assert_error_code("USAGE");
+    }
+}
+
+#[test]
 fn a_misspelled_command_suggests_the_nearest_command() {
     let (_sandbox, a) = set_up();
     let refused = a.run_json(["lisst"]);

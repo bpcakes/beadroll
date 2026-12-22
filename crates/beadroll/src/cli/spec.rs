@@ -31,6 +31,7 @@ pub(crate) struct CommandSpec {
     json_help: Option<&'static str>,
     pub(crate) args: &'static [ArgSpec],
     pub(crate) subcommands: &'static [CommandSpec],
+    pub(crate) forms: &'static [&'static str],
     pub(crate) required_groups: &'static [&'static str],
     pub(crate) bare_action: BareAction,
     pub(crate) epilog: Option<&'static [Block<'static>]>,
@@ -62,6 +63,7 @@ pub(crate) const fn command(
         json_help: None,
         args,
         subcommands: &[],
+        forms: &[],
         required_groups: &[],
         bare_action: BareAction::Run,
         epilog: None,
@@ -93,6 +95,12 @@ impl CommandSpec {
 
     pub(crate) const fn subcommands(mut self, children: &'static [CommandSpec]) -> CommandSpec {
         self.subcommands = children;
+        self
+    }
+
+    /// First words the command reads itself, which `bead help` accepts after its name.
+    const fn forms(mut self, words: &'static [&'static str]) -> CommandSpec {
+        self.forms = words;
         self
     }
 
@@ -259,12 +267,14 @@ pub(crate) const COMMANDS: [CommandSpec; 44] = [
         "dependencies between issues: add, remove, list, tree, cycles",
         DEP,
     )
+    .forms(&["add", "remove", "rm", "list", "tree", "cycles"])
     .epilog(texts::DEP_EPILOG),
     workspace(
         WorkspaceCommand::Comments,
         "read an issue's comments, or `comments add ID TEXT` to record one",
         COMMENTS,
     )
+    .forms(&["add", "list"])
     .epilog(texts::COMMENTS_EPILOG),
     workspace(
         WorkspaceCommand::Conflicts,
