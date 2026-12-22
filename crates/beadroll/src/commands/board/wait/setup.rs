@@ -9,12 +9,11 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::{
-    BoardBinding, BoardIdentityMode, BoardRegistry, RegistryEntry,
-    load_board_snapshot_with_anchor_readonly,
+    BoardBinding, BoardIdentityMode, BoardRegistry, load_board_snapshot_with_anchor_readonly,
 };
 
 use super::poll::{
-    BackoffKind, BoardPollOutcome, PollContext, PollTracker, check_wait_limits,
+    BackoffKind, BoardPollOutcome, PollContext, PollTracker, WaitBoardTarget, check_wait_limits,
     is_fatal_limit_error, open_board_with_limits, poll_boards_parallel,
 };
 use crate::commands::Failure;
@@ -25,12 +24,6 @@ use crate::commands::board::{
     BoardContext, BoardScope, BoardSelect, Freshness, PullMode, SkippedBoard, WaitArgs, WaitTarget,
     derive_identity_with_deadline, display_thread_id, select_board,
 };
-
-pub(super) struct WaitBoardTarget {
-    pub(super) alias: String,
-    pub(super) entry: RegistryEntry,
-    pub(super) machine_handle: Option<String>,
-}
 
 pub(super) struct PendingBoard {
     pub(super) target: WaitBoardTarget,

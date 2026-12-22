@@ -10,7 +10,6 @@ use beadroll_store::{
 };
 use beadroll_sync::{BoardStateValidator, ThrottledBoardPull, pull_board_if_last_sync_stale};
 
-use super::setup::WaitBoardTarget;
 use crate::commands::board::{BoardScope, Freshness, PullMode};
 use crate::commands::{ExitKind, Failure, counted};
 
@@ -71,6 +70,12 @@ impl PollTracker {
             Some(Failure::new(code, message))
         }
     }
+}
+
+pub(super) struct WaitBoardTarget {
+    pub(super) alias: String,
+    pub(super) entry: RegistryEntry,
+    pub(super) machine_handle: Option<String>,
 }
 
 pub(super) struct PollContext<'a> {
@@ -429,14 +434,19 @@ fn handle_local_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::settings;
-    use beadroll_test_support::{Sandbox, built_bead};
 
     #[test]
-    fn fallback_reports_the_pull_warning_before_deduplicating_local_failures() {
-        let (_sandbox, machine) = Sandbox::new(built_bead()).with_machine("watcher");
+    fn local_failures_are_deduplicated_only_when_their_warning_was_emitted() {
+        let settings = Settings::from_process(
+            Default::default(),
+            None,
+            Default::default(),
+            "/".into(),
+            &|_| None,
+        )
+        .unwrap();
         let ctx = PollContext {
-            detached: &settings(&machine, &[]),
+            detached: &Arc::new(settings),
             pull_mode: PullMode::Online,
             scope: BoardScope::Multi,
             interval: Duration::from_secs(1),

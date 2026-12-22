@@ -16,10 +16,10 @@ use beadroll_git::{Deadline, redact_urls_in_text};
 
 use super::cursor_file::{BoardAdvanceCommit, BoardUpdates, BoundCursorFile, DeliveryCache};
 use super::poll::{
-    BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
+    BackoffKind, BoardPollOutcome, PollContext, PollTracker, WaitBoardTarget, is_fatal_limit_error,
     poll_boards_parallel, sleep_poll_interval,
 };
-use super::setup::{PendingBoard, WaitBoardTarget};
+use super::setup::PendingBoard;
 use super::window::WaitWindow;
 use crate::commands::Failure;
 use crate::commands::board::{
