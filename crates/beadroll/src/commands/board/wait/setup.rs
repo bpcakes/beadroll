@@ -154,14 +154,7 @@ pub(super) fn initial_prepare_boards(
         check_multi_board_target(&args.target, &targets, poll_ctx)?;
     }
     let mut trackers: Vec<PollTracker> = vec![PollTracker::default(); targets.len()];
-    let outcomes = {
-        let mut items: Vec<(&str, &RegistryEntry, &mut PollTracker)> = targets
-            .iter()
-            .zip(trackers.iter_mut())
-            .map(|(t, tr)| (t.alias.as_str(), &t.entry, tr))
-            .collect();
-        poll_boards_parallel(&mut items, poll_ctx)
-    };
+    let outcomes = poll_boards_parallel(targets.iter().zip(&mut trackers), poll_ctx);
 
     let mut prepared = Vec::with_capacity(targets.len());
     let mut pending = Vec::new();
