@@ -54,14 +54,13 @@ fn settings_with_overrides(
     Arc::new(settings)
 }
 
-fn write_repack_stop_shim(root: &Path, ready_file: &Path) -> std::path::PathBuf {
+fn write_repack_shim(root: &Path, on_repack: &str) -> std::path::PathBuf {
     let bin = root.join("shim-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let git_path = bin.join("git");
     let real_git = shell_quoted(git_on_path());
-    let ready = shell_quoted(ready_file);
     let script = format!(
-        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = repack ]; then\n    : > {ready}\n    kill -STOP $$\n  fi\ndone\nexec {real_git} \"$@\"\n"
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = repack ]; then\n    {on_repack}\n  fi\ndone\nexec {real_git} \"$@\"\n"
     );
     std::fs::write(&git_path, script).unwrap();
     std::fs::set_permissions(&git_path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -295,6 +294,43 @@ fn post_push_cancel_and_unchanged_repack_preserve_contract() {
 }
 
 #[test]
+fn maintenance_warnings_distinguish_accepted_pushes_from_merged_tips() {
+    let dir = TestDir::new();
+    let (init, _, setup) = dir.init_board_pair();
+    let segment = append_line(&init.store, r#"{"v":2,"id":"new-line"}"#);
+    let shim = write_repack_shim(dir.path(), "echo refused >&2; exit 1");
+    let exchange = |home: &Path| {
+        let settings =
+            settings_with_overrides(home, &setup.checkout, None, Some(0), Some(&shim), None);
+        let store = BoardStore::open_alias(settings, "company").unwrap();
+        let out = exchange_board(&store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
+        assert_eq!(out.publication, BoardPublication::Confirmed);
+        assert!(!out.repacked);
+        out
+    };
+
+    let sent = exchange(&setup.home);
+    assert_eq!(sent.pushed, 1);
+    assert_eq!(sent.warnings.len(), 1);
+    assert!(
+        sent.warnings[0]
+            .starts_with("push was accepted by remote, but local sync.git maintenance failed: ")
+    );
+    let received = exchange(&dir.peer_home());
+    assert_eq!(received.pushed, 0);
+    assert_eq!(received.pulled, 1);
+    assert_eq!(received.warnings.len(), 1);
+    assert!(received.warnings[0].starts_with("local sync.git maintenance failed: "));
+    assert!(exchange(&dir.peer_home()).warnings.is_empty());
+
+    std::fs::write(segment.with_file_name("000002.jsonl"), b"").unwrap();
+    let empty = exchange(&setup.home);
+    assert_ne!(empty.tip, sent.tip);
+    assert_eq!(empty.pushed, 0);
+    assert_eq!(empty.warnings, sent.warnings);
+}
+
+#[test]
 fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
     let dir = TestDir::new();
     let root = dir.path();
@@ -306,7 +342,10 @@ fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
     append_line(&init.store, r#"{"v":2,"id":"trigger-pull-repack"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
     let ready = root.join("repack-ready");
-    let shim = write_repack_stop_shim(root, &ready);
+    let shim = write_repack_shim(
+        root,
+        &format!(": > {}\n    kill -STOP $$", shell_quoted(&ready)),
+    );
     let pull_cancel = Arc::new(Cancel::new().unwrap());
     let settings_b_cancel = settings_with_overrides(
         &home_b,

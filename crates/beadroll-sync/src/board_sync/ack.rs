@@ -52,26 +52,6 @@ pub(super) struct ExchangeAccum {
     pub(super) warnings: Vec<String>,
 }
 
-impl ExchangeAccum {
-    pub(super) fn fail(
-        self,
-        error: Error,
-        publication: BoardPublication,
-        rebuilt: Option<String>,
-    ) -> Box<BoardExchangeFailure> {
-        Box::new(BoardExchangeFailure {
-            error,
-            publication,
-            pulled: self.merge.pulled,
-            progress: self.merge.progress,
-            forks: self.merge.forks,
-            rebuilt,
-            binding: self.binding,
-            warnings: self.warnings,
-        })
-    }
-}
-
 pub(super) struct ReadyPush {
     pub(super) fetched_tip: Oid,
     pub(super) commit_oid: Oid,
@@ -98,6 +78,101 @@ pub(super) struct AckCtx<'a> {
 pub(super) enum TipChange {
     Same,
     Advanced,
+    Pushed(i64),
+}
+
+impl ExchangeAccum {
+    pub(super) fn fail(
+        self,
+        error: Error,
+        publication: BoardPublication,
+        rebuilt: Option<String>,
+    ) -> Box<BoardExchangeFailure> {
+        Box::new(BoardExchangeFailure {
+            error,
+            publication,
+            pulled: self.merge.pulled,
+            progress: self.merge.progress,
+            forks: self.merge.forks,
+            rebuilt,
+            binding: self.binding,
+            warnings: self.warnings,
+        })
+    }
+
+    fn maintain(&mut self, link: &mut Link<'_>, change: TipChange) -> Result<bool, Error> {
+        link.env().check()?;
+        let changed = self.merge.progress == MergeProgress::Merged || change != TipChange::Same;
+        let repacked = if changed {
+            match link.maintain_board() {
+                Ok(repacked) => repacked,
+                Err(err) if err.interrupted() => return Err(err),
+                Err(err) => {
+                    let prefix = match change {
+                        TipChange::Pushed(_) => "push was accepted by remote, but ",
+                        _ => "",
+                    };
+                    self.warnings
+                        .push(format!("{prefix}local sync.git maintenance failed: {err}"));
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        link.env().check()?;
+        Ok(repacked)
+    }
+
+    fn finish<S>(
+        mut self,
+        link: &mut Link<'_>,
+        attempts: u32,
+        change: TipChange,
+        round_state: Option<S>,
+        published: impl FnOnce() -> (Oid, BoardBinding),
+    ) -> Result<BoardExchangeOutcome<S>, Box<BoardExchangeFailure>> {
+        let missing_state = || Error::Validation("missing board validation state".to_owned());
+        // A no-op needs validated state to prove publication. An accepted push is already confirmed.
+        if round_state.is_none() && !matches!(change, TipChange::Pushed(_)) {
+            return Err(self.fail(
+                missing_state(),
+                BoardPublication::Unconfirmed,
+                link.rebuilt.clone(),
+            ));
+        }
+        let repacked = match self.maintain(link, change) {
+            Ok(repacked) => repacked,
+            Err(err) => {
+                return Err(self.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
+            }
+        };
+        let Some(state) = round_state else {
+            return Err(self.fail(
+                missing_state(),
+                BoardPublication::Confirmed,
+                link.rebuilt.clone(),
+            ));
+        };
+        let (tip, binding) = published();
+        Ok(BoardExchangeOutcome {
+            publication: BoardPublication::Confirmed,
+            tip,
+            pulled: self.merge.pulled,
+            pushed: match change {
+                TipChange::Pushed(count) => count,
+                _ => 0,
+            },
+            attempts,
+            progress: self.merge.progress,
+            forks: self.merge.forks,
+            repacked,
+            rebuilt: link.rebuilt.clone(),
+            binding,
+            warnings: self.warnings,
+            state,
+        })
+    }
 }
 
 pub(super) fn finish_unchanged<S>(
@@ -106,61 +181,10 @@ pub(super) fn finish_unchanged<S>(
     binding: BoardBinding,
     round_state: Option<S>,
     link: &mut Link<'_>,
-    mut acc: ExchangeAccum,
-    tip_change: TipChange,
+    acc: ExchangeAccum,
+    change: TipChange,
 ) -> Result<BoardExchangeOutcome<S>, Box<BoardExchangeFailure>> {
-    let Some(state) = round_state else {
-        return Err(acc.fail(
-            Error::Validation("missing board validation state".to_owned()),
-            BoardPublication::Unconfirmed,
-            link.rebuilt.clone(),
-        ));
-    };
-    if let Err(err) = link.env().check() {
-        return Err(acc.fail(
-            err.into(),
-            BoardPublication::Confirmed,
-            link.rebuilt.clone(),
-        ));
-    }
-    let repacked = if acc.merge.progress == crate::link::MergeProgress::Merged
-        || tip_change == TipChange::Advanced
-    {
-        match link.maintain_board() {
-            Ok(repacked) => repacked,
-            Err(err) if err.interrupted() => {
-                return Err(acc.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
-            }
-            Err(err) => {
-                acc.warnings
-                    .push(format!("local sync.git maintenance failed: {err}"));
-                false
-            }
-        }
-    } else {
-        false
-    };
-    if let Err(err) = link.env().check() {
-        return Err(acc.fail(
-            err.into(),
-            BoardPublication::Confirmed,
-            link.rebuilt.clone(),
-        ));
-    }
-    Ok(BoardExchangeOutcome {
-        publication: BoardPublication::Confirmed,
-        tip,
-        pulled: acc.merge.pulled,
-        pushed: 0,
-        attempts: attempt,
-        progress: acc.merge.progress,
-        forks: acc.merge.forks,
-        repacked,
-        rebuilt: link.rebuilt.clone(),
-        binding,
-        warnings: acc.warnings,
-        state,
-    })
+    acc.finish(link, attempt, change, round_state, || (tip, binding))
 }
 
 pub(super) fn finish_push_ok<S>(
@@ -187,61 +211,15 @@ pub(super) fn finish_push_ok<S>(
             "push was accepted by remote, but updating local board metadata failed: {err}"
         ));
     }
-    // `acknowledge_push_ok` has already released `ws.lock`; check interruption and run
-    // `maintain_board()` solely under `transport.lock`, propagating cancellation with
-    // `BoardPublication::Confirmed` just like `finish_unchanged`.
-    if let Err(err) = link.env().check() {
-        return Err(std::mem::take(acc).fail(
-            err.into(),
-            BoardPublication::Confirmed,
-            link.rebuilt.clone(),
-        ));
-    }
-    let repacked = match link.maintain_board() {
-        Ok(repacked) => repacked,
-        Err(err) if err.interrupted() => {
-            return Err(std::mem::take(acc).fail(
-                err,
-                BoardPublication::Confirmed,
-                link.rebuilt.clone(),
-            ));
-        }
-        Err(err) => {
-            acc.warnings.push(format!(
-                "push was accepted by remote, but local sync.git maintenance failed: {err}"
-            ));
-            false
-        }
-    };
-    if let Err(err) = link.env().check() {
-        return Err(std::mem::take(acc).fail(
-            err.into(),
-            BoardPublication::Confirmed,
-            link.rebuilt.clone(),
-        ));
-    }
-    let Some(state) = round_state else {
-        return Err(std::mem::take(acc).fail(
-            Error::Validation("missing board validation state".to_owned()),
-            BoardPublication::Confirmed,
-            link.rebuilt.clone(),
-        ));
-    };
-    let taken = std::mem::take(acc);
-    Ok(RoundControl::Done(Box::new(BoardExchangeOutcome {
-        publication: BoardPublication::Confirmed,
-        tip: ready.commit_oid.clone(),
-        pulled: taken.merge.pulled,
-        pushed: ready.pushed,
-        attempts: attempt,
-        progress: taken.merge.progress,
-        forks: taken.merge.forks,
-        repacked,
-        rebuilt: link.rebuilt.clone(),
-        binding: binding.clone(),
-        warnings: taken.warnings,
-        state,
-    })))
+    // Keep maintenance outside the ws.lock held by acknowledge_push_ok.
+    let outcome = std::mem::take(acc).finish(
+        link,
+        attempt,
+        TipChange::Pushed(ready.pushed),
+        round_state,
+        || (ready.commit_oid.clone(), binding.clone()),
+    )?;
+    Ok(RoundControl::Done(Box::new(outcome)))
 }
 
 pub(super) fn build_published_state(
