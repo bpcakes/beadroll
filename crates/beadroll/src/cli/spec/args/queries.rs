@@ -5,30 +5,20 @@ use super::{
 };
 use crate::commands::{CountBy, Layout};
 
-const fn filters(limit: Option<&'static str>, limit_help: &'static str) -> [ArgSpec; 5] {
-    [
-        opt(&["-t", "--type"], "type")
-            .append()
-            .help("only these types (repeat it or use commas)"),
-        opt(&["-l", "--label"], "label").append().help(
-            "only issues matching all these labels (repeat it or use commas; * and ? wildcards)",
-        ),
-        opt(&["-p", "--priority"], "priority").help("only this priority, 0 to 4"),
-        opt(&["--assignee"], "assignee").help("only issues assigned to ASSIGNEE"),
-        opt(&["--limit"], "limit")
-            .int(limit)
-            .metavar("N")
-            .help(limit_help),
-    ]
-}
-
-const LIST_FILTERS: [ArgSpec; 5] =
-    filters(Some("50"), "at most N issues (default 50; 0 lists all)");
-const READY_FILTERS: [ArgSpec; 5] = filters(
-    None,
-    "at most N issues (default 50, or all with --json; 0 lists all)",
-);
-const SEARCH_FILTERS: [ArgSpec; 5] = filters(Some("0"), "at most N issues (default: all)");
+const TYPE: ArgSpec = opt(&["-t", "--type"], "type")
+    .append()
+    .help("only these types (repeat it or use commas)");
+const LABEL: ArgSpec = opt(&["-l", "--label"], "label")
+    .append()
+    .help("only issues matching all these labels (repeat it or use commas; * and ? wildcards)");
+const PRIORITY: ArgSpec = opt(&["-p", "--priority"], "priority").help("only this priority, 0 to 4");
+const ASSIGNEE: ArgSpec = opt(&["--assignee"], "assignee").help("only issues assigned to ASSIGNEE");
+const PARENT: ArgSpec = opt(&["--parent"], "parent")
+    .once()
+    .issue_ref()
+    .metavar("ID")
+    .help("only ID's direct children");
+const LIMIT: ArgSpec = opt(&["--limit"], "limit").metavar("N");
 
 pub(in super::super) const SHOW: &[ArgSpec] = &[
     IDS,
@@ -61,11 +51,7 @@ macro_rules! list_args {
                 .append()
                 .issue_ref()
                 .help("only these ids (repeat it or use commas)"),
-            opt(&["--parent"], "parent")
-                .once()
-                .issue_ref()
-                .metavar("ID")
-                .help("only ID's direct children"),
+            PARENT,
             opt(&["--subtree"], "subtree")
                 .once()
                 .issue_ref()
@@ -78,13 +64,13 @@ macro_rules! list_args {
                 .exclusive_group("claim_filter")
                 .help("only issues nobody holds"),
             flag(&["--conflicted"], "conflicted").help("only issues with unresolved field conflicts"),
-            LIST_FILTERS[0],
-            LIST_FILTERS[1],
+            TYPE,
+            LABEL,
             LABEL_ANY,
             EXCLUDE_LABEL,
-            LIST_FILTERS[2],
+            PRIORITY,
             MAX_PRIORITY,
-            LIST_FILTERS[3],
+            ASSIGNEE,
             $($extra,)*
             BY_UID,
         ]
@@ -92,7 +78,9 @@ macro_rules! list_args {
 }
 
 pub(in super::super) const LIST: &[ArgSpec] = list_args!(
-    LIST_FILTERS[4],
+    LIMIT
+        .int(Some("50"))
+        .help("at most N issues (default 50; 0 lists all)"),
     opt(&["--offset"], "offset")
         .non_negative_int(Some("0"))
         .metavar("N")
@@ -114,9 +102,8 @@ pub(in super::super) const LANDED: &[ArgSpec] = &[
     opt(&["--since"], "since")
         .metavar("DATE")
         .help("only commits at or after this ISO date or timestamp (UTC by default)"),
-    opt(&["--limit"], "limit")
+    LIMIT
         .non_negative_int(Some("0"))
-        .metavar("N")
         .help("show at most N matching issues (default 0 shows all)"),
     flag(&["--match-short"], "match_short").help(
         "also match short IDs before a hyphen in the last path segment of merged branch names",
@@ -135,20 +122,17 @@ pub(in super::super) const READY: &[ArgSpec] = &[
         .metavar("ID")
         .help("the same as ID, as in br")
         .exclusive_group("scope"),
-    opt(&["--parent"], "parent")
-        .once()
-        .issue_ref()
-        .metavar("ID")
-        .help("only ID's direct children")
-        .exclusive_group("scope"),
-    READY_FILTERS[0],
-    READY_FILTERS[1],
+    PARENT.exclusive_group("scope"),
+    TYPE,
+    LABEL,
     LABEL_ANY,
     EXCLUDE_LABEL,
-    READY_FILTERS[2],
+    PRIORITY,
     MAX_PRIORITY,
-    READY_FILTERS[3],
-    READY_FILTERS[4],
+    ASSIGNEE,
+    LIMIT
+        .int(None)
+        .help("at most N issues (default 50, or all with --json; 0 lists all)"),
     SORT,
     UNCONTESTED,
     INCLUDE_EXCLUDED,
@@ -174,24 +158,20 @@ pub(in super::super) const SEARCH: &[ArgSpec] = &[
     opt(&["-s", "--status"], "status")
         .append()
         .help("only these statuses (repeat it or use commas)"),
-    SEARCH_FILTERS[0],
-    SEARCH_FILTERS[1],
+    TYPE,
+    LABEL,
     LABEL_ANY,
     EXCLUDE_LABEL,
-    SEARCH_FILTERS[2],
+    PRIORITY,
     MAX_PRIORITY,
-    SEARCH_FILTERS[3],
-    SEARCH_FILTERS[4],
+    ASSIGNEE,
+    LIMIT.int(Some("0")).help("at most N issues (default: all)"),
     opt(&["--epic"], "epic")
         .once()
         .issue_ref()
         .metavar("ID")
         .help("only ID and its subtree"),
-    opt(&["--parent"], "parent")
-        .once()
-        .issue_ref()
-        .metavar("ID")
-        .help("only ID's direct children"),
+    PARENT,
     flag(&["--snippets"], "snippets")
         .help("print matching text excerpts under each hit")
         .presentation(),
@@ -240,9 +220,8 @@ pub(in super::super) const LOG: &[ArgSpec] = &[
         .issue_ref()
         .metavar("ID")
         .help("only this issue's events"),
-    opt(&["--limit"], "limit")
+    LIMIT
         .int(Some("30"))
-        .metavar("N")
         .help("the last N events (default 30; 0: all; -N: all but the first N)"),
     flag(&["-v", "--verbose"], "verbose")
         .help("show change summaries and commit hashes")
@@ -305,9 +284,8 @@ pub(in super::super) const DIFF: &[ArgSpec] = &[
         .help("only events touching ID or its subtree"),
     flag(&["--sync"], "sync").help("sync with the remote before computing the diff"),
     REMOTE_COORDINATED,
-    opt(&["--limit"], "limit")
+    LIMIT
         .non_negative_int(None)
-        .metavar("N")
         .help("at most N events (0: all; default: all with --since, 20 without)"),
     BY_UID,
 ];

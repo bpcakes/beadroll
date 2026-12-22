@@ -75,6 +75,7 @@ fn listings_build_only_the_requested_output_even_with_leverage() {
         claim: ClaimScope::Any,
         conflicted: ConflictedMode::Any,
         offset: Int::from(0),
+        limit: Int::from(0),
         filters: FilterArgs::default(),
         lookup: Lookup::Key,
     };

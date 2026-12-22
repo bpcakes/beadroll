@@ -42,6 +42,7 @@ pub(crate) enum ExcludePolicy {
     IncludeAll,
 }
 
+#[derive(Default)]
 pub(crate) struct FilterArgs {
     pub(crate) issue_type: Vec<OsString>,
     pub(crate) label: Vec<OsString>,
@@ -50,30 +51,10 @@ pub(crate) struct FilterArgs {
     pub(crate) priority: Option<OsString>,
     pub(crate) max_priority: Option<OsString>,
     pub(crate) assignee: Option<OsString>,
-    pub(crate) limit: Int,
     pub(crate) sort: Option<OsString>,
     pub(crate) uncontested: UncontestedMode,
     pub(crate) exclude_policy: ExcludePolicy,
     pub(crate) fields: Vec<OsString>,
-}
-
-impl Default for FilterArgs {
-    fn default() -> FilterArgs {
-        FilterArgs {
-            issue_type: Vec::new(),
-            label: Vec::new(),
-            label_any: Vec::new(),
-            exclude_label: Vec::new(),
-            priority: None,
-            max_priority: None,
-            assignee: None,
-            limit: Int::from(0),
-            sort: None,
-            uncontested: UncontestedMode::All,
-            exclude_policy: ExcludePolicy::ApplyConfig,
-            fields: Vec::new(),
-        }
-    }
 }
 
 pub(crate) struct ListArgs {
@@ -87,6 +68,7 @@ pub(crate) struct ListArgs {
     pub(crate) claim: ClaimScope,
     pub(crate) conflicted: ConflictedMode,
     pub(crate) offset: Int,
+    pub(crate) limit: Int,
     pub(crate) filters: FilterArgs,
     pub(crate) lookup: Lookup,
 }
