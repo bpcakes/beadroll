@@ -19,8 +19,8 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::{BoardBinding, BoardIdentity, BoardIdentityMode};
 use beadroll_sync::{
-    BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteTarget,
-    BoardWriteWarning, BoardWriteWarningKind, plan_reply_await_delta, try_mutate_board,
+    BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning,
+    BoardWriteWarningKind, plan_reply_await_delta, try_mutate_board,
 };
 
 use super::details::MessageView;
@@ -112,10 +112,7 @@ pub(super) fn execute_board_write<T>(
         let identity =
             derive_identity(ctx, &selected, replica, as_handle, BoardIdentityMode::Write)?;
         let result = try_mutate_board(
-            BoardWriteTarget {
-                store: &selected.store,
-                alias: Some(&selected.alias),
-            },
+            &selected.store,
             &identity.actor,
             mode,
             Deadline::Never,

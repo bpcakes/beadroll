@@ -171,7 +171,7 @@ fn read_board_counts(
     alias: &str,
     entry: &RegistryEntry,
 ) -> Option<BoardCounts> {
-    let store = BoardStore::open(Arc::clone(&scan.detached), &entry.dir, &entry.generation).ok()?;
+    let store = BoardStore::open_entry(Arc::clone(&scan.detached), alias, entry).ok()?;
     let policy = if scan.cold_budget_deadline.expired() {
         ColdReplayPolicy::CacheOnly
     } else {

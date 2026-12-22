@@ -118,7 +118,7 @@ fn run_inner(
     let registry = read_registry_lock_free(&ctx.detached)?;
     let alias = resolve_alias_in(ctx, &registry, args.board.as_deref()).ok()?;
     let entry = registry.boards.get(&alias)?;
-    let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation).ok()?;
+    let store = BoardStore::open_entry(Arc::clone(&ctx.detached), &alias, entry).ok()?;
 
     // Phase 2: Best-effort project discovery bounded by the shared deadline (never runs `ps`).
     let project = discover_hook_project(ctx, args.agent, stdin_payload.cwd.as_deref(), deadline);

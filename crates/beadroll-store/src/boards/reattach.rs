@@ -169,7 +169,8 @@ pub fn reattach_retained_store(
         Arc::clone(&settings),
         req.dir_name,
         &req.expected_binding.generation,
-    )?;
+    )?
+    .known_as(&alias);
     let mut transport_lock = store.lock_transport(lock_deadline, req.cancel)?;
     let mut ws_lock = store.lock_ws(lock_deadline, req.cancel)?;
     if ws_lock.binding() != req.expected_binding {
@@ -223,7 +224,8 @@ pub fn reattach_retained_store(
 
     drop(ws_lock);
     drop(transport_lock);
-    let reopened = BoardStore::open(settings, req.dir_name, &req.expected_binding.generation)?;
+    let reopened = BoardStore::open(settings, req.dir_name, &req.expected_binding.generation)?
+        .known_as(&alias);
     drop(reg_lock);
     Ok(ReattachOutcome::Attached {
         store: Box::new(reopened),

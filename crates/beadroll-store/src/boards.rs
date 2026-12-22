@@ -83,6 +83,7 @@ pub fn boards_root(settings: &Settings) -> Result<PathBuf, Error> {
 
 #[derive(Debug)]
 pub struct BoardStore {
+    alias: Option<String>,
     dir_name: String,
     expected_generation: String,
     binding: BoardBinding,
@@ -253,10 +254,10 @@ impl<'a> BoardWsLock<'a> {
             (false, _) => ForceMode::Safe,
             (true, ForceMode::Force) => force,
             (true, ForceMode::Safe) => {
-                return Err(Error::Config(
-                    "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force` to rebind"
-                        .to_owned(),
-                ));
+                return Err(Error::Config(format!(
+                    "board has an unreconciled uncertain push (uncertain-push.json); run `{}` or pass `--force` to rebind",
+                    self.store.sync_command()
+                )));
             }
         };
         let failpoints = &self.store.workspace.settings.failpoints;
@@ -323,6 +324,7 @@ impl BoardStore {
         let binding = load_verified_binding(&store_dir, dir_name, expected_generation)?;
         let workspace = Workspace::open_board(settings, &binding.workspace, store_dir)?;
         Ok(Self {
+            alias: None,
             dir_name: dir_name.to_owned(),
             expected_generation: expected_generation.to_owned(),
             binding,
@@ -338,7 +340,29 @@ impl BoardStore {
                 "board alias {alias:?} is not joined"
             )));
         };
-        Self::open(settings, &entry.dir, &entry.generation)
+        Self::open_entry(settings, alias, entry)
+    }
+
+    pub fn open_entry(
+        settings: Arc<Settings>,
+        alias: &str,
+        entry: &RegistryEntry,
+    ) -> Result<Self, Error> {
+        Ok(Self::open(settings, &entry.dir, &entry.generation)?.known_as(alias))
+    }
+
+    fn known_as(mut self, alias: &str) -> Self {
+        self.alias = Some(alias.to_owned());
+        self
+    }
+
+    /// The command that brings this board up to date. Without `--board` it would sync the default
+    /// board, so it names the alias this store was opened under.
+    pub fn sync_command(&self) -> String {
+        match &self.alias {
+            Some(alias) => format!("bead board sync --board {alias}"),
+            None => "bead board sync".to_owned(),
+        }
     }
 
     pub fn dir_name(&self) -> &str {

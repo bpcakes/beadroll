@@ -221,6 +221,52 @@ fn all_board_doctor_points_recovery_at_the_board_missing_metadata() {
 }
 
 #[test]
+fn a_board_that_is_not_the_default_is_named_in_what_to_run_next() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("name-the-board");
+    let cli = BoardCli::in_root(&sandbox, &root);
+    cli.init_named_board(&root, "team", "team", "msg");
+    cli.init_named_board(&root, "ops", "ops", "msg");
+    let next = "run `bead board sync --board ops`";
+    cli.run([
+        "board",
+        "post",
+        "general",
+        "Waiting",
+        "--board",
+        "ops",
+        "--as",
+        "alice",
+        "--offline",
+    ])
+    .assert_ok();
+    let unpublished = cli.run(["board", "leave", "ops", "--forget"]);
+    unpublished.assert_exit(1);
+    assert!(unpublished.stderr.contains(next), "{unpublished:?}");
+
+    let machine = crate::this_build(&sandbox, "name-the-board");
+    let unanswered = cli
+        .pinned(&machine, ["board", "sync", "--board", "ops"])
+        .failpoints("push.reply=fail-reply")
+        .run();
+    unanswered.assert_exit(1);
+    assert!(
+        unanswered.stderr.contains(&format!(
+            "the push did not complete; nothing was lost, {next}"
+        )),
+        "{unanswered:?}"
+    );
+    let uncertain = cli.run(["board", "leave", "ops", "--forget"]);
+    uncertain.assert_exit(1);
+    assert!(
+        uncertain.stderr.contains("uncertain-push.json") && uncertain.stderr.contains(next),
+        "{uncertain:?}"
+    );
+    cli.run(["board", "sync", "--board", "ops"]).assert_ok();
+    cli.run(["board", "leave", "ops", "--forget"]).assert_ok();
+}
+
+#[test]
 fn doctor_reports_ssh_pins_without_exposing_private_arguments() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("doctor-ssh");

@@ -121,64 +121,75 @@ pub fn inspect_recovery_artifacts(store_dir: &Path) -> Result<Vec<String>, Error
     Ok(artifacts)
 }
 
-pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error> {
+pub(super) fn ensure_no_recovery_artifacts(
+    store_dir: &Path,
+    sync_command: &str,
+) -> Result<(), Error> {
     visit_recovery_artifacts(store_dir, SegmentTemps::Sweep, |kind, path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         Err(Error::Config(match kind {
-            RecoveryKind::UncertainPush =>
-                "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force`"
-                    .to_owned(),
-            RecoveryKind::PublicationDirty =>
-                "board publication state has not been reconciled after an incomplete or failed fetch (publication-dirty); run `bead board sync` or pass `--force`"
-                    .to_owned(),
+            RecoveryKind::UncertainPush => format!(
+                "board has an unreconciled uncertain push (uncertain-push.json); run `{sync_command}` or pass `--force`"
+            ),
+            RecoveryKind::PublicationDirty => format!(
+                "board publication state has not been reconciled after an incomplete or failed fetch (publication-dirty); run `{sync_command}` or pass `--force`"
+            ),
             RecoveryKind::Rekey => format!(
                 "board has an unfinished rekey staging directory ({name}); complete recovery or pass `--force`"
             ),
-            RecoveryKind::Archive => format!(
-                "board has recovery artifact {name:?}; inspect it or pass `--force`"
-            ),
+            RecoveryKind::Archive => {
+                format!("board has recovery artifact {name:?}; inspect it or pass `--force`")
+            }
         }))
     })
 }
 
-fn verify_segment_file(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unpublished {
+    Tail,
+    Segment,
+    Writes,
+    Digest,
+}
+
+impl Unpublished {
+    fn refusal(self, segment: &str, sync_command: &str) -> Error {
+        let found = match self {
+            Self::Tail => format!("board segment {segment} has an unrepaired tail"),
+            Self::Segment => format!("board has unpublished local segment {segment}"),
+            Self::Writes => format!("board has unpublished local writes in {segment}"),
+            Self::Digest => format!("board segment {segment} differs from last published digest"),
+        };
+        Error::Config(format!("{found}; run `{sync_command}` or pass `--force`"))
+    }
+}
+
+fn unpublished_in(
     file_path: &Path,
-    replica_name: &str,
-    file_name: &str,
+    segment: &str,
     binding: &BoardBinding,
     confirmed: Option<&PublishedState>,
-) -> Result<(), Error> {
+) -> Result<Option<Unpublished>, Error> {
     let (mut file, meta) =
         open_regular(file_path, "segment").map_err(|err| IoError::at(&err, file_path))?;
     let len = meta.len();
     if !segment_ends_cleanly(&mut file, file_path, len)? {
-        return Err(Error::Config(format!(
-            "board segment events/{replica_name}/{file_name} has an unrepaired tail; run `bead board sync` or pass `--force`"
-        )));
+        return Ok(Some(Unpublished::Tail));
     }
-    let rel_path = format!("events/{replica_name}/{file_name}");
-    let Some(expected) = confirmed.and_then(|state| state.segments.get(&rel_path)) else {
-        return Err(Error::Config(format!(
-            "board has unpublished local segment {rel_path}; run `bead board sync` or pass `--force`"
-        )));
+    let Some(expected) = confirmed.and_then(|state| state.segments.get(segment)) else {
+        return Ok(Some(Unpublished::Segment));
     };
     if expected.len != len {
-        return Err(Error::Config(format!(
-            "board has unpublished local writes in {rel_path}; run `bead board sync` or pass `--force`"
-        )));
+        return Ok(Some(Unpublished::Writes));
     }
     let actual_oid = git_blob_oid_from_file(binding.object_format, &mut file, file_path, len)?;
-    if actual_oid != expected.oid {
-        return Err(Error::Config(format!(
-            "board segment {rel_path} differs from last published digest; run `bead board sync` or pass `--force`"
-        )));
-    }
-    Ok(())
+    Ok((actual_oid != expected.oid).then_some(Unpublished::Digest))
 }
 
 pub(super) fn ensure_all_segments_published(
     store_dir: &Path,
     binding: &BoardBinding,
+    sync_command: &str,
 ) -> Result<(), Error> {
     let Some(events_dir) = existing_events_dir(store_dir)? else {
         return Ok(());
@@ -211,7 +222,10 @@ pub(super) fn ensure_all_segments_published(
                     "board replica directory events/{replica_name} contains unexpected file {file_name:?}; inspect it or pass `--force`"
                 )));
             }
-            verify_segment_file(&file_path, replica_name, file_name, binding, confirmed)?;
+            let segment = format!("events/{replica_name}/{file_name}");
+            if let Some(found) = unpublished_in(&file_path, &segment, binding, confirmed)? {
+                return Err(found.refusal(&segment, sync_command));
+            }
         }
     }
     Ok(())
@@ -234,10 +248,9 @@ fn replica_folder_has_unpublished(
         if !is_segment_file(file_name) {
             continue;
         }
-        match verify_segment_file(&file_path, replica_name, file_name, binding, confirmed) {
-            Ok(()) => {}
-            Err(Error::Config(_)) => return Ok(true),
-            Err(err) => return Err(err),
+        let segment = format!("events/{replica_name}/{file_name}");
+        if unpublished_in(&file_path, &segment, binding, confirmed)?.is_some() {
+            return Ok(true);
         }
     }
     Ok(false)

@@ -7,7 +7,7 @@ pub(crate) mod probe;
 pub(crate) mod pull;
 mod rebind;
 
-pub(crate) use exchange::exchange_board_for;
+pub(crate) use exchange::exchange_board_observed;
 pub use exchange::{BoardExchangeFailure, BoardExchangeOutcome, exchange_board};
 pub use init::{BoardInitOutcome, BoardInitRequest, init_board};
 pub use join::{BoardJoinOutcome, BoardJoinRequest, join_board};

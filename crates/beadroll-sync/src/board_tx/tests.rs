@@ -54,10 +54,7 @@ fn rejected_board_plan_preserves_the_callers_error_and_drops_state_after_unlock(
     let (init, _) = dir.init_tx_board();
     let (result, drops) = super::tests_drops::observe_board(&init.store, || {
         super::try_mutate_board(
-            super::BoardWriteTarget {
-                store: &init.store,
-                alias: Some("ops"),
-            },
+            &init.store,
             &ActorMeta::named("alice"),
             BoardWriteMode::Offline,
             Deadline::Never,

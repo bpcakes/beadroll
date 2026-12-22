@@ -116,6 +116,7 @@ fn promote_pending_board(
     };
     let store = match open_board_with_limits(
         &session.context.detached,
+        &item.target.alias,
         &item.target.entry,
         session.window.deadline,
         None,

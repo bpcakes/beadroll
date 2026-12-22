@@ -2,40 +2,37 @@ use beadroll_core::board::choice::ChoiceReport;
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::Deadline;
-use beadroll_store::BoardBinding;
+use beadroll_store::{BoardBinding, BoardStore};
 
 use super::super::BoardStateValidator;
 use super::{
-    AppendedMeta, BoardWriteMode, BoardWriteOutcome, BoardWriteTarget, BoardWriteWarning,
-    BoardWriteWarningKind, LocalSyncNeed, PublishRequest,
+    AppendedMeta, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning, BoardWriteWarningKind,
+    LocalSyncNeed, PublishRequest,
 };
 use crate::board_sync::{
-    BoardExchangeFailure, BoardExchangeOutcome, BoardPublication, SeededTip, exchange_board_for,
+    BoardExchangeFailure, BoardExchangeOutcome, BoardPublication, SeededTip,
+    exchange_board_observed,
 };
 use crate::error::Error;
 use crate::tx::BoardValidated;
 
-impl BoardWriteTarget<'_> {
-    fn exchange(
-        self,
-        seeded: Option<SeededTip>,
-        deadline: Deadline,
-        observe: impl FnMut(&BoardBinding, Option<&BoardValidated>),
-    ) -> Result<BoardExchangeOutcome<BoardValidated>, Box<BoardExchangeFailure>> {
-        let mut validator = BoardStateValidator::for_alias(self.alias);
-        exchange_board_for(
-            self.store,
-            self.alias,
-            &mut validator,
-            seeded,
-            deadline,
-            observe,
-        )
-    }
+fn exchange(
+    store: &BoardStore,
+    seeded: Option<SeededTip>,
+    deadline: Deadline,
+    observe: impl FnMut(&BoardBinding, Option<&BoardValidated>),
+) -> Result<BoardExchangeOutcome<BoardValidated>, Box<BoardExchangeFailure>> {
+    exchange_board_observed(
+        store,
+        &mut BoardStateValidator::new(),
+        seeded,
+        deadline,
+        observe,
+    )
 }
 
 pub(super) fn finish_noop<T>(
-    target: BoardWriteTarget<'_>,
+    store: &BoardStore,
     req: PublishRequest,
     output: T,
     binding: BoardBinding,
@@ -68,7 +65,7 @@ pub(super) fn finish_noop<T>(
         return outcome;
     }
     // A prior offline write may still need publishing even when this command was a no-op.
-    match target.exchange(req.seeded, req.effective_deadline, |_, _| {}) {
+    match exchange(store, req.seeded, req.effective_deadline, |_, _| {}) {
         Ok(ex) => {
             push_exchange_warnings(&mut outcome.warnings, ex.warnings, Code::Io);
             outcome.publication = ex.publication;
@@ -110,7 +107,7 @@ fn unconfirmed_append_outcome<T>(
 }
 
 pub(super) fn publish_after_append<T>(
-    target: BoardWriteTarget<'_>,
+    store: &BoardStore,
     req: PublishRequest,
     output: T,
     appended: AppendedMeta,
@@ -128,7 +125,7 @@ pub(super) fn publish_after_append<T>(
     if let Some(pull_err) = pull_fallback_error {
         return unconfirmed_append_outcome(output, appended, warnings, Some(pull_err));
     }
-    if let Err(interrupted) = target.store.workspace().settings.git.check() {
+    if let Err(interrupted) = store.workspace().settings.git.check() {
         let err: Error = interrupted.into();
         warnings.push(BoardWriteWarning::failure(
             BoardWriteWarningKind::InterruptedBeforePublish,
@@ -138,15 +135,14 @@ pub(super) fn publish_after_append<T>(
     }
 
     if mode == BoardWriteMode::RequirePull {
-        target
-            .store
+        store
             .workspace()
             .settings
             .failpoints
             .hit("board.before-required-exchange");
     }
     let mut synced_choice = None;
-    let exchanged = target.exchange(seeded, effective_deadline, |binding, state| {
+    let exchanged = exchange(store, seeded, effective_deadline, |binding, state| {
         synced_choice = state
             .filter(|_| {
                 mode == BoardWriteMode::RequirePull && binding.replica == appended.binding.replica
@@ -282,13 +278,13 @@ fn push_exchange_warnings(out: &mut Vec<BoardWriteWarning>, messages: Vec<String
 
 #[cfg(test)]
 pub(crate) fn publish_after_append_for_test<T>(
-    store: &beadroll_store::BoardStore,
+    store: &BoardStore,
     appended_event_id: EventId,
     appended_binding: BoardBinding,
     output: T,
 ) -> BoardWriteOutcome<T> {
     publish_after_append(
-        BoardWriteTarget { store, alias: None },
+        store,
         PublishRequest {
             mode: BoardWriteMode::Online,
             effective_deadline: Deadline::Never,

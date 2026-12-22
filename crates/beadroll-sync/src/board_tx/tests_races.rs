@@ -12,10 +12,11 @@ use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardStore, ForceMode, load_board_projection_readonly};
 use beadroll_test_support::{Gate, wait_until};
 
+use super::batch::build_board_event_batch;
 use super::write::{is_pre_write_pull_fallback, publish_after_append_for_test};
 use super::{
-    BoardStateValidator, BoardTxPlan, BoardWriteMode, build_board_event_batch, emit_board_event,
-    mutate_board, plan_thread_status, rekey_board,
+    BoardStateValidator, BoardTxPlan, BoardWriteMode, emit_board_event, mutate_board,
+    plan_thread_status, rekey_board,
 };
 use crate::Error;
 use crate::board_sync::tests_support::{TestDir, detached_settings, open_op};

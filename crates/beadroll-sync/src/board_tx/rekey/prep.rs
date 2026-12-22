@@ -42,10 +42,10 @@ pub(super) fn fetch_remote_for_rekey(
         }
         ReconciledUncertain::StillInFlight(_) => match force {
             ForceMode::Safe => {
-                return Err(Error::Store(beadroll_store::Error::Config(
-                    "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force` to rekey"
-                        .to_owned(),
-                )));
+                return Err(Error::Store(beadroll_store::Error::Config(format!(
+                    "board has an unreconciled uncertain push (uncertain-push.json); run `{}` or pass `--force` to rekey",
+                    store.sync_command()
+                ))));
             }
             ForceMode::Force => RekeyClearUncertain::Clear,
         },

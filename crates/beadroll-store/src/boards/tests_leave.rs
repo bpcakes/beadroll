@@ -94,7 +94,8 @@ fn doctor_lists_sorted_relative_artifacts_while_safe_forget_stops_at_the_first_b
     std::os::unix::fs::symlink("missing", &link).unwrap();
     assert!(matches!(inspect_recovery_artifacts(dir), Err(Error::Io(_))));
     let assert_blocker = |text: &str| {
-        let err = preflight::ensure_no_recovery_artifacts(dir).unwrap_err();
+        let err = preflight::ensure_no_recovery_artifacts(dir, "bead board sync --board ops")
+            .unwrap_err();
         assert!(
             matches!(err, Error::Config(ref msg) if msg.contains(text)),
             "{err}"
@@ -123,12 +124,17 @@ fn publication_checks_only_trust_digests_for_the_current_binding() {
     let settings = test_settings(tmp.path());
     let (mut binding, store, _, _) = install_published_sha256_board(&settings, b"{}\n");
     let dir = store.dir();
-    preflight::ensure_all_segments_published(dir, &binding).unwrap();
+    preflight::ensure_all_segments_published(dir, &binding, "bead board sync").unwrap();
     assert!(!preflight::has_unpublished_local_state(dir, &binding).unwrap());
 
     binding.ssh_command = Some("ssh -4".to_owned());
-    let err = preflight::ensure_all_segments_published(dir, &binding).unwrap_err();
-    assert!(matches!(err, Error::Config(msg) if msg.contains("unpublished local segment")));
+    let sync = "bead board sync --board ops";
+    let err = preflight::ensure_all_segments_published(dir, &binding, sync).unwrap_err();
+    assert!(
+        matches!(err, Error::Config(ref msg) if msg.contains("unpublished local segment")
+            && msg.ends_with("; run `bead board sync --board ops` or pass `--force`")),
+        "{err}"
+    );
     assert!(preflight::has_unpublished_local_state(dir, &binding).unwrap());
 }
 

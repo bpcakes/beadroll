@@ -45,7 +45,7 @@ fn resolve_optional_config_board(
         let Some(entry) = registry.boards.get(alias) else {
             return Err(not_joined_alias(alias, registry));
         };
-        let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
+        let store = BoardStore::open_entry(Arc::clone(&ctx.detached), alias, entry)?;
         let binding = store.read_verified_binding()?;
         return Ok(Some((alias.to_owned(), binding)));
     }
@@ -62,8 +62,7 @@ fn resolve_optional_config_board(
     let Some(entry) = registry.boards.get(&alias) else {
         return Ok(None);
     };
-    let Ok(store) = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)
-    else {
+    let Ok(store) = BoardStore::open_entry(Arc::clone(&ctx.detached), &alias, entry) else {
         return Ok(None);
     };
     let Ok(binding) = store.read_verified_binding() else {
@@ -165,7 +164,7 @@ fn read_or_update_config(
         let Some(entry) = registry.boards.get(&alias) else {
             return Err(not_joined_alias(&alias, &registry));
         };
-        let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
+        let store = BoardStore::open_entry(Arc::clone(&ctx.detached), &alias, entry)?;
         let store_deadline = Deadline::after(CONFIG_STORE_LOCK_TIMEOUT).min(deadline);
         let binding = apply_ssh_command_on_store(
             &reg_lock,
@@ -293,7 +292,7 @@ pub(crate) fn list(ctx: &BoardContext, args: ListArgs) -> Result<BoardCommandOut
         } else {
             "  "
         };
-        match BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation) {
+        match BoardStore::open_entry(Arc::clone(&ctx.detached), alias, entry) {
             Ok(store) => {
                 let binding = store.initial_binding();
                 let last_sync = BoardMeta::read(store.dir())

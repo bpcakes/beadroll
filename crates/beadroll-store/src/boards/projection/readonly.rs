@@ -249,8 +249,9 @@ fn load_readonly_consistent<T>(
 
     if last_saw_unfinished_rekey {
         return Err(Error::Config(format!(
-            "board {} has an unfinished rekey pending recovery; run `bead board sync` to finish recovery",
-            store.dir().display()
+            "board {} has an unfinished rekey pending recovery; run `{}` to finish recovery",
+            store.dir().display(),
+            store.sync_command()
         )));
     }
     Err(Error::Config(format!(
