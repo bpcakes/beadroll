@@ -374,11 +374,7 @@ fn number(text: &std::ffi::OsStr, option: &str, what: &str) -> Result<usize, Fai
 }
 
 fn git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(workspace::root())
-        .output()
-        .ok()?;
+    let output = workspace::git().args(args).output().ok()?;
     output
         .status
         .success()

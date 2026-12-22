@@ -1,4 +1,5 @@
 use beadroll_git::REPO_LOCATION_ENV;
+use beadroll_test_support::isolated_git_env;
 
 use super::*;
 
@@ -159,13 +160,7 @@ fn detached_settings_strip_repo_env_keep_git_config_and_isolate_sha256_checkouts
     orig.os_login = Some("georg".to_owned());
 
     let init_env = Env::new(
-        [
-            (
-                OsString::from("PATH"),
-                std::env::var_os("PATH").unwrap_or_default(),
-            ),
-            (OsString::from("HOME"), dir.path().as_os_str().to_owned()),
-        ],
+        isolated_git_env(),
         Some(sha256_repo.clone()),
         dir.path().to_path_buf(),
     )
@@ -214,15 +209,8 @@ fn detached_board_sync_env_uses_sha1_bare_repo_from_inside_sha256_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let sha256_repo = dir.path().join("sha256");
     std::fs::create_dir_all(&sha256_repo).unwrap();
-    let vars = BTreeMap::from([
-        (
-            OsString::from("PATH"),
-            std::env::var_os("PATH").unwrap_or_default(),
-        ),
-        (OsString::from("HOME"), dir.path().as_os_str().to_owned()),
-    ]);
     let orig = Settings::from_process(
-        vars,
+        isolated_git_env(),
         Some(sha256_repo),
         dir.path().as_os_str().to_owned(),
         dir.path().to_path_buf(),

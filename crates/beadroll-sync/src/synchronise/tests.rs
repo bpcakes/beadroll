@@ -106,7 +106,13 @@ fn publish_manifest_ref(remote_env: &beadroll_git::Env, manifest: Vec<u8>, msg: 
         .unwrap()
         .stdout_text();
     let commit = remote_env
-        .git(["commit-tree", &tree, "-m", msg])
+        .git(
+            [
+                &beadroll_test_support::GIT_IDENTITY[..],
+                &["commit-tree", &tree, "-m", msg],
+            ]
+            .concat(),
+        )
         .check()
         .unwrap()
         .stdout_text();
@@ -115,34 +121,6 @@ fn publish_manifest_ref(remote_env: &beadroll_git::Env, manifest: Vec<u8>, msg: 
         .check()
         .unwrap();
     commit
-}
-
-fn test_git_vars(
-    root: &std::path::Path,
-) -> std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString> {
-    use std::ffi::OsString;
-    std::collections::BTreeMap::from([
-        (
-            OsString::from("PATH"),
-            std::env::var_os("PATH").unwrap_or_default(),
-        ),
-        (OsString::from("HOME"), root.as_os_str().to_owned()),
-        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-        (
-            OsString::from("GIT_CONFIG_GLOBAL"),
-            OsString::from("/dev/null"),
-        ),
-        (OsString::from("GIT_AUTHOR_NAME"), OsString::from("test")),
-        (
-            OsString::from("GIT_AUTHOR_EMAIL"),
-            OsString::from("test@example.com"),
-        ),
-        (OsString::from("GIT_COMMITTER_NAME"), OsString::from("test")),
-        (
-            OsString::from("GIT_COMMITTER_EMAIL"),
-            OsString::from("test@example.com"),
-        ),
-    ])
 }
 
 #[test]
@@ -154,7 +132,7 @@ fn tracker_synchronise_refuses_format_two_board_ref_without_adopting() {
     use beadroll_core::configuration::Configuration;
     use beadroll_git::Env;
     use beadroll_store::{Endpoint, NonEmptyUrl, Settings, Workspace, layout};
-    use beadroll_test_support::Sandbox;
+    use beadroll_test_support::{Sandbox, isolated_git_env};
 
     use super::synchronise_into;
 
@@ -169,7 +147,7 @@ fn tracker_synchronise_refuses_format_two_board_ref_without_adopting() {
         std::fs::create_dir_all(dir).unwrap();
     }
 
-    let base_vars = test_git_vars(root);
+    let base_vars = isolated_git_env();
     let mut remote_vars = base_vars.clone();
     remote_vars.insert(OsString::from("GIT_DIR"), remote.as_os_str().to_owned());
     let remote_env = Env::new(remote_vars, Some(remote.clone()), root.to_path_buf()).unwrap();

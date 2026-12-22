@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -16,7 +15,7 @@ use beadroll_store::{
     BoardBinding, BoardStore, ForceMode, PublishedState, SetDefault, Settings, UncertainPush,
     hex_token,
 };
-use beadroll_test_support::git_command;
+use beadroll_test_support::{git_command, isolated_git_env};
 
 use super::{
     BoardInitOutcome, BoardInitRequest, BoardJoinOutcome, BoardJoinRequest, init_board, join_board,
@@ -128,18 +127,8 @@ pub(crate) fn detached_settings(
     checkout: &Path,
     failpoints: Option<&str>,
 ) -> Arc<Settings> {
-    let mut vars: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(k, _)| {
-            !k.to_str()
-                .is_some_and(|name| name.starts_with("GIT_") || name.starts_with("BEAD_"))
-        })
-        .collect();
+    let mut vars = isolated_git_env();
     vars.insert(OsString::from("BEAD_HOME"), home.as_os_str().to_owned());
-    vars.insert(
-        OsString::from("GIT_CONFIG_GLOBAL"),
-        OsString::from("/dev/null"),
-    );
-    vars.insert(OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1"));
     if let Some(fp) = failpoints {
         vars.insert(OsString::from("BEAD_FAILPOINTS"), OsString::from(fp));
     }
@@ -157,17 +146,7 @@ pub(crate) fn detached_settings(
 pub(crate) fn init_remote(dir: &Path, name: &str, format: ObjectFormat) -> PathBuf {
     let remote = dir.join(format!("{name}-{}.git", format.as_str()));
     let env = Env::new(
-        [
-            (
-                OsString::from("PATH"),
-                std::env::var_os("PATH").unwrap_or_default(),
-            ),
-            (
-                OsString::from("GIT_CONFIG_GLOBAL"),
-                OsString::from("/dev/null"),
-            ),
-            (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-        ],
+        isolated_git_env(),
         Some(PathBuf::from("/")),
         std::env::temp_dir(),
     )
@@ -195,17 +174,7 @@ pub(crate) fn init_sha1_checkout(dir: &Path) -> PathBuf {
     let checkout = dir.join("sha1-checkout");
     std::fs::create_dir_all(&checkout).unwrap();
     let env = Env::new(
-        [
-            (
-                OsString::from("PATH"),
-                std::env::var_os("PATH").unwrap_or_default(),
-            ),
-            (
-                OsString::from("GIT_CONFIG_GLOBAL"),
-                OsString::from("/dev/null"),
-            ),
-            (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-        ],
+        isolated_git_env(),
         Some(checkout.clone()),
         std::env::temp_dir(),
     )

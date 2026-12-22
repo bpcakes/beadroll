@@ -24,10 +24,9 @@ mod repository;
 pub(crate) mod scan;
 
 pub(crate) fn tracked(pathspecs: &[&str], expected: &str) -> Vec<String> {
-    let listed = std::process::Command::new("git")
+    let listed = crate::workspace::git()
         .args(["ls-files", "-z", "--"])
         .args(pathspecs)
-        .current_dir(crate::workspace::root())
         .output()
         .expect("git runs");
     assert!(listed.status.success(), "git ls-files failed");
