@@ -160,3 +160,22 @@ fn list_filters_and_pagination_cover_ownership_conflicts_subtree_and_offset() {
         assert_eq!(page["has_more"], Json::Bool(more), "{page:?}");
     }
 }
+
+#[test]
+fn mine_counts_an_offline_claim_until_someone_else_holds_the_issue() {
+    let (sandbox, a) = crate::tracker("mine-a");
+    let b = Machine::new(&sandbox, "mine-b");
+    let contested = a.create("Claimed by both");
+    a.expect_json(["sync"]);
+    b.expect_json(["sync"]);
+    let mine = |machine: &Machine| json_ids(&machine.list(&["--mine"])["issues"]);
+
+    a.expect_json(["claim", &contested, "--offline"]);
+    assert_eq!(mine(&a), [contested.as_str()]);
+
+    b.expect_json(["claim", &contested]);
+    a.expect_json(["sync"]);
+    assert!(mine(&a).is_empty(), "{:?}", a.show(&contested));
+    assert_eq!(a.expect_json(["count", "--mine"]), json!({"count": 0}));
+    assert_eq!(mine(&b), [contested.as_str()]);
+}
