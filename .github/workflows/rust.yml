@@ -86,7 +86,8 @@ jobs:
   test:
     name: cargo nextest (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # macOS takes 26 to 30 minutes; a hung test is nextest's to stop, after five.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
