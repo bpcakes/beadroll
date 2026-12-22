@@ -171,10 +171,6 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
   directory, and the wall clock (`Settings.clock`: `now_ns` for event stamps, `real_ns` for local
   wall time), passing explicit `Settings`, `Env`, and paths downwards (`xtask` enforces this, and
   that only `beadroll-git` and the test sandbox start `git`).
-- **`beadroll-core` is a library for other programs too.** They read published trackers and boards
-  with it, so a public function without a caller in this workspace may have one elsewhere: never
-  hide or remove one as unused. `tests/core/outside_readers.rs` reads a tracker as such a program
-  does; a function that a reader turns out to need belongs in it.
 - **Structured errors with paths.** Crates define precise `thiserror` enums mapping to a `Code`
   (`bead prime` lists all of them). OS errors in `beadroll-store` and `beadroll-sync` always name
   their path via `IoError::at` (`"{strerror}: {path}"`, never `IoError::bare`).
@@ -189,6 +185,10 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
   `sweep::sweep` (`module_inception`), enforced by `xtask`. Workspace `unsafe` is limited to three
   documented `// SAFETY:` blocks: `beadroll::sys`, `beadroll_git::runner`, and
   `xtask::timing::heap`.
+- **`beadroll-core` is a library for other programs too.** They read published trackers and boards
+  with it, so a public function without a caller in this workspace may have one elsewhere: never
+  hide or remove one as unused. `tests/core/outside_readers.rs` reads a tracker as such a program
+  does; a function that a reader turns out to need belongs in it.
 - **Module and file hygiene.** Any remaining intra-doc links are verified by `cargo doc`; no
   `mod.rs` files; keep Rust files under 500 lines and split by subject well before the 800-line hard
   cap.
