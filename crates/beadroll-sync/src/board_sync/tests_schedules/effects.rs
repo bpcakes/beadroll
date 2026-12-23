@@ -11,8 +11,8 @@ use super::super::merge::BoardMergeResult;
 use super::super::protocol::{Effects, LockBudget, RoundTip, SeedStanding, TipSource};
 use super::super::pull::{BoardPublication, ReconciledUncertain, SeededTip};
 use super::world::{
-    Commit, Flying, Lock, Property, STORES, Shared, Undone, commit_of, commit_oid, digests,
-    listing, take,
+    Commit, Flying, Lock, Log, Property, STORES, Shared, Undone, commit_of, commit_oid, digests,
+    holds, listing, take,
 };
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult};
@@ -82,14 +82,14 @@ impl Simulated {
     }
 
     /// `began` is the remote's tip, by its place in `tips`, when the exchange began.
-    pub(super) fn answer(&self, publication: BoardPublication, answers_for: u64, began: usize) {
+    pub(super) fn answer(&self, publication: BoardPublication, answers_for: &Log, began: usize) {
         let mut world = self.shared.borrow_mut();
         let id = self.id;
         world.say(format!("#{id} answers {publication:?}"));
         let reached = (world.tips[began..].iter().flatten())
-            .any(|tip| world.commits[*tip].log[self.store] >= answers_for);
+            .any(|tip| holds(&world.commits[*tip].log, answers_for));
         if publication == BoardPublication::Confirmed && !reached {
-            let why = format!("#{id} answers for {answers_for} events the remote never had");
+            let why = format!("#{id} answers for {answers_for:?}, which the remote never had");
             world.breaks(Property::ConfirmedReachedTheRemote, why);
         }
         let left = world.stores[self.store].marker.as_ref();
@@ -99,7 +99,7 @@ impl Simulated {
             world.breaks(Property::UnconfirmedLeavesNoMarker, why);
         }
         let landable = self.pushed.iter().find(|push| {
-            let flies = |flying: &Flying| flying.commit == **push && !flying.fenced;
+            let flies = |flying: &Flying| flying.commit == **push;
             world.tips.contains(&Some(**push)) || world.flying.iter().any(flies)
         });
         if publication == BoardPublication::Unconfirmed
@@ -156,7 +156,7 @@ impl Simulated {
             lease,
             commit,
             store: self.store,
-            fenced: world.tip() != Some(lease),
+            displaced: false,
         };
         Some(match fault {
             1 => {
@@ -194,7 +194,7 @@ impl Simulated {
                 BoardPushResult::Rejected
             }
             _ if world.land(lease, commit) => {
-                world.stores[self.store].seen = Some(commit);
+                world.show(self.store, Some(commit));
                 BoardPushResult::Ok
             }
             _ => BoardPushResult::Rejected,
@@ -255,7 +255,7 @@ impl Effects for Simulated {
             return Err(Error::RemoteUnreachable("simulated".to_owned()));
         }
         let tip = self.shared.borrow().tip();
-        self.shared.borrow_mut().stores[self.store].seen = tip;
+        self.shared.borrow_mut().show(self.store, tip);
         let Some(mut tip) = tip else {
             return Err(Error::ManifestMissing("simulated".to_owned()));
         };
@@ -392,7 +392,9 @@ impl Effects for Simulated {
         self.turn("build tree").await;
         let world = self.shared.borrow();
         let log = world.stores[self.store].log;
-        if log == world.commits[commit_of(tip)].log {
+        let theirs = world.commits[commit_of(tip)].log;
+        let own_only = world.undone == Some(Undone::OthersEvents);
+        if log == theirs || (own_only && log[self.store] == theirs[self.store]) {
             return Ok(BoardBuiltTree::Unchanged);
         }
         Ok(BoardBuiltTree::Changed {

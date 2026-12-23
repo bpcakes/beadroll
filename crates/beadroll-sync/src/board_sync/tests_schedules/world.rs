@@ -52,6 +52,8 @@ pub(super) enum Undone {
     PriorMarker,
     UncertainAnswer,
     FetchAfterRejection,
+    /// A store then publishes only what it wrote, not what a rollback took from the remote.
+    OthersEvents,
 }
 
 pub(super) struct Commit {
@@ -63,7 +65,9 @@ pub(super) struct Flying {
     pub(super) lease: usize,
     pub(super) commit: usize,
     pub(super) store: usize,
-    pub(super) fenced: bool,
+    /// Its store has seen the remote elsewhere than on the lease, and may forget the push. A
+    /// rollback to the lease lets it land even so, which adds only events its store still holds.
+    pub(super) displaced: bool,
 }
 
 #[derive(Default)]
@@ -233,17 +237,18 @@ impl World {
         self.tips.last().copied().flatten()
     }
 
-    fn move_tip(&mut self, tip: Option<usize>) {
-        self.tips.push(tip);
+    /// A deleted ref displaces no push: a store that finds none keeps its marker.
+    pub(super) fn show(&mut self, store: usize, tip: Option<usize>) {
+        self.stores[store].seen = tip;
         for push in &mut self.flying {
-            push.fenced |= tip != Some(push.lease);
+            push.displaced |= push.store == store && tip.is_some_and(|tip| tip != push.lease);
         }
     }
 
     pub(super) fn land(&mut self, lease: usize, commit: usize) -> bool {
         let lands = self.tip() == Some(lease);
         if lands {
-            self.move_tip(Some(commit));
+            self.tips.push(Some(commit));
         }
         lands
     }
@@ -294,7 +299,7 @@ impl World {
         pulling.meta.published_state = Some(published);
         pulling.dirty = false;
         pulling.cached = Some(tip);
-        pulling.seen = Some(tip);
+        self.show(store, Some(tip));
         Some(SeededTip::from_binding(&self.binding, oid))
     }
 
@@ -319,7 +324,7 @@ impl World {
         }
         let unrecorded = self.flying.iter().find(|push| {
             let store = &self.stores[push.store];
-            !push.fenced && !store.transport.get() && store.marker.is_none()
+            !push.displaced && !store.transport.get() && store.marker.is_none()
         });
         if let Some(push) = unrecorded {
             let why = format!("store {} forgot its push {}", push.store, push.commit);
@@ -332,7 +337,11 @@ impl World {
             let at = self.tape.below(self.flying.len());
             let push = self.flying.swap_remove(at);
             let landed = self.land(push.lease, push.commit);
-            self.note(if landed { "landed-late" } else { "displaced" });
+            self.note(match (landed, push.displaced) {
+                (true, true) => "landed-after-rollback",
+                (true, false) => "landed-late",
+                (false, _) => "displaced",
+            });
         }
         if !self.tape.once_in(80) {
             return;
@@ -340,16 +349,16 @@ impl World {
         match self.tip() {
             None => {
                 let before = self.tips.iter().rev().find_map(|tip| *tip);
-                self.move_tip(before);
+                self.tips.push(before);
                 self.note("ref-restored");
             }
             Some(_) if self.tape.below(3) == 2 => {
-                self.move_tip(None);
+                self.tips.push(None);
                 self.note("ref-deleted");
             }
             Some(tip) => {
                 if let Some(parent) = self.commits[tip].parent {
-                    self.move_tip(Some(parent));
+                    self.tips.push(Some(parent));
                     self.note("rolled-back");
                 }
             }
@@ -371,20 +380,22 @@ async fn command(shared: Shared, store: usize, id: usize, kind: Kind) {
         Kind::SeededPost | Kind::SeededSync => shared.borrow_mut().pull(store),
         Kind::Post | Kind::Sync => None,
     };
-    if matches!(kind, Kind::Post | Kind::SeededPost) {
+    let posts = matches!(kind, Kind::Post | Kind::SeededPost);
+    if posts {
         let ws = Rc::clone(&shared.borrow().stores[store].ws);
         let _lock = take(ws, LockBudget::Round).await;
         on.turn("append").await;
         shared.borrow_mut().stores[store].log[store] += 1;
     }
     // A sync answers for what the store held when it began, a post for its own event.
-    let answers_for = shared.borrow().stores[store].log[store];
+    let held = shared.borrow().stores[store].log;
+    let answers_for = std::array::from_fn(|at| if posts && at != store { 0 } else { held[at] });
     on.turn("take transport.lock").await;
     let transport = Rc::clone(&shared.borrow().stores[store].transport);
     let _transport_lock = take(transport, LockBudget::Round).await;
     let began = shared.borrow().tips.len() - 1;
     let publication = exchange(&mut on, seeded).await.publication();
-    on.answer(publication, answers_for, began);
+    on.answer(publication, &answers_for, began);
 }
 
 fn step(shared: &Shared, running: &mut BTreeMap<usize, Command>, id: usize) {
@@ -443,7 +454,7 @@ fn settle(shared: &Shared) {
         }
         if world.tip().is_none() {
             let before = world.tips.iter().rev().find_map(|tip| *tip);
-            world.move_tip(before);
+            world.tips.push(before);
         }
         world.say("settling".to_owned());
     }
@@ -460,10 +471,8 @@ fn settle(shared: &Shared) {
     let remote = world.tip().map(|tip| world.commits[tip].log);
     let apart = (world.stores.iter()).position(|store| Some(store.log) != remote);
     if let Some(at) = apart {
-        let why = format!(
-            "store {at} holds {:?}, not {remote:?}",
-            world.stores[at].log
-        );
+        let log = world.stores[at].log;
+        let why = format!("store {at} holds {log:?}, not {remote:?}");
         world.breaks(Property::StoresConverge, why);
     }
     let kept = (world.stores.iter()).position(|store| !world.may_forget(store));

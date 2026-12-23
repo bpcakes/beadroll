@@ -1,7 +1,7 @@
 //! Exchanges over generated schedules: several commands on several stores, interleaved and killed
 //! between any two effects, over a remote that loses replies, holds pushes and is rolled back.
 //! `BEAD_SCHEDULES` sets how many are run. The seeds count from one, so a longer run repeats a
-//! shorter one first.
+//! shorter one first. A run shorter than the default need not meet every fault.
 
 mod effects;
 mod tape;
@@ -14,7 +14,7 @@ use world::{Outcome, Property, Undone, run};
 
 const SCHEDULES: u64 = 5_000;
 
-const FAULTS: [&str; 19] = [
+const FAULTS: [&str; 21] = [
     "busy-lock",
     "cancelled-in-pause",
     "cancelled-validation",
@@ -26,6 +26,7 @@ const FAULTS: [&str; 19] = [
     "held-push",
     "invalid-board",
     "killed-in-push",
+    "landed-after-rollback",
     "landed-late",
     "lost-push",
     "lost-reply",
@@ -34,6 +35,7 @@ const FAULTS: [&str; 19] = [
     "refused",
     "rejected-in-place",
     "rolled-back",
+    "unreachable",
 ];
 
 fn shrunk(whole: &Outcome, undone: Option<Undone>) -> Outcome {
@@ -67,8 +69,9 @@ fn generated_exchanges_answer_truly_and_lose_nothing() {
             *fired.entry(fault).or_default() += times;
         }
     }
-    for fault in FAULTS {
-        assert!(fired.contains_key(fault), "{fault} never fired: {fired:?}");
+    if schedules >= SCHEDULES {
+        let met: Vec<&str> = fired.keys().copied().collect();
+        assert_eq!(met, FAULTS, "{fired:?}");
     }
 }
 
@@ -84,6 +87,7 @@ fn undoing_a_protection_does_the_harm_it_guards_against() {
             Undone::FetchAfterRejection,
             Property::RetrySeesTheRemoteMove,
         ),
+        (Undone::OthersEvents, Property::ConfirmedReachedTheRemote),
     ] {
         breaking(harm, undone);
     }
@@ -91,8 +95,8 @@ fn undoing_a_protection_does_the_harm_it_guards_against() {
 
 #[test]
 fn a_failing_schedule_shrinks_to_a_shorter_one_that_fails_alike() {
-    let whole = breaking(Property::PushIsOnRecord, Undone::Marker);
-    let shrunk = shrunk(&whole, Some(Undone::Marker));
+    let whole = breaking(Property::UnconfirmedCannotLand, Undone::UncertainAnswer);
+    let shrunk = shrunk(&whole, Some(Undone::UncertainAnswer));
     assert_eq!(shrunk.property(), whole.property());
     assert!(shrunk.trace.len() < whole.trace.len());
 }
