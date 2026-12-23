@@ -3,7 +3,6 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,7 +10,7 @@ use beadroll_git::IoError;
 use rustix::fs::{AtFlags, Mode, OFlags};
 
 use super::directory::parent_of;
-use super::{Durability, flush_atomic, rename_atomic, short_sha256_hex16};
+use super::{Durability, enforce_private_file, flush_atomic, rename_atomic, short_sha256_hex16};
 use crate::Error;
 use crate::failpoint::Failpoints;
 
@@ -85,10 +84,7 @@ impl<D: AsFd> TempFile<D> {
                 TempName::Sequenced => display,
             };
             let meta = file.metadata().map_err(|err| IoError::at(&err, context))?;
-            if (meta.mode() & 0o777) != 0o600 {
-                rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
-                    .map_err(|err| IoError::at(&io::Error::from(err), context))?;
-            }
+            enforce_private_file(&file, &meta, context)?;
             return Ok((file, guard));
         }
         let dir = parent_of(display).display();

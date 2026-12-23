@@ -12,12 +12,14 @@ mod ambient_state;
 mod catch_alls;
 mod default_board;
 mod deferred;
+mod file_handling;
 mod file_lengths;
 mod finding_names;
 mod import_lines;
 mod lint_exemptions;
 mod markdown;
 mod modes_read_as_flags;
+mod named_values;
 mod pathless_errors;
 mod product;
 mod raw_bead_commands;
@@ -26,10 +28,9 @@ pub(crate) mod scan;
 mod test_fixtures;
 
 pub(crate) fn tracked(pathspecs: &[&str], expected: &str) -> Vec<String> {
-    let listed = std::process::Command::new("git")
+    let listed = crate::workspace::git()
         .args(["ls-files", "-z", "--"])
         .args(pathspecs)
-        .current_dir(crate::workspace::root())
         .output()
         .expect("git runs");
     assert!(listed.status.success(), "git ls-files failed");

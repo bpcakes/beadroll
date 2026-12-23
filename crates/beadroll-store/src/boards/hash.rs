@@ -107,14 +107,7 @@ mod tests {
             let repo = dir.path().join(flag);
             std::fs::create_dir_all(&repo).unwrap();
             let env = Env::new(
-                [
-                    (
-                        OsString::from("PATH"),
-                        std::env::var_os("PATH").unwrap_or_default(),
-                    ),
-                    (OsString::from("HOME"), dir.path().as_os_str().to_owned()),
-                    (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-                ],
+                beadroll_test_support::isolated_git_env(),
                 Some(repo.clone()),
                 dir.path().to_path_buf(),
             )
@@ -122,18 +115,10 @@ mod tests {
             env.git(["init", "-q", "--bare", &format!("--object-format={flag}")])
                 .check()
                 .unwrap();
-            let repo_env = Env::new(
-                [
-                    (
-                        OsString::from("PATH"),
-                        std::env::var_os("PATH").unwrap_or_default(),
-                    ),
-                    (OsString::from("GIT_DIR"), repo.as_os_str().to_owned()),
-                ],
-                Some(PathBuf::from("/")),
-                dir.path().to_path_buf(),
-            )
-            .unwrap();
+            let mut vars = beadroll_test_support::isolated_git_env();
+            vars.insert(OsString::from("GIT_DIR"), repo.into_os_string());
+            let repo_env =
+                Env::new(vars, Some(PathBuf::from("/")), dir.path().to_path_buf()).unwrap();
             for (idx, payload) in payloads.iter().enumerate() {
                 let file_path = dir.path().join(format!("{flag}-{idx}.bin"));
                 std::fs::write(&file_path, payload).unwrap();

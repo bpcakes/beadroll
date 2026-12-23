@@ -15,7 +15,9 @@ use super::pull::{BoardPublication, verify_binding_unchanged};
 use crate::error::Error;
 use crate::link::{BoardFetchDirtyState, Link, MergeProgress};
 
-const STEP4_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a push the remote has answered waits for ws.lock to record the answer, or a created
+/// board to install itself, after an interruption.
+pub(super) const CLEANUP_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct BoardExchangeOutcome<S> {
@@ -350,7 +352,7 @@ pub(super) fn invalidate_published_state_or_annotate(
 
 fn invalidate_published_state(store: &BoardStore, binding: &BoardBinding) -> Result<(), Error> {
     let cleanup_deadline =
-        Deadline::after(STEP4_CLEANUP_TIMEOUT).min(store.workspace().settings.git.deadline());
+        Deadline::after(CLEANUP_LOCK_TIMEOUT).min(store.workspace().settings.git.deadline());
     let ws_lock = store.lock_ws(cleanup_deadline, None)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     let last_sync = BoardMeta::read(store.dir()).ok().and_then(|m| m.last_sync);
@@ -368,7 +370,7 @@ pub(super) fn acknowledge_push_ok(
     binding: &BoardBinding,
     commit_published: &PublishedState,
 ) -> Result<(), Error> {
-    let cleanup_deadline = Deadline::after(STEP4_CLEANUP_TIMEOUT);
+    let cleanup_deadline = Deadline::after(CLEANUP_LOCK_TIMEOUT);
     let ws_lock = store.lock_ws(cleanup_deadline, None)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     ws_lock.clear_uncertain_push()?;
@@ -389,7 +391,7 @@ pub(super) fn clear_push_uncertain(
     written: &UncertainPush,
     restore_prior: Option<&UncertainPush>,
 ) -> Result<(), Error> {
-    let cleanup_deadline = Deadline::after(STEP4_CLEANUP_TIMEOUT);
+    let cleanup_deadline = Deadline::after(CLEANUP_LOCK_TIMEOUT);
     let ws_lock = store.lock_ws(cleanup_deadline, None)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     if let Some(current) = UncertainPush::read(store.dir())?

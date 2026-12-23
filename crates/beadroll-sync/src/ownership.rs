@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::op::{CONFIRMED, PROVISIONAL};
 use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_git::{Oid, PushOutcome};
@@ -36,8 +37,8 @@ pub enum Mode {
 impl Mode {
     pub fn as_str(self) -> &'static str {
         match self {
-            Mode::Online => "online",
-            Mode::Offline => "offline",
+            Mode::Online => CONFIRMED,
+            Mode::Offline => PROVISIONAL,
             Mode::Local => "local",
         }
     }

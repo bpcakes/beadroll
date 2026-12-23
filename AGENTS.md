@@ -170,7 +170,7 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
 - **No ambient state in libraries.** Only `beadroll::cli` reads environment variables, the working
   directory, and the wall clock (`Settings.clock`: `now_ns` for event stamps, `real_ns` for local
   wall time), passing explicit `Settings`, `Env`, and paths downwards (`xtask` enforces this, and
-  that only `beadroll-git` and the test sandbox start `git`).
+  that `git` starts in one place each for the product, its tests, and `xtask`).
 - **Structured errors with paths.** Crates define precise `thiserror` enums mapping to a `Code`
   (`bead prime` lists all of them). OS errors in `beadroll-store` and `beadroll-sync` always name
   their path via `IoError::at` (`"{strerror}: {path}"`, never `IoError::bare`).
@@ -183,7 +183,7 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
 - **Lint exemptions and `unsafe`.** Exemptions sit at crate or module roots (`#![allow(...,
   reason = "...")]`), never on items except `beadroll_git::runner::detach` (`unsafe_code`) and
   `sweep::sweep` (`module_inception`), enforced by `xtask`. Workspace `unsafe` is limited to three
-  documented `// SAFETY:` blocks: `beadroll::sys`, `beadroll_git::runner`, and
+  modules, each use documented by `// SAFETY:`: `beadroll::sys`, `beadroll_git::runner`, and
   `xtask::timing::heap`.
 - **`beadroll-core` is a library for other programs too.** They read published trackers and boards
   with it, so a public function without a caller in this workspace may have one elsewhere: never

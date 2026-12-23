@@ -105,24 +105,23 @@ fn format_entries(
                 TreePosition::Last => guides.push(Guide::Blank),
             }
             let epic_blockers: Vec<String>;
-            let shown_blockers: &[String] =
-                if issue.issue_type() == "epic" && !entry.open_blockers.is_empty() {
-                    let children = st.children(issue.uid());
-                    if children.is_empty() {
-                        &blockers
-                    } else {
-                        let child_set: HashSet<EventId> = children.iter().copied().collect();
-                        epic_blockers = entry
-                            .open_blockers
-                            .iter()
-                            .filter(|b| !child_set.contains(&b.uid()))
-                            .map(|b| b.key().to_owned())
-                            .collect();
-                        &epic_blockers
-                    }
-                } else {
+            let shown_blockers: &[String] = if issue.is_epic() && !entry.open_blockers.is_empty() {
+                let children = st.children(issue.uid());
+                if children.is_empty() {
                     &blockers
-                };
+                } else {
+                    let child_set: HashSet<EventId> = children.iter().copied().collect();
+                    epic_blockers = entry
+                        .open_blockers
+                        .iter()
+                        .filter(|b| !child_set.contains(&b.uid()))
+                        .map(|b| b.key().to_owned())
+                        .collect();
+                    &epic_blockers
+                }
+            } else {
+                &blockers
+            };
             lines.push(render_line(&prefix, entry, &owners, shown_blockers));
         }
         nodes.push(node_value(entry, blockers, owners));

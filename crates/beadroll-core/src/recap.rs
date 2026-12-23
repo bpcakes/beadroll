@@ -2,6 +2,7 @@ mod cursor;
 
 use crate::id::EventId;
 use crate::journal::SettledJournal;
+use crate::op::OpName;
 use crate::order::Order;
 
 pub use cursor::{CursorError, decode_cursor, encode_cursor};
@@ -39,7 +40,7 @@ pub fn unseen(journal: SettledJournal<'_>, window: Window<'_>) -> Unseen {
             continue;
         };
         placed.push(*id);
-        if seen.get(at).copied().unwrap_or(false) || event.op_name() == "init" {
+        if seen.get(at).copied().unwrap_or(false) || event.op_name() == OpName::Init.as_str() {
             continue;
         }
         match window {

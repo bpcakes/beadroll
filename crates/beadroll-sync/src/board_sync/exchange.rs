@@ -17,11 +17,11 @@ use super::pull::{
 };
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult, Link, SyncDirection};
-use crate::synchronise::{ROUNDS, Rebuild, pause};
+use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause};
 
 pub use super::ack::{BoardExchangeFailure, BoardExchangeOutcome};
 
-enum Step2Plan {
+enum RoundPlan {
     NothingToPublish { tip: Oid },
     InterruptedConfirmed(Error),
     RefreshSeed,
@@ -36,14 +36,10 @@ struct PrepareRound<'a> {
 }
 
 fn exchange_conflict_error(link: &Link<'_>) -> Error {
-    let detail = if link.last_error.contains("[remote rejected]") {
-        format!(" (the remote last answered: {})", link.last_error)
-    } else {
-        String::new()
-    };
     Error::SyncConflict(format!(
-        "the remote board kept moving; run `{}` again{detail}",
-        link.board_sync_command()
+        "the remote board kept moving; run `{}` again{}",
+        link.board_sync_command(),
+        conflict_detail(link)
     ))
 }
 
@@ -128,7 +124,7 @@ pub(crate) fn exchange_board_observed<V: BoardValidator>(
         // A retry can install a withdrawal and then fail before validation.
         // Invalidate the previous observation even if this round has no state.
         observe(&binding, round_state.as_ref());
-        let step2 = match prepared {
+        let plan = match prepared {
             Ok(plan) => plan,
             Err(error) if rebuild.consume_for_damage(&error) => {
                 drop(round_state);
@@ -142,8 +138,8 @@ pub(crate) fn exchange_board_observed<V: BoardValidator>(
                 return Err(acc.fail(error, BoardPublication::Unconfirmed, link.rebuilt.clone()));
             }
         };
-        let ready = match step2 {
-            Step2Plan::NothingToPublish { tip } => {
+        let ready = match plan {
+            RoundPlan::NothingToPublish { tip } => {
                 let change = tip_change_since(initial_remote_tip.as_ref(), &tip);
                 return finish_unchanged(
                     tip,
@@ -155,15 +151,15 @@ pub(crate) fn exchange_board_observed<V: BoardValidator>(
                     change,
                 );
             }
-            Step2Plan::InterruptedConfirmed(err) => {
+            RoundPlan::InterruptedConfirmed(err) => {
                 drop(round_state);
                 return Err(acc.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
             }
-            Step2Plan::RefreshSeed => {
+            RoundPlan::RefreshSeed => {
                 drop(round_state);
                 continue;
             }
-            Step2Plan::ReadyToPush(ready) => ready,
+            RoundPlan::ReadyToPush(ready) => ready,
         };
         let ack_ctx = AckCtx {
             store,
@@ -200,10 +196,10 @@ fn execute_and_acknowledge<S>(
         ready,
         attempt,
     } = ctx;
-    // Step 3 (outside ws.lock, still under transport.lock): unlocked push with tip lease.
+    // Push with a lease on the tip, outside ws.lock and still under transport.lock.
     let push_result = link.push_board_commit(&ready.commit_oid, Some(&ready.fetched_tip));
 
-    // Step 4: acknowledge using a dedicated uncancelled ws.lock cleanup budget.
+    // The push has been answered: record that under ws.lock within a budget no cancellation cuts.
     match push_result {
         BoardPushResult::Ok => finish_push_ok(
             AckCtx {
@@ -302,7 +298,7 @@ fn prepare_round<V: BoardValidator>(
     validator: &mut V,
     acc: &mut ExchangeAccum,
     state_out: &mut Option<V::State>,
-) -> Result<Step2Plan, Error> {
+) -> Result<RoundPlan, Error> {
     let PrepareRound {
         store,
         binding,
@@ -346,9 +342,9 @@ fn prepare_round<V: BoardValidator>(
         effective_deadline,
         cancel,
     };
-    let step2_result = prepare_under_ws_lock(ws_ctx, link, validator, acc, state_out);
+    let plan = prepare_under_ws_lock(ws_ctx, link, validator, acc, state_out);
     validator.after_unlock();
-    step2_result
+    plan
 }
 
 struct PrepareWsCtx<'a> {
@@ -368,7 +364,7 @@ fn prepare_under_ws_lock<V: BoardValidator>(
     validator: &mut V,
     acc: &mut ExchangeAccum,
     state_out: &mut Option<V::State>,
-) -> Result<Step2Plan, Error> {
+) -> Result<RoundPlan, Error> {
     let PrepareWsCtx {
         store,
         binding,
@@ -385,7 +381,7 @@ fn prepare_under_ws_lock<V: BoardValidator>(
     if matches!(round_tip, RoundTip::Seeded(_))
         && seed_contradicts_published_state(store.dir(), link, ws_lock.binding(), &listing)?
     {
-        return Ok(Step2Plan::RefreshSeed);
+        return Ok(RoundPlan::RefreshSeed);
     }
     if matches!(round_tip, RoundTip::Fetched(_)) {
         prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
@@ -421,7 +417,7 @@ fn prepare_under_ws_lock<V: BoardValidator>(
                     && matches!(built, BoardBuiltTree::Unchanged) =>
             {
                 let _ = clear_reconciled_uncertain(store, &ws_lock, &reconciled);
-                return Ok(Step2Plan::InterruptedConfirmed(err));
+                return Ok(RoundPlan::InterruptedConfirmed(err));
             }
             Err(err) => return Err(err),
         };
@@ -432,9 +428,9 @@ fn prepare_under_ws_lock<V: BoardValidator>(
             // A seeded no-op cannot prove the remote tip did not advance or get deleted since
             // PullOnly; force a fresh fetch before returning Confirmed.
             if matches!(round_tip, RoundTip::Seeded(_)) {
-                return Ok(Step2Plan::RefreshSeed);
+                return Ok(RoundPlan::RefreshSeed);
             }
-            Ok(Step2Plan::NothingToPublish {
+            Ok(RoundPlan::NothingToPublish {
                 tip: round_tip.into_oid(),
             })
         }
@@ -450,7 +446,7 @@ fn prepare_under_ws_lock<V: BoardValidator>(
                 commit_published: commit_published.clone(),
             };
             ws_lock.write_uncertain_push(&new_uncertain)?;
-            Ok(Step2Plan::ReadyToPush(Box::new(ReadyPush {
+            Ok(RoundPlan::ReadyToPush(Box::new(ReadyPush {
                 fetched_tip: tip,
                 commit_oid,
                 commit_published,

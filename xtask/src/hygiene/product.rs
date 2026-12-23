@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use super::scan::{TokenKind, code_only, scan};
@@ -39,20 +40,39 @@ fn test_modules(name: &str, text: &str) -> Vec<String> {
 /// at its place.
 pub(super) fn product_code(text: &str) -> String {
     let code = code_only(text);
+    let tests = test_items(&code);
+    without(code, tests)
+}
+
+/// `product_code` with its literals.
+pub(super) fn product_source(text: &str) -> String {
+    let comments = (scan(text))
+        .filter(|token| token.kind == TokenKind::Comment)
+        .map(|token| token.range);
+    let left_out = comments.chain(test_items(&code_only(text))).collect();
+    without(text.to_owned(), left_out)
+}
+
+fn without(text: String, left_out: Vec<Range<usize>>) -> String {
+    let mut bytes = text.into_bytes();
+    for byte in left_out.into_iter().flatten() {
+        if bytes[byte] != b'\n' {
+            bytes[byte] = b' ';
+        }
+    }
+    String::from_utf8(bytes).expect("masking whole items with spaces preserves UTF-8")
+}
+
+fn test_items(code: &str) -> Vec<Range<usize>> {
     let attribute = regex!(r"#\[cfg\(test\)\]");
-    let mut out = code.clone().into_bytes();
+    let mut items = Vec::new();
     let mut cursor = 0;
     while let Some(found) = attribute.find(&code[cursor..]) {
-        let start = cursor + found.start();
-        let end = item_end(&code, cursor + found.end());
-        for byte in &mut out[start..end] {
-            if *byte != b'\n' {
-                *byte = b' ';
-            }
-        }
+        let end = item_end(code, cursor + found.end());
+        items.push(cursor + found.start()..end);
         cursor = end;
     }
-    String::from_utf8(out).expect("masking whole items with spaces preserves UTF-8")
+    items
 }
 
 fn item_end(code: &str, start: usize) -> usize {
@@ -151,4 +171,8 @@ fn only_what_cfg_test_covers_is_left_out_of_the_product_code() {
     let names = regex!(r"(?i)\b[tp]\d+\b");
     let kept: Vec<&str> = names.find_iter(&code).map(|name| name.as_str()).collect();
     assert_eq!(kept, ["P1", "P2", "p3", "p4", "p5", "p6", "p7", "p8"]);
+
+    let source = product_source("f(\"p1\"); // p2\n#[cfg(test)]\nfn t() { \"p3\" }\ng(\"p4\");\n");
+    let kept: Vec<&str> = names.find_iter(&source).map(|name| name.as_str()).collect();
+    assert_eq!(kept, ["p1", "p4"]);
 }

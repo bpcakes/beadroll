@@ -5,8 +5,8 @@ use beadroll_core::event::FORMAT;
 use beadroll_core::published::{ManifestError, manifest_is_format_one, validate_manifest};
 use beadroll_core::text::{str_of, strip};
 use beadroll_git::{
-    IoError, ObjectFormat, Oid, Output, StoredFormat, board_object_format_mismatch,
-    lost_to_other_fetch, remote_lacks_objects, stored_format,
+    ObjectFormat, Oid, Output, StoredFormat, board_object_format_mismatch, lost_to_other_fetch,
+    remote_lacks_objects, stored_format,
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
@@ -128,16 +128,7 @@ impl Link<'_> {
                 && self.stored_format_differs(format)?
             {
                 self.before_replacement();
-                let stale = self
-                    .git_dir
-                    .with_file_name(format!(".sync.{}.stale", hex_token(32)));
-                match std::fs::rename(&self.git_dir, &stale) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(IoError::at(&error, &stale).into());
-                    }
-                    _ => {}
-                }
-                let _ = std::fs::remove_dir_all(&stale);
+                super::replaced::discard(&self.git_dir)?;
             }
             self.object_format = wanted;
         }

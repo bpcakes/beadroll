@@ -8,6 +8,8 @@ pub const META: &str = "meta.json";
 
 pub const SYNC_GIT: &str = "sync.git";
 
+pub const SYNC_GIT_DAMAGED_PREFIX: &str = "sync.git.damaged-";
+
 pub const EVENTS: &str = "events";
 
 pub const CLAIMS: &str = "claims";

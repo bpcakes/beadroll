@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::{DirBuilder, File};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,7 +16,9 @@ use super::registry::{
     AliasChoice, BoardRegistry, BoardRegistryLock, SetDefault, parse_store_dir_name,
 };
 use crate::error::Error;
-use crate::fs::{LockedFile, dir_entries, flush_parent, is_real_directory, private_dir};
+use crate::fs::{
+    LockedFile, dir_entries, enforce_private_file, flush_parent, is_real_directory, private_dir,
+};
 use crate::identity::hex_token;
 use crate::layout;
 use crate::settings::Settings;
@@ -59,11 +61,7 @@ fn create_private_empty_file(path: &Path) -> Result<(), Error> {
         .map(File::from)
         .map_err(|err| IoError::at(&io::Error::from(err), path))?;
     let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
-    if (meta.mode() & 0o777) != 0o600 {
-        rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
-            .map_err(|err| IoError::at(&io::Error::from(err), path))?;
-    }
-    Ok(())
+    enforce_private_file(&file, &meta, path)
 }
 
 fn find_retained_store(

@@ -342,7 +342,7 @@ impl State {
             if !seen.insert(parent.uid()) {
                 continue;
             }
-            if parent.issue_type() == "epic" {
+            if parent.is_epic() {
                 epics.push(parent);
             }
             stack.extend(self.parents_of(parent));
