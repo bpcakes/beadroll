@@ -1,6 +1,6 @@
 use beadroll_store::UncertainPush;
 
-use super::super::super::protocol::Ended;
+use super::super::super::protocol::{Ended, LockBudget};
 use super::super::super::pull::{BoardPublication, ReconciledUncertain};
 use super::super::world::{Flying, Log, Property, World, commit_oid, holds, number_of};
 use super::Simulated;
@@ -16,6 +16,10 @@ pub(super) enum Due {
     Push,
     Pause,
     Rebuild,
+    /// What a fetch that failed with this error says of the last publication.
+    Invalidation(Error),
+    /// The local ref of an accepted push, which added so many events.
+    Keep(i64),
     Answer(End),
 }
 
@@ -66,11 +70,32 @@ impl Simulated {
         error
     }
 
+    pub(super) fn fetch_fails(&mut self, error: Error) -> Error {
+        self.due = Due::Invalidation(error.clone());
+        error
+    }
+
+    /// Ends the round, or leaves a clean-up undone, which is warned of. Either way the marker on
+    /// disk may outlast the exchange.
+    pub(super) fn failed_under(&mut self, budget: LockBudget, error: Error) -> Error {
+        let marker = self.shared.borrow().stores[self.store].marker.clone();
+        self.stuck.extend(marker.map(|marker| marker.commit_oid));
+        match budget {
+            LockBudget::Round => self.ended_by(error),
+            LockBudget::Cleanup => {
+                self.unrecorded = true;
+                self.owes_warning(error)
+            }
+        }
+    }
+
     /// What the answer of a push leaves the exchange to do.
     pub(super) fn hear(&mut self, attempt: &UncertainPush, answer: &BoardPushResult) {
         let end = match answer {
             BoardPushResult::Ok => {
-                End::Pushed((self.shared.borrow()).added(number_of(&attempt.commit_oid)))
+                let commit = number_of(&attempt.commit_oid);
+                self.due = Due::Keep(self.shared.borrow().added(commit));
+                return;
             }
             BoardPushResult::Refused { message } => End::Refused(message.clone()),
             BoardPushResult::Uncertain { message, error } => {
@@ -153,8 +178,8 @@ impl Simulated {
         let left = marker.map(|marker| marker.commit_oid.clone());
         let own = left
             .as_ref()
-            .is_some_and(|left| self.attempts.contains(left));
-        if publication == BoardPublication::Unconfirmed && own && !self.warned {
+            .is_some_and(|left| self.attempts.contains(left) && !self.stuck.contains(left));
+        if publication == BoardPublication::Unconfirmed && own {
             let why = format!("#{id} left its push on record, and says it cannot have landed");
             world.breaks(Property::UnconfirmedLeavesNoMarker, why);
         }
@@ -211,22 +236,21 @@ impl Simulated {
     }
 
     /// A confirmed exchange has recorded what the remote now holds, and leaves a marker only for an
-    /// earlier push that is still on its way. Without a warning, only a dirty mark and an earlier
-    /// marker may outlast a write that failed.
+    /// earlier push that is still on its way. Each may only be left undone by its own failure.
     fn check_settled(&self, world: &mut World, publication: BoardPublication) {
         let store = &world.stores[self.store];
         let Some(seen) = store.seen else { return };
         let confirmed = publication == BoardPublication::Confirmed;
-        if !confirmed || self.warned || store.log != world.commits[seen].log {
+        if !confirmed || store.log != world.commits[seen].log {
             return;
         }
-        let excused = self.failed.get();
         let settled = store.marker.as_ref().is_none_or(|marker| {
             let judged = world.reconciled(marker, &commit_oid(seen));
             matches!(judged, ReconciledUncertain::StillInFlight(_))
-                || (excused && !self.attempts.contains(&marker.commit_oid))
+                || self.stuck.contains(&marker.commit_oid)
         });
-        if !settled || !world.on_record(store) || (store.dirty && !excused) {
+        let recorded = self.unrecorded || world.on_record(store);
+        if !settled || !recorded || (store.dirty && !self.still_dirty) {
             let why = format!("#{}: dirty {}, {:?}", self.id, store.dirty, store.marker);
             world.breaks(Property::ConfirmedLeavesNothingToSettle, why);
         }
@@ -241,6 +265,15 @@ impl Simulated {
         {
             let why = format!("#{} pushes again on {lease}, which had moved on", self.id);
             world.breaks(Property::RetrySeesTheRemoteMove, why);
+        }
+    }
+
+    /// A push of unknown fate is judged against the remote as it is now, not against a seed.
+    pub(super) fn check_judged_afresh(&self) {
+        let mut world = self.shared.borrow_mut();
+        if let Some(marker) = &world.stores[self.store].marker {
+            let why = format!("#{} reuses its seed, with {marker:?} on record", self.id);
+            world.breaks(Property::JudgesPushesAfresh, why);
         }
     }
 
@@ -276,6 +309,7 @@ impl Simulated {
         self.due = Due::Push;
         self.validated = None;
         self.unchanged = false;
+        self.unrecorded = false;
     }
 
     pub(super) fn check_due(&self, begun: &Due) {

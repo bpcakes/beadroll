@@ -45,6 +45,7 @@ pub(super) enum Property {
     NoNetworkUnderWsLock,
     ValidatedStateIsHandedOn,
     RetrySeesTheRemoteMove,
+    JudgesPushesAfresh,
     WarnsOfWhatFailed,
     RoundsAreCounted,
     CommandsFinish,

@@ -1,6 +1,5 @@
 mod checks;
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::future::{pending, poll_fn};
 use std::rc::Rc;
@@ -14,8 +13,8 @@ use super::super::merge::BoardMergeResult;
 use super::super::protocol::{Effects, LockBudget, RoundTip, SeedStanding, TipSource};
 use super::super::pull::{BoardPublication, ReconciledUncertain, SeededTip};
 use super::world::{
-    Commit, Flying, Lock, Log, Property, STORES, Shared, Undone, commit_oid, digests, listing,
-    number_of, take, tree_oid,
+    Commit, Flying, Lock, Log, Property, STORES, Shared, Store, Undone, commit_oid, digests,
+    listing, number_of, take, tree_oid,
 };
 use checks::{Due, End};
 
@@ -30,7 +29,6 @@ pub(super) struct Simulated {
     id: usize,
     attempts: Vec<Oid>,
     pushed: Vec<usize>,
-    warned: bool,
     /// What failed while cleaning up, until the exchange warns of it.
     unwarned: Option<Error>,
     rejected: Option<(usize, usize)>,
@@ -47,7 +45,14 @@ pub(super) struct Simulated {
     unmarked: bool,
     /// Whether the remote has been asked, by a fetch or an accepted push.
     asked: bool,
-    failed: Cell<bool>,
+    /// Of the last wait for ws.lock.
+    budget: LockBudget,
+    /// The markers on disk when something failed that would have replaced them.
+    stuck: Vec<Oid>,
+    /// Whether a clean-up of this round failed before it recorded the publication.
+    unrecorded: bool,
+    /// Whether clearing the dirty mark has failed since the publication was recorded.
+    still_dirty: bool,
     /// Whether validation still holds what it defers until ws.lock is released.
     deferred: bool,
     /// What this round has validated, and what the observer was shown last.
@@ -69,7 +74,6 @@ impl Simulated {
             id,
             attempts: Vec::new(),
             pushed: Vec::new(),
-            warned: false,
             unwarned: None,
             rejected: None,
             rejections: 0,
@@ -81,7 +85,10 @@ impl Simulated {
             unchanged: false,
             unmarked: false,
             asked: false,
-            failed: Cell::new(false),
+            budget: LockBudget::Round,
+            stuck: Vec::new(),
+            unrecorded: false,
+            still_dirty: false,
             deferred: false,
             validated: None,
             shown: None,
@@ -99,29 +106,42 @@ impl Simulated {
         self.shared.borrow_mut().say(line);
     }
 
-    async fn write(&self, effect: &str) -> Result<(), Error> {
+    /// Fails before it takes effect, or after, when a rename or a removal cannot be flushed.
+    async fn write(&self, effect: &str, apply: impl FnOnce(&mut Store)) -> Result<(), Error> {
         self.turn(effect).await;
-        match self.shared.borrow_mut().fault("failed-write", 80) {
-            true => {
-                self.failed.set(true);
-                Err(failed(effect))
-            }
+        let mut world = self.shared.borrow_mut();
+        if world.fault("failed-write", 80) {
+            return Err(failed(effect));
+        }
+        apply(&mut world.stores[self.store]);
+        match world.fault("failed-flush", 120) {
+            true => Err(failed(effect)),
             false => Ok(()),
         }
     }
 
-    /// A write that fails while cleaning up only earns a warning.
-    async fn write_under(&mut self, lock: &Lock, effect: &str) -> Result<(), Error> {
-        let written = self.write(effect).await;
-        match lock.budget {
-            LockBudget::Round => written.map_err(|error| self.ended_by(error)),
-            LockBudget::Cleanup => written.map_err(|error| self.owes_warning(error)),
+    async fn write_under(
+        &mut self,
+        lock: &Lock,
+        effect: &str,
+        apply: impl FnOnce(&mut Store),
+    ) -> Result<(), Error> {
+        let written = self.write(effect, apply).await;
+        written.map_err(|error| self.failed_under(lock.budget, error))
+    }
+
+    async fn read(&self, effect: &str) -> Result<(), Error> {
+        self.turn(effect).await;
+        match self.shared.borrow_mut().fault("failed-read", 200) {
+            true => Err(failed(effect)),
+            false => Ok(()),
         }
     }
 
     async fn try_lock(&mut self, budget: LockBudget) -> Result<Lock, Error> {
         self.turn("take ws.lock").await;
         self.recorded = false;
+        self.budget = budget;
         if self.shared.borrow_mut().fault("busy-lock", 40) {
             return Err(Error::Store(beadroll_store::Error::Timeout));
         }
@@ -132,11 +152,26 @@ impl Simulated {
     /// Reads or writes `sync.git`, which may turn out to be damaged.
     async fn git(&mut self, effect: &str) -> Result<(), Error> {
         self.turn(effect).await;
-        if !self.shared.borrow_mut().fault("damaged-in-place", 150) {
+        let mut world = self.shared.borrow_mut();
+        let error = if world.fault("damaged-in-place", 150) {
+            world.damage(self.store)
+        } else if world.fault("failed-git", 300) {
+            failed(effect)
+        } else {
             return Ok(());
-        }
-        let error = self.shared.borrow_mut().damage(self.store);
+        };
+        drop(world);
         Err(self.ended_by(error))
+    }
+
+    /// Drops the digests of the last publication, as the store does within `fetch_failed`.
+    async fn invalidate(&mut self) -> Result<(), Error> {
+        let _lock = self.try_lock(LockBudget::Cleanup).await?;
+        let empty = self.shared.borrow().published(&[0; STORES]);
+        self.write("record no publication", |store| {
+            store.meta.published_state = Some(empty);
+        })
+        .await
     }
 
     fn undone(&self, undone: Undone) -> bool {
@@ -211,9 +246,13 @@ impl Simulated {
                 world.killed = true;
                 return None;
             }
-            5 => {
+            5 if world.tape.below(2) == 0 => {
                 world.note("damaged-before-push");
                 BoardPushResult::FailedBeforeStart(world.damage(self.store))
+            }
+            5 => {
+                world.note("never-started");
+                BoardPushResult::FailedBeforeStart(failed("start the push"))
             }
             6 => {
                 world.note("refused");
@@ -249,7 +288,6 @@ impl Effects for Simulated {
     }
 
     fn warn(&mut self, message: String) {
-        self.warned = true;
         self.check_warning(&message);
         self.shared
             .borrow_mut()
@@ -257,12 +295,18 @@ impl Effects for Simulated {
     }
 
     async fn marker(&mut self) -> Result<Option<UncertainPush>, Error> {
-        self.turn("read marker").await;
+        if let Err(error) = self.read("read marker").await {
+            return Err(match self.holds_ws_lock() {
+                true => self.failed_under(self.budget, error),
+                false => error,
+            });
+        }
         Ok(self.shared.borrow().stores[self.store].marker.clone())
     }
 
     async fn reuse(&mut self, seed: SeededTip) -> Result<Option<RoundTip>, Error> {
         self.begin_round();
+        self.check_judged_afresh();
         self.git("reuse seed").await?;
         let tip = number_of(seed.tip());
         let cached = self.shared.borrow().stores[self.store].cached == Some(tip);
@@ -281,35 +325,36 @@ impl Effects for Simulated {
             return Ok(());
         }
         let error = self.shared.borrow_mut().damage(self.store);
-        Err(self.ended_by(error))
+        Err(self.fetch_fails(error))
     }
 
     async fn mark_dirty(&mut self) -> Result<(), Error> {
         self.unmarked = false;
-        if let Err(error) = self.write("mark dirty").await {
+        let marks = !self.undone(Undone::DirtyMark);
+        let marked = self.write("mark dirty", |store| store.dirty |= marks).await;
+        marked.map_err(|error| {
             self.unmarked = true;
-            return Err(self.ended_by(error));
-        }
-        if !self.undone(Undone::DirtyMark) {
-            self.shared.borrow_mut().stores[self.store].dirty = true;
-        }
-        Ok(())
+            self.fetch_fails(error)
+        })
     }
 
     async fn fetch(&mut self) -> Result<RoundTip, Error> {
-        self.git("fetch").await?;
+        let started = self.git("fetch").await;
+        started.map_err(|error| self.fetch_fails(error))?;
         self.check_handed_on("fetch");
         if self.shared.borrow_mut().fault("unreachable", 12) {
             let error = Error::RemoteUnreachable("simulated".to_owned());
-            return Err(self.ended_by(error));
+            return Err(self.fetch_fails(error));
         }
         let tip = self.shared.borrow().tip();
         self.shared.borrow_mut().show(self.store, tip);
         let Some(mut tip) = tip else {
             let error = Error::ManifestMissing("simulated".to_owned());
-            return Err(self.ended_by(error));
+            return Err(self.fetch_fails(error));
         };
         self.shared.borrow_mut().stores[self.store].cached = Some(tip);
+        let listed = self.git("list the tip").await;
+        listed.map_err(|error| self.fetch_fails(error))?;
         if self.undone(Undone::FetchAfterRejection) && self.rejected.is_some() {
             tip = self.fetched.unwrap_or(tip);
         }
@@ -320,24 +365,21 @@ impl Effects for Simulated {
 
     /// As `invalidate_after_failed_fetch` does, whose writes pull and rekey share.
     async fn fetch_failed(&mut self, error: Error) -> Error {
+        self.check_due(&Due::Invalidation(error.clone()));
         if !self.unmarked && !matches!(error, Error::ManifestMissing(_)) {
-            return error;
+            return self.ended_by(error);
         }
-        let Ok(lock) = self.try_lock(LockBudget::Cleanup).await else {
-            return error;
-        };
-        if self.write("record no publication").await.is_err() {
-            return error;
+        let invalidated = self.invalidate().await.is_ok();
+        if invalidated && !self.unmarked {
+            let _ = self.write("clear dirty", |store| store.dirty = false).await;
         }
-        let empty = self.shared.borrow().published(&[0; STORES]);
-        self.shared.borrow_mut().stores[self.store]
-            .meta
-            .published_state = Some(empty);
-        drop(lock);
-        if !self.unmarked && self.write("clear dirty").await.is_ok() {
-            self.shared.borrow_mut().stores[self.store].dirty = false;
+        if invalidated || !self.unmarked {
+            return self.ended_by(error);
         }
-        error
+        self.ended_by(Error::WithHint {
+            source: Box::new(error),
+            hint: "the last publication is still on record".to_owned(),
+        })
     }
 
     async fn reconcile(&mut self, tip: &Oid) -> Result<ReconciledUncertain, Error> {
@@ -359,12 +401,13 @@ impl Effects for Simulated {
     }
 
     async fn keep_pushed(&mut self, attempt: &UncertainPush) -> Result<(), Error> {
-        if let Err(error) = self.write("keep pushed ref").await {
-            return Err(self.owes_warning(error));
-        }
         let commit = number_of(&attempt.commit_oid);
-        self.shared.borrow_mut().stores[self.store].cached = Some(commit);
-        Ok(())
+        let added = self.shared.borrow().added(commit);
+        self.check_due(&Due::Keep(added));
+        self.due = Due::Answer(End::Pushed(added));
+        let keep = |store: &mut Store| store.cached = Some(commit);
+        let kept = self.write("keep pushed ref", keep).await;
+        kept.map_err(|error| self.owes_warning(error))
     }
 
     async fn pause(&mut self, _attempt: u32) -> Result<(), Error> {
@@ -385,28 +428,26 @@ impl Effects for Simulated {
     async fn rebuild(&mut self) -> Result<(), Error> {
         self.check_due(&Due::Rebuild);
         self.rebuilt = true;
-        if let Err(error) = self.write("rebuild sync.git").await {
+        let replace = |store: &mut Store| store.damaged = false;
+        if let Err(error) = self.write("rebuild sync.git", replace).await {
             return Err(self.ended_by(error));
         }
-        self.shared.borrow_mut().stores[self.store].damaged = false;
         self.due = Due::Round;
         Ok(())
     }
 
     async fn lock(&mut self, budget: LockBudget) -> Result<Lock, Error> {
         let taken = self.try_lock(budget).await;
-        taken.map_err(|error| match budget {
-            LockBudget::Round => self.ended_by(error),
-            LockBudget::Cleanup => self.owes_warning(error),
-        })
+        taken.map_err(|error| self.failed_under(budget, error))
     }
 
     async fn seed_standing(
         &mut self,
-        _lock: &Lock,
+        lock: &Lock,
         listing: &[TreeEntry],
     ) -> Result<SeedStanding, Error> {
-        self.turn("weigh seed").await;
+        let read = self.read("weigh seed").await;
+        read.map_err(|error| self.failed_under(lock.budget, error))?;
         let world = self.shared.borrow();
         let store = &world.stores[self.store];
         let standing = match store.dirty {
@@ -428,9 +469,8 @@ impl Effects for Simulated {
         if pruning == Pruning::Unchanged || self.undone(Undone::DigestsBeforePush) {
             return Ok(());
         }
-        self.write_under(lock, "prune publication").await?;
-        self.shared.borrow_mut().stores[self.store].meta = meta;
-        Ok(())
+        self.write_under(lock, "prune publication", |store| store.meta = meta)
+            .await
     }
 
     async fn merge(&mut self, lock: &Lock, round: &RoundTip) -> Result<BoardMergeResult, Error> {
@@ -439,8 +479,8 @@ impl Effects for Simulated {
             let ours = self.shared.borrow().stores[self.store].log[replica];
             if theirs > ours && !self.undone(Undone::Merge) {
                 self.git("read a segment").await?;
-                self.write_under(lock, "merge a segment").await?;
-                self.shared.borrow_mut().stores[self.store].log[replica] = theirs;
+                let merge = |store: &mut Store| store.log[replica] = theirs;
+                self.write_under(lock, "merge a segment", merge).await?;
             }
         }
         Ok(BoardMergeResult {
@@ -450,12 +490,15 @@ impl Effects for Simulated {
     }
 
     async fn record(&mut self, lock: &Lock, published: &PublishedState) -> Result<(), Error> {
-        self.write_under(lock, "record publication").await?;
+        let records = lock.budget == LockBudget::Cleanup || !self.undone(Undone::DigestsBeforePush);
+        self.write_under(lock, "record publication", |store| {
+            if records {
+                store.meta.published_state = Some(published.clone());
+            }
+        })
+        .await?;
         self.recorded = true;
-        if lock.budget == LockBudget::Cleanup || !self.undone(Undone::DigestsBeforePush) {
-            let store = &mut self.shared.borrow_mut().stores[self.store];
-            store.meta.published_state = Some(published.clone());
-        }
+        self.still_dirty = false;
         Ok(())
     }
 
@@ -465,9 +508,8 @@ impl Effects for Simulated {
             let why = format!("#{} clears it before the record", self.id);
             (self.shared.borrow_mut()).breaks(Property::DirtyUntilRecorded, why);
         }
-        if dirty && self.write("clear dirty").await.is_ok() {
-            self.shared.borrow_mut().stores[self.store].dirty = false;
-        }
+        let clear = |store: &mut Store| store.dirty = false;
+        self.still_dirty = dirty && self.write("clear dirty", clear).await.is_err();
     }
 
     async fn build(&mut self, _lock: &Lock, tip: &Oid) -> Result<BoardBuiltTree, Error> {
@@ -546,21 +588,19 @@ impl Effects for Simulated {
     }
 
     async fn write_marker(&mut self, lock: &Lock, push: &UncertainPush) -> Result<(), Error> {
-        self.write_under(lock, "write marker").await?;
-        let earlier = self.shared.borrow().stores[self.store].marker.is_some();
+        let earlier = self.shared.borrow().stores[self.store].marker.clone();
         let marker = match lock.budget {
-            LockBudget::Round if self.undone(Undone::Marker) => return Ok(()),
-            LockBudget::Round if earlier && self.undone(Undone::LaterMarker) => return Ok(()),
+            LockBudget::Round if self.undone(Undone::Marker) => earlier,
+            LockBudget::Round if earlier.is_some() && self.undone(Undone::LaterMarker) => earlier,
             LockBudget::Cleanup if self.undone(Undone::PriorMarker) => None,
             _ => Some(push.clone()),
         };
-        self.shared.borrow_mut().stores[self.store].marker = marker;
-        Ok(())
+        self.write_under(lock, "write marker", |store| store.marker = marker)
+            .await
     }
 
     async fn clear_marker(&mut self, lock: &Lock) -> Result<(), Error> {
-        self.write_under(lock, "clear marker").await?;
-        self.shared.borrow_mut().stores[self.store].marker = None;
-        Ok(())
+        self.write_under(lock, "clear marker", |store| store.marker = None)
+            .await
     }
 }

@@ -62,6 +62,45 @@ fn exchange_refuses_a_push_marker_of_another_binding_and_leaves_it_in_place() {
 }
 
 #[test]
+fn a_push_marker_that_was_not_flushed_stops_the_push_and_is_settled_by_the_next_exchange() {
+    let dir = TestDir::new();
+    let (init_a, _join_b, setup_a) = dir.init_board_pair();
+    let tip = remote_tip(&setup_a.remote, DEFAULT_BOARD_REF).unwrap();
+    append_line(&init_a.store, r#"{"v":2,"id":"a1"}"#);
+    let failing = detached_settings(
+        &setup_a.home,
+        &setup_a.checkout,
+        Some("dir-flush:uncertain-push.json=errno(EIO)"),
+    );
+    let failing = BoardStore::open_alias(failing, "company").unwrap();
+
+    let stopped =
+        exchange_board(&failing, &mut NoopBoardValidator, None, Deadline::Never).unwrap_err();
+    assert!(
+        matches!(stopped.error, Error::Store(beadroll_store::Error::Io(_))),
+        "{stopped:?}"
+    );
+    assert_eq!(stopped.publication, BoardPublication::Unconfirmed);
+    let marker = UncertainPush::read(init_a.store.dir()).unwrap().unwrap();
+    assert_eq!(marker.fetched_tip.as_ref(), Some(&tip));
+    let remote = remote_tip(&setup_a.remote, DEFAULT_BOARD_REF);
+    assert_eq!(remote.as_ref(), Some(&tip));
+
+    let settled = exchange_board(
+        &init_a.store,
+        &mut NoopBoardValidator,
+        None,
+        Deadline::Never,
+    )
+    .unwrap();
+    assert_eq!(settled.publication, BoardPublication::Confirmed);
+    let remote = remote_tip(&setup_a.remote, DEFAULT_BOARD_REF);
+    assert_eq!(remote, Some(settled.tip));
+    assert_ne!(remote, Some(tip));
+    assert_eq!(UncertainPush::read(init_a.store.dir()).unwrap(), None);
+}
+
+#[test]
 fn stale_seed_preserves_uncertain_push_and_seeded_noop_detects_deleted_ref() {
     let dir = TestDir::new();
     let (init_a, join_b, setup_a) = dir.init_board_pair();

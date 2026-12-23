@@ -14,7 +14,7 @@ use world::{Outcome, Property, Undone, run};
 
 const SCHEDULES: u64 = 5_000;
 
-const FAULTS: [&str; 23] = [
+const FAULTS: [&str; 27] = [
     "busy-lock",
     "cancelled-in-pause",
     "cancelled-validation",
@@ -23,6 +23,9 @@ const FAULTS: [&str; 23] = [
     "damaged-before-push",
     "damaged-in-place",
     "displaced",
+    "failed-flush",
+    "failed-git",
+    "failed-read",
     "failed-write",
     "held-push",
     "invalid-board",
@@ -31,6 +34,7 @@ const FAULTS: [&str; 23] = [
     "landed-late",
     "lost-push",
     "lost-reply",
+    "never-started",
     "ref-deleted",
     "ref-restored",
     "refused",
