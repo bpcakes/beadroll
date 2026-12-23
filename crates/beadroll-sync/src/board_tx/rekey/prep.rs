@@ -32,7 +32,7 @@ pub(super) fn fetch_remote_for_rekey(
     force: ForceMode,
 ) -> Result<FetchedForRekey, Error> {
     let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-    let (tip, listing) = fetch_and_list_round(store, &mut link, binding)?;
+    let (tip, listing) = fetch_and_list_round(transport_lock, &mut link, binding)?;
     let reconciled = reconcile_uncertain_push(&mut link, binding, &tip, store.dir())?;
     let clear_uncertain = match reconciled {
         ReconciledUncertain::None => RekeyClearUncertain::Keep,

@@ -10,15 +10,17 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::text::newlines;
 use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{
-    BoardBinding, BoardTail, FileMode, PublishedPin, PublishedState, SegmentDigest, Unflushed,
-    bounded_board_archive_base, complete_board_prefix, extend_segment, flush_parent, read,
-    repair_board_tail, write_atomic, write_atomic_unflushed,
+    BoardBinding, BoardTail, FileMode, Memo, PublishedPin, PublishedState, SegmentDigest,
+    Unflushed, Workspace, bounded_board_archive_base, complete_board_prefix, extend_segment,
+    flush_parent, read, repair_board_tail, write_atomic, write_atomic_unflushed,
 };
 
 pub(crate) use preflight::preflight_board_merge;
 
+use super::local::{LocalSegments, local_segments};
+use super::remote::BoardRemote;
 use crate::error::Error;
-use crate::link::{BlobUse, Link, MergeProgress};
+use crate::link::MergeProgress;
 use preflight::{
     LocalReplicaMap, classify_replica_filename_relation, collect_local_segments,
     collect_remote_segments,
@@ -54,7 +56,17 @@ pub(crate) struct BoardMergeResult {
     pub(super) remote_lines: BTreeMap<String, usize>,
 }
 
+/// Which version is merged into which store.
+#[derive(Clone, Copy)]
+struct Merging<'a> {
+    ws: &'a Workspace,
+    tip: &'a Oid,
+    own: ReplicaId,
+    scope: BoardMergeScope,
+}
+
 struct MergeWork<'a> {
+    at: Merging<'a>,
     acc: &'a mut BoardMergeAcc,
     unflushed: Unflushed,
     remote_lines: BTreeMap<String, usize>,
@@ -64,10 +76,9 @@ struct MergeWork<'a> {
 }
 
 impl MergeWork<'_> {
-    fn merge_fork_stamp(&mut self, ws: &beadroll_store::Workspace) -> i128 {
-        *self
-            .merge_fork_stamp
-            .get_or_insert_with(|| ws.settings.clock.real_ns())
+    fn merge_fork_stamp(&mut self) -> i128 {
+        let clock = &self.at.ws.settings.clock;
+        *self.merge_fork_stamp.get_or_insert_with(|| clock.real_ns())
     }
 }
 
@@ -133,14 +144,13 @@ fn has_higher_segment<T>(map: &BTreeMap<String, T>, file: &str) -> bool {
 }
 
 fn archive_foreign_from(
-    link: &Link<'_>,
     replica: ReplicaId,
     lower: Bound<&str>,
     remote_segments: &BTreeMap<String, (&str, &Oid)>,
-    local_blobs: &BTreeMap<String, (Oid, u64)>,
+    local_blobs: &LocalSegments,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
-    let ws = link.workspace();
+    let ws = work.at.ws;
     let Some(files) = work.local_by_replica.get(&replica) else {
         return Ok(());
     };
@@ -157,7 +167,7 @@ fn archive_foreign_from(
     if higher.is_empty() {
         return Ok(());
     }
-    let stamp = work.merge_fork_stamp(ws);
+    let stamp = work.merge_fork_stamp();
     // Archive and remove higher-numbered local segments in descending order BEFORE replacing
     // earlier divergent files so an interrupted fork merge stays restart-safe.
     let mut last_removed: Option<PathBuf> = None;
@@ -213,7 +223,7 @@ fn segment_change(
 }
 
 fn extend_local_segment(
-    link: &mut Link<'_>,
+    memo: &mut Memo,
     path: &str,
     ours: &[u8],
     theirs: &[u8],
@@ -221,14 +231,14 @@ fn extend_local_segment(
     their_lines: usize,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
-    let ws = link.workspace();
+    let ws = work.at.ws;
     let target = ws.dir.join(path);
     let added = their_lines as i64 - newlines(ours) as i64;
     work.acc.progress = MergeProgress::Merged;
     match theirs.get(ours.len()..).filter(|_| !ours.is_empty()) {
         Some(more) => {
             extend_segment(&target, more)?;
-            link.memo().wrote(path, &target, theirs, written_oid);
+            memo.wrote(path, &target, theirs, written_oid);
         }
         None => {
             write_atomic_unflushed(
@@ -237,7 +247,7 @@ fn extend_local_segment(
                 &mut work.unflushed,
                 &ws.settings.failpoints,
             )?;
-            link.memo().wrote(path, &target, theirs, written_oid);
+            memo.wrote(path, &target, theirs, written_oid);
         }
     }
     work.acc.pulled += added;
@@ -245,12 +255,10 @@ fn extend_local_segment(
 }
 
 fn merge_one_segment(
-    link: &mut Link<'_>,
-    tip: &Oid,
-    binding: &BoardBinding,
+    remote: &mut dyn BoardRemote,
     seg: SegmentEntry<'_>,
     remote_segments: &BTreeMap<String, (&str, &Oid)>,
-    local: &BTreeMap<String, (Oid, u64)>,
+    local: &LocalSegments,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let SegmentEntry {
@@ -259,13 +267,13 @@ fn merge_one_segment(
         replica,
         remote_oid,
     } = seg;
-    let ws = link.workspace();
+    let Merging { ws, tip, own, .. } = work.at;
     let target = ws.dir.join(path);
     if let Some((local_oid, local_len)) = local.get(path)
         && local_oid == remote_oid
         && regular_file_present(&target)?
     {
-        let lines = link.memo().lines(path, &target)?;
+        let lines = remote.memo().lines(path, &target)?;
         work.remote_lines.insert(path.to_owned(), lines);
         work.published_segments.insert(
             path.to_owned(),
@@ -277,7 +285,7 @@ fn merge_one_segment(
         return Ok(());
     }
     let ours_opt = read_if_present(&target)?;
-    let blob = link.blob(tip, remote_oid)?;
+    let blob = remote.segment(tip, remote_oid)?;
     work.published_segments.insert(
         path.to_owned(),
         SegmentDigest {
@@ -298,7 +306,7 @@ fn merge_one_segment(
             &mut work.unflushed,
             &ws.settings.failpoints,
         )?;
-        link.memo().wrote(path, &target, &theirs, written_oid);
+        remote.memo().wrote(path, &target, &theirs, written_oid);
         work.acc.pulled += their_lines as i64;
         return Ok(());
     };
@@ -312,7 +320,7 @@ fn merge_one_segment(
         SegmentChange::Keep => return Ok(()),
         SegmentChange::Extend => {
             return extend_local_segment(
-                link,
+                remote.memo(),
                 path,
                 &ours,
                 &theirs,
@@ -323,18 +331,11 @@ fn merge_one_segment(
         }
         SegmentChange::Replace => {}
     }
-    if replica == binding.replica {
+    if replica == own {
         return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
     }
-    archive_foreign_from(
-        link,
-        replica,
-        Bound::Excluded(file),
-        remote_segments,
-        local,
-        work,
-    )?;
-    let stamp = work.merge_fork_stamp(ws);
+    archive_foreign_from(replica, Bound::Excluded(file), remote_segments, local, work)?;
+    let stamp = work.merge_fork_stamp();
     let archive = fork_archive_path(stamp, &target)?;
     work.acc.progress = MergeProgress::Merged;
     write_atomic(&archive, &ours, FileMode::Private, &ws.settings.failpoints)?;
@@ -344,21 +345,27 @@ fn merge_one_segment(
         &mut work.unflushed,
         &ws.settings.failpoints,
     )?;
-    link.memo().wrote(path, &target, &theirs, written_oid);
+    remote.memo().wrote(path, &target, &theirs, written_oid);
     work.acc.forks.push(path.to_owned());
     Ok(())
 }
 
 pub(crate) fn merge_board_segments(
-    link: &mut Link<'_>,
+    remote: &mut dyn BoardRemote,
+    ws: &Workspace,
     tip: &Oid,
     binding: &BoardBinding,
     listing: &[TreeEntry],
     scope: BoardMergeScope,
     acc: &mut BoardMergeAcc,
 ) -> Result<BoardMergeResult, Error> {
-    let ws = link.workspace();
-    link.reload_memo();
+    let at = Merging {
+        ws,
+        tip,
+        own: binding.replica,
+        scope,
+    };
+    remote.reload_memo();
     let events = beadroll_store::pin_board_events(ws)?;
     let local_by_replica = collect_local_segments(ws, &events, |path, replica, _| {
         if !scope.includes(replica) {
@@ -371,19 +378,12 @@ pub(crate) fn merge_board_segments(
         result?;
         Ok(true)
     })?;
-    let local = link.local_board_blobs(BlobUse::Comparison, binding.object_format)?;
+    let local = local_segments(ws, remote.memo(), binding.object_format)?;
     let remote_by_replica = collect_remote_segments(ws, tip, listing, scope)?;
-    foreign::check_foreign_history(
-        link,
-        tip,
-        binding.replica,
-        &remote_by_replica,
-        &local,
-        &events,
-        scope,
-    )?;
+    foreign::check_foreign_history(remote, at, &remote_by_replica, &local, &events)?;
     drop(events);
     let mut work = MergeWork {
+        at,
         acc,
         unflushed: Unflushed::new(),
         remote_lines: BTreeMap::new(),
@@ -409,7 +409,6 @@ pub(crate) fn merge_board_segments(
                     return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
                 }
                 archive_foreign_from(
-                    link,
                     replica,
                     Bound::Included(&from_file),
                     &segments,
@@ -419,9 +418,7 @@ pub(crate) fn merge_board_segments(
             }
             for (file, &(path, remote_oid)) in &segments {
                 merge_one_segment(
-                    link,
-                    tip,
-                    binding,
+                    remote,
                     SegmentEntry {
                         path,
                         file,
@@ -440,7 +437,7 @@ pub(crate) fn merge_board_segments(
         work.unflushed.flush(&ws.settings.failpoints)?;
     }
     merged?;
-    link.save_memo();
+    remote.save_memo();
 
     Ok(BoardMergeResult {
         published_state: PublishedState {
@@ -452,15 +449,15 @@ pub(crate) fn merge_board_segments(
 }
 
 pub(super) fn count_newly_pushed_lines(
-    link: &mut Link<'_>,
+    ws: &Workspace,
+    memo: &mut Memo,
     digests: &BTreeMap<String, SegmentDigest>,
     remote_lines: &BTreeMap<String, usize>,
 ) -> Result<i64, Error> {
-    let ws = link.workspace();
     let mut pushed: i64 = 0;
     for path in digests.keys() {
         let target = ws.dir.join(path);
-        let local_lines = link.memo().lines(path, &target)?;
+        let local_lines = memo.lines(path, &target)?;
         let remote = remote_lines.get(path).copied().unwrap_or(0);
         pushed += local_lines.saturating_sub(remote) as i64;
     }

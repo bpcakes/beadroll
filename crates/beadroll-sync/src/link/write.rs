@@ -4,13 +4,11 @@ use std::path::Path;
 
 use beadroll_core::published::JournalPath;
 use beadroll_core::text::strip;
-use beadroll_git::{Hasher, IoError, ObjectFormat, Oid, Output, WriteError};
-use beadroll_store::{
-    FileKey, Memo, REMOTE_REF, board_segment_files, claim_files, claim_keys, git_blob_oid_of_path,
-    relative, segment_files,
-};
+use beadroll_git::{Hasher, IoError, Oid, Output, WriteError};
+use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
 use super::Link;
+use crate::board_sync::local::{LocalSegments, Unhashed, remembered_segments};
 use crate::error::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,59 +90,26 @@ impl Link<'_> {
         Ok(blobs)
     }
 
-    pub(crate) fn local_board_blobs(
-        &mut self,
-        for_tree: BlobUse,
-        object_format: ObjectFormat,
-    ) -> Result<BTreeMap<String, (Oid, u64)>, Error> {
+    pub(super) fn local_board_blobs(&mut self) -> Result<LocalSegments, Error> {
         let ws = self.ws;
-        let segments = board_segment_files(ws)?;
-        let entries: Vec<_> = segments
-            .iter()
-            .map(|file| (file.as_path(), relative(ws, file), FileKey::of(file)))
-            .collect();
-        let present: BTreeSet<&str> = entries.iter().map(|(_, name, _)| name.as_str()).collect();
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
-        memo.retain(|name| present.contains(name));
-        let mut blobs = BTreeMap::new();
-        let mut unknown = Vec::new();
-        for (file, name, key) in entries {
-            let remembered = key.as_ref().and_then(|key| {
-                let blob = memo.blob(&name, key)?;
-                (for_tree == BlobUse::Comparison || self.known.contains_blob(&name, blob))
-                    .then(|| (blob.to_owned(), key.byte_len()))
-            });
-            match remembered {
-                Some(entry) => {
-                    blobs.insert(name, entry);
-                }
-                None => unknown.push((file, name, key)),
-            }
-        }
+        let known = &self.known;
+        let (mut blobs, unknown) =
+            remembered_segments(ws, memo, |name, blob| known.contains_blob(name, blob))?;
         if unknown.is_empty() {
             return Ok(blobs);
         }
-        if for_tree == BlobUse::Comparison {
-            for (file, name, key) in unknown {
-                let (len, sha) = git_blob_oid_of_path(object_format, file)?;
-                if let Some(key) = key.filter(|key| key.byte_len() == len) {
-                    self.memo().hashed(&name, key, &sha);
-                }
-                blobs.insert(name, (sha, len));
-            }
-            return Ok(blobs);
-        }
-        let paths: Vec<&Path> = unknown.iter().map(|(file, ..)| *file).collect();
+        let paths: Vec<&Path> = unknown.iter().map(|entry| entry.file.as_path()).collect();
         let shas = self.hash_files(&paths)?;
-        for ((file, name, _), sha) in unknown.into_iter().zip(shas) {
-            let key = FileKey::of(file);
+        for (Unhashed { file, name, .. }, sha) in unknown.into_iter().zip(shas) {
+            let key = FileKey::of(&file);
             let len = match key {
                 Some(key) => {
                     self.memo().hashed(&name, key, &sha);
                     key.byte_len()
                 }
-                None => std::fs::metadata(file)
-                    .map_err(|err| IoError::at(&err, file))?
+                None => std::fs::metadata(&file)
+                    .map_err(|err| IoError::at(&err, &file))?
                     .len(),
             };
             self.hashed.push(name.clone());
