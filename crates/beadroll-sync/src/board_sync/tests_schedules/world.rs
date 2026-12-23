@@ -33,7 +33,7 @@ pub(super) fn holds(log: &Log, all_of: &Log) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Property {
     ConfirmedReachedTheRemote,
-    AnswersWhatEndedIt,
+    DoesWhatIsDue,
     AnswersWithWhatItPublished,
     ConfirmedLeavesNothingToSettle,
     UnconfirmedCannotLand,
@@ -45,9 +45,8 @@ pub(super) enum Property {
     NoNetworkUnderWsLock,
     ValidatedStateIsHandedOn,
     RetrySeesTheRemoteMove,
-    GoesOnOnlyToRetry,
+    WarnsOfWhatFailed,
     RoundsAreCounted,
-    RebuildsAtMostOnce,
     CommandsFinish,
     SettledSyncConfirms,
     StoresConverge,
@@ -151,6 +150,8 @@ pub(super) struct World {
     pub(super) stores: [Store; STORES],
     pub(super) undone: Option<Undone>,
     pub(super) faults: bool,
+    pub(super) rejects_all: bool,
+    pub(super) settling: bool,
     pub(super) killed: bool,
     trace: Vec<String>,
     fired: BTreeMap<&'static str, u64>,
@@ -236,6 +237,8 @@ impl World {
             stores: Default::default(),
             undone,
             faults: true,
+            rejects_all: false,
+            settling: false,
             killed: false,
             trace: Vec::new(),
             fired: BTreeMap::new(),
@@ -293,6 +296,12 @@ impl World {
             self.tips.push(Some(commit));
         }
         lands
+    }
+
+    /// How many events a commit adds to its parent.
+    pub(super) fn added(&self, commit: usize) -> i64 {
+        let events = |at: usize| self.commits[at].log.iter().sum::<u64>() as i64;
+        events(commit) - self.commits[commit].parent.map_or(0, events)
     }
 
     pub(super) fn published(&self, log: &Log) -> PublishedState {
@@ -447,7 +456,7 @@ async fn command(shared: Shared, store: usize, id: usize, kind: Kind) {
     let ended = exchange(&mut on, seeded).await;
     on.check_handed_on("answer");
     on.check_shown("answer");
-    on.answer(ended.publication(), &answers_for, began);
+    on.answer(&ended, &answers_for, began);
     on.check_ended(&ended);
 }
 
@@ -470,6 +479,13 @@ fn step(shared: &Shared, running: &mut BTreeMap<usize, Command>, id: usize) {
 }
 
 fn explore(shared: &Shared) {
+    if shared.borrow_mut().tape.once_in(50) {
+        let mut world = shared.borrow_mut();
+        // Any other fault, or a deleted ref, would end most exchanges long before their last round.
+        world.rejects_all = true;
+        world.faults = false;
+        world.say("the remote rejects every push".to_owned());
+    }
     let mut running: BTreeMap<usize, Command> = BTreeMap::new();
     let mut started = 0;
     for _ in 0..STEPS {
@@ -480,7 +496,9 @@ fn explore(shared: &Shared) {
         if world.tape.is_over() {
             break;
         }
-        world.weather();
+        if !world.rejects_all {
+            world.weather();
+        }
         if started < COMMANDS && world.tape.below(8) == 7 {
             let store = world.tape.below(STORES);
             let kinds = [Kind::Post, Kind::SeededPost, Kind::Sync, Kind::SeededSync];
@@ -520,6 +538,8 @@ fn settle(shared: &Shared) {
     {
         let mut world = shared.borrow_mut();
         world.faults = false;
+        world.rejects_all = false;
+        world.settling = true;
         for push in std::mem::take(&mut world.flying) {
             world.land(push.lease, push.commit);
         }
