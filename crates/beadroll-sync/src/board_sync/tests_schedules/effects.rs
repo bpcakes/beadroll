@@ -30,8 +30,10 @@ pub(super) struct Simulated {
     warned: bool,
     rejected: Option<(usize, usize)>,
     rejections: u32,
-    /// Whether the remote has given an answer that ends the exchange.
-    decided: bool,
+    /// The push whose answer left it open whether it lands.
+    uncertain: Option<Oid>,
+    /// What the exchange has to answer, once an effect leaves it nothing else to do.
+    ends: Option<BoardPublication>,
     rebuilt: bool,
     /// Whether the publication has been recorded since ws.lock was taken.
     recorded: bool,
@@ -62,7 +64,8 @@ impl Simulated {
             warned: false,
             rejected: None,
             rejections: 0,
-            decided: false,
+            uncertain: None,
+            ends: None,
             rebuilt: false,
             recorded: false,
             fetched: None,
@@ -97,14 +100,31 @@ impl Simulated {
         }
     }
 
-    /// Reads or writes `sync.git`, which may turn out to be damaged.
-    async fn git(&self, effect: &str) -> Result<(), Error> {
-        self.turn(effect).await;
-        let mut world = self.shared.borrow_mut();
-        match world.fault("damaged-in-place", 150) {
-            true => Err(world.damage(self.store)),
-            false => Ok(()),
+    /// Damage to `sync.git` ends the exchange only after a rebuild, any other error at once.
+    fn ended_by(&mut self, error: Error) -> Error {
+        if self.rebuilt || !matches!(error, Error::SyncRepoDamaged(_)) {
+            self.ends.get_or_insert(BoardPublication::Unconfirmed);
         }
+        error
+    }
+
+    /// A write that fails while cleaning up only earns a warning.
+    async fn write_under(&mut self, lock: &Lock, effect: &str) -> Result<(), Error> {
+        let written = self.write(effect).await;
+        match lock.budget {
+            LockBudget::Round => written.map_err(|error| self.ended_by(error)),
+            LockBudget::Cleanup => written,
+        }
+    }
+
+    /// Reads or writes `sync.git`, which may turn out to be damaged.
+    async fn git(&mut self, effect: &str) -> Result<(), Error> {
+        self.turn(effect).await;
+        if !self.shared.borrow_mut().fault("damaged-in-place", 150) {
+            return Ok(());
+        }
+        let error = self.shared.borrow_mut().damage(self.store);
+        Err(self.ended_by(error))
     }
 
     fn undone(&self, undone: Undone) -> bool {
@@ -124,6 +144,10 @@ impl Simulated {
         let mut world = self.shared.borrow_mut();
         let id = self.id;
         world.say(format!("#{id} answers {publication:?}"));
+        if publication != self.ends.unwrap_or(BoardPublication::Confirmed) {
+            let why = format!("#{id} answers {publication:?}, ended by {:?}", self.ends);
+            world.breaks(Property::AnswersWhatEndedIt, why);
+        }
         let reached = (world.tips[began..].iter().flatten())
             .any(|tip| holds(&world.commits[*tip].log, answers_for));
         if publication == BoardPublication::Confirmed && !(reached && self.asked) {
@@ -141,7 +165,8 @@ impl Simulated {
             let why = format!("#{id} left its push on record, and says it cannot have landed");
             world.breaks(Property::UnconfirmedLeavesNoMarker, why);
         }
-        if publication == BoardPublication::Unknown && left.as_ref() != self.attempts.last() {
+        let unsure = self.uncertain.is_some() && left == self.uncertain;
+        if publication == BoardPublication::Unknown && !unsure {
             let why = format!("#{id} does not know, and has {left:?} on record");
             world.breaks(Property::PushIsOnRecord, why);
         }
@@ -215,7 +240,7 @@ impl Simulated {
     }
 
     /// A lease that lost once is only worth another push if the remote came back to it.
-    fn check_lease(&mut self, lease: usize) {
+    fn check_lease(&self, lease: usize) {
         let mut world = self.shared.borrow_mut();
         if let Some((lost, at)) = self.rejected
             && lost == lease
@@ -223,9 +248,6 @@ impl Simulated {
         {
             let why = format!("#{} pushes again on {lease}, which had moved on", self.id);
             world.breaks(Property::RetrySeesTheRemoteMove, why);
-        }
-        if world.tip() != Some(lease) {
-            self.rejected = Some((lease, world.tips.len() - 1));
         }
     }
 
@@ -257,7 +279,42 @@ impl Simulated {
 
     fn begin_round(&mut self) {
         self.check_shown("round");
+        self.check_goes_on("another round");
         self.validated = None;
+    }
+
+    fn check_goes_on(&self, to: &str) {
+        if let Some(ends) = self.ends {
+            let why = format!("#{} goes on to {to}, and had to answer {ends:?}", self.id);
+            (self.shared.borrow_mut()).breaks(Property::GoesOnOnlyToRetry, why);
+        }
+    }
+
+    /// What the answer of a push leaves the exchange to do.
+    fn hear(&mut self, attempt: &UncertainPush, answer: &BoardPushResult) {
+        match answer {
+            BoardPushResult::Ok => self.ends = Some(BoardPublication::Confirmed),
+            BoardPushResult::Refused { .. } => self.ends = Some(BoardPublication::Unconfirmed),
+            BoardPushResult::Uncertain { .. } => {
+                self.uncertain = Some(attempt.commit_oid.clone());
+                self.ends = Some(BoardPublication::Unknown);
+            }
+            BoardPushResult::Rejected => {
+                self.rejections += 1;
+                if self.rejections == ROUNDS {
+                    self.ends = Some(BoardPublication::Unconfirmed);
+                }
+                let lease = number_of(attempt.fetched_tip.as_ref().expect("an exchange's lease"));
+                let world = self.shared.borrow();
+                if world.tip() != Some(lease) {
+                    self.rejected = Some((lease, world.tips.len() - 1));
+                }
+            }
+            BoardPushResult::FailedBeforeStart(_) if self.rebuilt => {
+                self.ends = Some(BoardPublication::Unconfirmed);
+            }
+            BoardPushResult::FailedBeforeStart(_) => {}
+        }
     }
 
     /// The answer of a push, or none when the command is killed before it hears one.
@@ -267,11 +324,8 @@ impl Simulated {
         self.check_lease(lease);
         self.check_handed_on("push");
         self.check_shown("push");
+        self.check_goes_on("push");
         let mut world = self.shared.borrow_mut();
-        if self.decided {
-            let why = format!("#{} pushes {commit} after its answer", self.id);
-            world.breaks(Property::OnlyRejectionsAreRetried, why);
-        }
         let recorded = &world.stores[self.store].marker;
         if recorded.as_ref() != Some(attempt) {
             let why = format!("#{} pushes {commit} with {recorded:?} on record", self.id);
@@ -372,8 +426,8 @@ impl Effects for Simulated {
     }
 
     async fn reuse(&mut self, seed: SeededTip) -> Result<Option<RoundTip>, Error> {
-        self.turn("reuse seed").await;
         self.begin_round();
+        self.git("reuse seed").await?;
         let tip = number_of(seed.tip());
         let cached = self.shared.borrow().stores[self.store].cached == Some(tip);
         Ok(cached.then(|| self.round(TipSource::Seeded, tip)))
@@ -382,19 +436,19 @@ impl Effects for Simulated {
     async fn ready_fetch(&mut self) -> Result<(), Error> {
         self.turn("ready fetch").await;
         self.begin_round();
-        let mut world = self.shared.borrow_mut();
-        let damages = world.fault("damaged-before-fetch", 60);
-        match damages || world.stores[self.store].damaged {
-            true => Err(world.damage(self.store)),
-            false => Ok(()),
+        let damages = self.shared.borrow_mut().fault("damaged-before-fetch", 60);
+        if !damages && !self.shared.borrow().stores[self.store].damaged {
+            return Ok(());
         }
+        let error = self.shared.borrow_mut().damage(self.store);
+        Err(self.ended_by(error))
     }
 
     async fn mark_dirty(&mut self) -> Result<(), Error> {
         self.unmarked = false;
         if let Err(error) = self.write("mark dirty").await {
             self.unmarked = true;
-            return Err(error);
+            return Err(self.ended_by(error));
         }
         if !self.undone(Undone::DirtyMark) {
             self.shared.borrow_mut().stores[self.store].dirty = true;
@@ -406,12 +460,14 @@ impl Effects for Simulated {
         self.git("fetch").await?;
         self.check_handed_on("fetch");
         if self.shared.borrow_mut().fault("unreachable", 12) {
-            return Err(Error::RemoteUnreachable("simulated".to_owned()));
+            let error = Error::RemoteUnreachable("simulated".to_owned());
+            return Err(self.ended_by(error));
         }
         let tip = self.shared.borrow().tip();
         self.shared.borrow_mut().show(self.store, tip);
         let Some(mut tip) = tip else {
-            return Err(Error::ManifestMissing("simulated".to_owned()));
+            let error = Error::ManifestMissing("simulated".to_owned());
+            return Err(self.ended_by(error));
         };
         self.shared.borrow_mut().stores[self.store].cached = Some(tip);
         if self.undone(Undone::FetchAfterRejection) && self.rejected.is_some() {
@@ -427,8 +483,9 @@ impl Effects for Simulated {
         if !self.unmarked && !matches!(error, Error::ManifestMissing(_)) {
             return error;
         }
-        let ws = Rc::clone(&self.shared.borrow().stores[self.store].ws);
-        let _lock = take(ws, self.id, LockBudget::Cleanup).await;
+        let Ok(lock) = self.lock(LockBudget::Cleanup).await else {
+            return error;
+        };
         if self.write("record no publication").await.is_err() {
             return error;
         }
@@ -436,6 +493,7 @@ impl Effects for Simulated {
         self.shared.borrow_mut().stores[self.store]
             .meta
             .published_state = Some(empty);
+        drop(lock);
         if !self.unmarked && self.write("clear dirty").await.is_ok() {
             self.shared.borrow_mut().stores[self.store].dirty = false;
         }
@@ -456,11 +514,7 @@ impl Effects for Simulated {
         let Some(answer) = self.pushed_now(attempt) else {
             return pending().await;
         };
-        match answer {
-            BoardPushResult::Rejected => self.rejections += 1,
-            BoardPushResult::FailedBeforeStart(_) => {}
-            _ => self.decided = true,
-        }
+        self.hear(attempt, &answer);
         answer
     }
 
@@ -473,20 +527,21 @@ impl Effects for Simulated {
 
     async fn pause(&mut self, _attempt: u32) -> Result<(), Error> {
         self.turn("pause").await;
-        match self.shared.borrow_mut().fault("cancelled-in-pause", 5) {
-            true => Err(Error::Store(beadroll_store::Error::Cancelled)),
-            false => Ok(()),
+        if !self.shared.borrow_mut().fault("cancelled-in-pause", 5) {
+            return Ok(());
         }
+        Err(self.ended_by(Error::Store(beadroll_store::Error::Cancelled)))
     }
 
     async fn rebuild(&mut self) -> Result<(), Error> {
-        self.turn("rebuild sync.git").await;
-        let mut world = self.shared.borrow_mut();
         if std::mem::replace(&mut self.rebuilt, true) {
             let why = format!("#{} rebuilds sync.git again", self.id);
-            world.breaks(Property::RebuildsAtMostOnce, why);
+            (self.shared.borrow_mut()).breaks(Property::RebuildsAtMostOnce, why);
         }
-        world.stores[self.store].damaged = false;
+        if let Err(error) = self.write("rebuild sync.git").await {
+            return Err(self.ended_by(error));
+        }
+        self.shared.borrow_mut().stores[self.store].damaged = false;
         Ok(())
     }
 
@@ -494,7 +549,11 @@ impl Effects for Simulated {
         self.turn("take ws.lock").await;
         self.recorded = false;
         if self.shared.borrow_mut().fault("busy-lock", 40) {
-            return Err(Error::Store(beadroll_store::Error::Timeout));
+            let error = Error::Store(beadroll_store::Error::Timeout);
+            return Err(match budget {
+                LockBudget::Round => self.ended_by(error),
+                LockBudget::Cleanup => error,
+            });
         }
         let ws = Rc::clone(&self.shared.borrow().stores[self.store].ws);
         Ok(take(ws, self.id, budget).await)
@@ -514,7 +573,7 @@ impl Effects for Simulated {
         })
     }
 
-    async fn prune(&mut self, _lock: &Lock, listing: &[TreeEntry]) -> Result<(), Error> {
+    async fn prune(&mut self, lock: &Lock, listing: &[TreeEntry]) -> Result<(), Error> {
         let (mut meta, binding) = {
             let world = self.shared.borrow();
             (world.stores[self.store].meta.clone(), world.binding.clone())
@@ -523,17 +582,18 @@ impl Effects for Simulated {
         if pruning == Pruning::Unchanged || self.undone(Undone::DigestsBeforePush) {
             return Ok(());
         }
-        self.write("prune publication").await?;
+        self.write_under(lock, "prune publication").await?;
         self.shared.borrow_mut().stores[self.store].meta = meta;
         Ok(())
     }
 
-    async fn merge(&mut self, _lock: &Lock, round: &RoundTip) -> Result<BoardMergeResult, Error> {
+    async fn merge(&mut self, lock: &Lock, round: &RoundTip) -> Result<BoardMergeResult, Error> {
         let theirs = self.shared.borrow().commits[number_of(&round.oid)].log;
         for (replica, theirs) in theirs.into_iter().enumerate() {
             let ours = self.shared.borrow().stores[self.store].log[replica];
             if theirs > ours && !self.undone(Undone::Merge) {
-                self.write("merge a segment").await?;
+                self.git("read a segment").await?;
+                self.write_under(lock, "merge a segment").await?;
                 self.shared.borrow_mut().stores[self.store].log[replica] = theirs;
             }
         }
@@ -544,7 +604,7 @@ impl Effects for Simulated {
     }
 
     async fn record(&mut self, lock: &Lock, published: &PublishedState) -> Result<(), Error> {
-        self.write("record publication").await?;
+        self.write_under(lock, "record publication").await?;
         self.recorded = true;
         if lock.budget == LockBudget::Cleanup || !self.undone(Undone::DigestsBeforePush) {
             let store = &mut self.shared.borrow_mut().stores[self.store];
@@ -585,18 +645,19 @@ impl Effects for Simulated {
     async fn validate(&mut self, _lock: &Lock) -> Result<Log, Error> {
         self.turn("validate").await;
         self.deferred = true;
-        let mut world = self.shared.borrow_mut();
-        if world.fault("cancelled-validation", 40) {
-            return Err(Error::Store(beadroll_store::Error::Cancelled));
-        }
-        match world.fault("invalid-board", 60) {
-            true => Err(Error::Validation("simulated".to_owned())),
-            false => {
-                let log = world.stores[self.store].log;
-                self.validated = Some(log);
-                Ok(log)
+        let log = self.shared.borrow().stores[self.store].log;
+        if self.shared.borrow_mut().fault("cancelled-validation", 40) {
+            let remote = (self.fetched).map(|tip| self.shared.borrow().commits[tip].log);
+            if remote == Some(log) {
+                self.ends.get_or_insert(BoardPublication::Confirmed);
             }
+            return Err(self.ended_by(Error::Store(beadroll_store::Error::Cancelled)));
         }
+        if self.shared.borrow_mut().fault("invalid-board", 60) {
+            return Err(self.ended_by(Error::Validation("simulated".to_owned())));
+        }
+        self.validated = Some(log);
+        Ok(log)
     }
 
     async fn commit(
@@ -629,7 +690,7 @@ impl Effects for Simulated {
     }
 
     async fn write_marker(&mut self, lock: &Lock, push: &UncertainPush) -> Result<(), Error> {
-        self.write("write marker").await?;
+        self.write_under(lock, "write marker").await?;
         let earlier = self.shared.borrow().stores[self.store].marker.is_some();
         let marker = match lock.budget {
             LockBudget::Round if self.undone(Undone::Marker) => return Ok(()),
@@ -641,8 +702,8 @@ impl Effects for Simulated {
         Ok(())
     }
 
-    async fn clear_marker(&mut self, _lock: &Lock) -> Result<(), Error> {
-        self.write("clear marker").await?;
+    async fn clear_marker(&mut self, lock: &Lock) -> Result<(), Error> {
+        self.write_under(lock, "clear marker").await?;
         self.shared.borrow_mut().stores[self.store].marker = None;
         Ok(())
     }

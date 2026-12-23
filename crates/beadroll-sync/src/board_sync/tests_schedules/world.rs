@@ -33,6 +33,7 @@ pub(super) fn holds(log: &Log, all_of: &Log) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Property {
     ConfirmedReachedTheRemote,
+    AnswersWhatEndedIt,
     AnswersWithWhatItPublished,
     ConfirmedLeavesNothingToSettle,
     UnconfirmedCannotLand,
@@ -44,7 +45,7 @@ pub(super) enum Property {
     NoNetworkUnderWsLock,
     ValidatedStateIsHandedOn,
     RetrySeesTheRemoteMove,
-    OnlyRejectionsAreRetried,
+    GoesOnOnlyToRetry,
     RoundsAreCounted,
     RebuildsAtMostOnce,
     CommandsFinish,
