@@ -16,6 +16,7 @@ use super::super::protocol::{LockBudget, exchange};
 use super::super::pull::{Landing, ReconciledUncertain, SeededTip};
 use super::effects::Simulated;
 use super::tape::Tape;
+use crate::error::Error;
 
 pub(super) const STORES: usize = 3;
 const COMMANDS: usize = 7;
@@ -32,11 +33,15 @@ pub(super) fn holds(log: &Log, all_of: &Log) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Property {
     ConfirmedReachedTheRemote,
+    ConfirmedLeavesNothingToSettle,
     UnconfirmedCannotLand,
     UnconfirmedLeavesNoMarker,
     ForgetLosesNothing,
     PushIsOnRecord,
+    NoNetworkUnderWsLock,
+    ValidatedStateIsHandedOn,
     RetrySeesTheRemoteMove,
+    CommandsFinish,
     SettledSyncConfirms,
     StoresConverge,
     SettledStoreMayBeForgotten,
@@ -49,6 +54,8 @@ pub(super) enum Undone {
     /// Both the pruning and the record: either one alone keeps a forget safe.
     DigestsBeforePush,
     Marker,
+    /// Only while an earlier push is on record, whose marker then stands for both.
+    LaterMarker,
     PriorMarker,
     UncertainAnswer,
     FetchAfterRejection,
@@ -77,27 +84,35 @@ pub(super) struct Store {
     pub(super) dirty: bool,
     pub(super) marker: Option<UncertainPush>,
     pub(super) cached: Option<usize>,
+    /// Damage to `sync.git` lasts until a command rebuilds it.
+    pub(super) damaged: bool,
     /// What the remote last showed this store: a fetched tip, an accepted push, or no board.
     pub(super) seen: Option<usize>,
-    pub(super) transport: Rc<Cell<bool>>,
-    pub(super) ws: Rc<Cell<bool>>,
+    pub(super) transport: Holder,
+    pub(super) ws: Holder,
 }
 
+/// The command that holds a lock.
+pub(super) type Holder = Rc<Cell<Option<usize>>>;
+
 pub(super) struct Lock {
-    held: Rc<Cell<bool>>,
+    held: Holder,
     pub(super) budget: LockBudget,
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        self.held.set(false);
+        self.held.set(None);
     }
 }
 
-pub(super) async fn take(held: Rc<Cell<bool>>, budget: LockBudget) -> Lock {
-    poll_fn(|_| match held.replace(true) {
-        true => Poll::Pending,
-        false => Poll::Ready(()),
+pub(super) async fn take(held: Holder, id: usize, budget: LockBudget) -> Lock {
+    poll_fn(|_| match held.get() {
+        Some(_) => Poll::Pending,
+        None => {
+            held.set(Some(id));
+            Poll::Ready(())
+        }
     })
     .await;
     Lock { held, budget }
@@ -120,6 +135,7 @@ pub(super) struct World {
     pub(super) tape: Tape,
     pub(super) binding: BoardBinding,
     pub(super) commits: Vec<Commit>,
+    pub(super) trees: Vec<Log>,
     /// Every tip the remote has had, `None` while its ref is deleted.
     pub(super) tips: Vec<Option<usize>>,
     pub(super) flying: Vec<Flying>,
@@ -148,9 +164,14 @@ pub(super) fn commit_oid(commit: usize) -> Oid {
     numbered(1, commit as u64)
 }
 
-pub(super) fn commit_of(oid: &Oid) -> usize {
+pub(super) fn tree_oid(tree: usize) -> Oid {
+    numbered(0xff, tree as u64)
+}
+
+/// Which commit or tree an id names.
+pub(super) fn number_of(oid: &Oid) -> usize {
     let number = &oid.as_str()[8..];
-    usize::from_str_radix(number, 16).expect("the number of a commit")
+    usize::from_str_radix(number, 16).expect("the number of a commit or tree")
 }
 
 fn segment(replica: usize, events: u64) -> (String, SegmentDigest) {
@@ -200,6 +221,7 @@ impl World {
             tape,
             binding,
             commits: vec![opened],
+            trees: Vec::new(),
             tips: vec![Some(0)],
             flying: Vec::new(),
             stores: Default::default(),
@@ -245,6 +267,12 @@ impl World {
         }
     }
 
+    pub(super) fn damage(&mut self, store: usize) -> Error {
+        self.stores[store].damaged = true;
+        self.stores[store].cached = None;
+        Error::SyncRepoDamaged("simulated".to_owned())
+    }
+
     pub(super) fn land(&mut self, lease: usize, commit: usize) -> bool {
         let lands = self.tip() == Some(lease);
         if lands {
@@ -261,8 +289,8 @@ impl World {
     }
 
     pub(super) fn reconciled(&self, marker: &UncertainPush, tip: &Oid) -> ReconciledUncertain {
-        let attempt = commit_of(&marker.commit_oid);
-        let mut ancestor = Some(commit_of(tip));
+        let attempt = number_of(&marker.commit_oid);
+        let mut ancestor = Some(number_of(tip));
         while let Some(at) = ancestor
             && at != attempt
         {
@@ -279,7 +307,8 @@ impl World {
     fn pull(&mut self, store: usize) -> Option<SeededTip> {
         let tip = self.tip()?;
         let pulling = &self.stores[store];
-        if pulling.transport.get() || pulling.ws.get() {
+        let busy = pulling.transport.get().is_some() || pulling.ws.get().is_some();
+        if busy || pulling.damaged {
             return None;
         }
         let theirs = self.commits[tip].log;
@@ -305,10 +334,13 @@ impl World {
 
     /// What `forget_board` asks before it deletes a store without `--force`.
     fn may_forget(&self, store: &Store) -> bool {
-        let free = !store.transport.get() && !store.ws.get();
+        let free = store.transport.get().is_none() && store.ws.get().is_none();
+        free && store.marker.is_none() && self.on_record(store)
+    }
+
+    pub(super) fn on_record(&self, store: &Store) -> bool {
         let published = store.meta.published_state.as_ref();
-        free && !store.dirty
-            && store.marker.is_none()
+        !store.dirty
             && (digests(&store.log).iter()).all(|(path, digest)| {
                 published.is_some_and(|published| published.segments.get(path) == Some(digest))
             })
@@ -324,7 +356,12 @@ impl World {
         }
         let unrecorded = self.flying.iter().find(|push| {
             let store = &self.stores[push.store];
-            !push.displaced && !store.transport.get() && store.marker.is_none()
+            let recorded = store
+                .marker
+                .as_ref()
+                .and_then(|marker| marker.fetched_tip.as_ref());
+            let covered = recorded.is_some_and(|lease| number_of(lease) == push.lease);
+            !push.displaced && store.transport.get().is_none() && !covered
         });
         if let Some(push) = unrecorded {
             let why = format!("store {} forgot its push {}", push.store, push.commit);
@@ -383,7 +420,7 @@ async fn command(shared: Shared, store: usize, id: usize, kind: Kind) {
     let posts = matches!(kind, Kind::Post | Kind::SeededPost);
     if posts {
         let ws = Rc::clone(&shared.borrow().stores[store].ws);
-        let _lock = take(ws, LockBudget::Round).await;
+        let _lock = take(ws, id, LockBudget::Round).await;
         on.turn("append").await;
         shared.borrow_mut().stores[store].log[store] += 1;
     }
@@ -392,9 +429,10 @@ async fn command(shared: Shared, store: usize, id: usize, kind: Kind) {
     let answers_for = std::array::from_fn(|at| if posts && at != store { 0 } else { held[at] });
     on.turn("take transport.lock").await;
     let transport = Rc::clone(&shared.borrow().stores[store].transport);
-    let _transport_lock = take(transport, LockBudget::Round).await;
+    let _transport_lock = take(transport, id, LockBudget::Round).await;
     let began = shared.borrow().tips.len() - 1;
     let publication = exchange(&mut on, seeded).await.publication();
+    on.check_handed_on("answer");
     on.answer(publication, &answers_for, began);
 }
 
@@ -442,6 +480,21 @@ fn explore(shared: &Shared) {
         drop(world);
         step(shared, &mut running, id);
     }
+    finish(shared, running);
+}
+
+/// Every command by turns, since one may wait for a lock that another holds.
+fn finish(shared: &Shared, mut running: BTreeMap<usize, Command>) {
+    for _ in 0..STEPS {
+        if running.is_empty() || shared.borrow().broken.is_some() {
+            return;
+        }
+        for id in running.keys().copied().collect::<Vec<_>>() {
+            step(shared, &mut running, id);
+        }
+    }
+    let why = format!("{:?} never finish", running.keys());
+    shared.borrow_mut().breaks(Property::CommandsFinish, why);
 }
 
 /// Without further faults, every push on its way arrives, and two syncs of each store settle all.
@@ -459,13 +512,9 @@ fn settle(shared: &Shared) {
         world.say("settling".to_owned());
     }
     for (id, store) in (0..STORES).chain(0..STORES).enumerate() {
-        let mut running = BTreeMap::new();
         let id = COMMANDS + id;
         let command = command(Rc::clone(shared), store, id, Kind::Sync);
-        running.insert(id, Box::pin(command) as Command);
-        while !running.is_empty() && shared.borrow().broken.is_none() {
-            step(shared, &mut running, id);
-        }
+        finish(shared, BTreeMap::from([(id, Box::pin(command) as Command)]));
     }
     let mut world = shared.borrow_mut();
     let remote = world.tip().map(|tip| world.commits[tip].log);

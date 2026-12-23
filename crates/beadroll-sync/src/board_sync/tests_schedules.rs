@@ -81,6 +81,7 @@ fn undoing_a_protection_does_the_harm_it_guards_against() {
         (Undone::DirtyMark, Property::ForgetLosesNothing),
         (Undone::DigestsBeforePush, Property::ForgetLosesNothing),
         (Undone::Marker, Property::PushIsOnRecord),
+        (Undone::LaterMarker, Property::PushIsOnRecord),
         (Undone::PriorMarker, Property::PushIsOnRecord),
         (Undone::UncertainAnswer, Property::UnconfirmedCannotLand),
         (
@@ -90,6 +91,21 @@ fn undoing_a_protection_does_the_harm_it_guards_against() {
         (Undone::OthersEvents, Property::ConfirmedReachedTheRemote),
     ] {
         breaking(harm, undone);
+    }
+}
+
+#[test]
+fn a_schedule_cut_short_still_finishes_every_command_it_started() {
+    for seed in 1..=200 {
+        let whole = run(Tape::seeded(seed), None).choices;
+        let trace = run(Tape::replayed(&whole[..whole.len() / 4]), None).trace;
+        let lines = |said: &str| {
+            let explored = trace.iter().take_while(|line| *line != "settling");
+            explored.filter(|line| line.contains(said)).count()
+        };
+        let killed = lines("fault: crash") + lines("fault: killed-in-push");
+        let (started, answered) = (lines(" starts on "), lines(" answers "));
+        assert_eq!(started, answered + killed, "{}", trace.join("\n"));
     }
 }
 

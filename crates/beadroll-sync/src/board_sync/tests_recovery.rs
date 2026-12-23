@@ -32,6 +32,36 @@ impl BoardValidator for FailExchangeValidator {
 }
 
 #[test]
+fn exchange_refuses_a_push_marker_of_another_binding_and_leaves_it_in_place() {
+    let dir = TestDir::new();
+    let (init_a, _join_b, setup_a) = dir.init_board_pair();
+    let tip = remote_tip(&setup_a.remote, DEFAULT_BOARD_REF).unwrap();
+    let another = BoardBinding {
+        binding_epoch: init_a.binding.binding_epoch + 1,
+        ..init_a.binding.clone()
+    };
+    let fake_commit = Oid::parse(&"22".repeat(20)).unwrap();
+    write_synthetic_uncertain(&init_a.store, &another, tip.clone(), fake_commit);
+    let marker = UncertainPush::read(init_a.store.dir()).unwrap();
+    append_line(&init_a.store, r#"{"v":2,"id":"a1"}"#);
+
+    let refused = exchange_board(
+        &init_a.store,
+        &mut NoopBoardValidator,
+        None,
+        Deadline::Never,
+    )
+    .unwrap_err();
+    assert!(
+        (refused.error.to_string()).contains("bead board rebind --force"),
+        "{refused:?}"
+    );
+    assert_eq!(refused.publication, BoardPublication::Unconfirmed);
+    assert_eq!(UncertainPush::read(init_a.store.dir()).unwrap(), marker);
+    assert_eq!(remote_tip(&setup_a.remote, DEFAULT_BOARD_REF), Some(tip));
+}
+
+#[test]
 fn stale_seed_preserves_uncertain_push_and_seeded_noop_detects_deleted_ref() {
     let dir = TestDir::new();
     let (init_a, join_b, setup_a) = dir.init_board_pair();
