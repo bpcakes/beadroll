@@ -36,6 +36,7 @@ pub(super) enum Property {
     DoesWhatIsDue,
     AnswersWithWhatItPublished,
     ConfirmedLeavesNothingToSettle,
+    PublicationIsOnRecord,
     UnconfirmedCannotLand,
     UnconfirmedLeavesNoMarker,
     ForgetLosesNothing,
@@ -362,7 +363,7 @@ impl World {
         free && !store.dirty && store.marker.is_none() && self.on_record(store)
     }
 
-    pub(super) fn on_record(&self, store: &Store) -> bool {
+    fn on_record(&self, store: &Store) -> bool {
         let published = store.meta.published_state.as_ref();
         (digests(&store.log).iter()).all(|(path, digest)| {
             published.is_some_and(|published| published.segments.get(path) == Some(digest))

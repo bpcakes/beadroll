@@ -195,6 +195,9 @@ impl Simulated {
         self.check_shown("push");
         self.check_due(&Due::Push);
         let mut world = self.shared.borrow_mut();
+        if self.fetched == Some(lease) {
+            self.check_recorded(&mut world, lease, "push");
+        }
         let recorded = &world.stores[self.store].marker;
         if recorded.as_ref() != Some(attempt) {
             let why = format!("#{} pushes {commit} with {recorded:?} on record", self.id);

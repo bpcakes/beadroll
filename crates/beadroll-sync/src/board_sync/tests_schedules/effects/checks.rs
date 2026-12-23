@@ -173,7 +173,9 @@ impl Simulated {
             let why = format!("#{id} answers for {answers_for:?}: {reached}, asked: {asked}");
             world.breaks(Property::ConfirmedReachedTheRemote, why);
         }
-        self.check_settled(&mut world, publication);
+        if publication == BoardPublication::Confirmed {
+            self.check_settled(&mut world);
+        }
         let marker = world.stores[self.store].marker.as_ref();
         let left = marker.map(|marker| marker.commit_oid.clone());
         let own = left
@@ -236,23 +238,32 @@ impl Simulated {
     }
 
     /// A confirmed exchange has recorded what the remote now holds, and leaves a marker only for an
-    /// earlier push that is still on its way. Each may only be left undone by its own failure.
-    fn check_settled(&self, world: &mut World, publication: BoardPublication) {
+    /// earlier push that is still on its way. Each may only be left undone by its own failure, and
+    /// not by what others have appended since.
+    fn check_settled(&self, world: &mut World) {
         let store = &world.stores[self.store];
         let Some(seen) = store.seen else { return };
-        let confirmed = publication == BoardPublication::Confirmed;
-        if !confirmed || store.log != world.commits[seen].log {
-            return;
-        }
         let settled = store.marker.as_ref().is_none_or(|marker| {
             let judged = world.reconciled(marker, &commit_oid(seen));
             matches!(judged, ReconciledUncertain::StillInFlight(_))
                 || self.stuck.contains(&marker.commit_oid)
         });
-        let recorded = self.unrecorded || world.on_record(store);
-        if !settled || !recorded || (store.dirty && !self.still_dirty) {
-            let why = format!("#{}: dirty {}, {:?}", self.id, store.dirty, store.marker);
+        if !settled {
+            let why = format!("#{} leaves {:?} at {seen}", self.id, store.marker);
             world.breaks(Property::ConfirmedLeavesNothingToSettle, why);
+        }
+        self.check_recorded(world, seen, "answer");
+    }
+
+    /// The publication on record is the one that the remote has shown.
+    pub(super) fn check_recorded(&self, world: &mut World, tip: usize, before: &str) {
+        let store = &world.stores[self.store];
+        let shown = world.published(&world.commits[tip].log);
+        let recorded = self.unrecorded || store.meta.published_state.as_ref() == Some(&shown);
+        if !recorded || (store.dirty && !self.still_dirty) {
+            let (dirty, meta) = (store.dirty, &store.meta.published_state);
+            let why = format!("#{} at its {before}: dirty {dirty}, {meta:?}", self.id);
+            world.breaks(Property::PublicationIsOnRecord, why);
         }
     }
 
