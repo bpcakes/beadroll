@@ -4,13 +4,15 @@
 //! shorter one first. A run shorter than the default need not meet every fault.
 
 mod effects;
+mod schedule;
 mod tape;
 mod world;
 
 use std::collections::BTreeMap;
 
+use schedule::{Outcome, run};
 use tape::{Tape, shrink};
-use world::{Outcome, Property, Undone, run};
+use world::{Property, Undone};
 
 const SCHEDULES: u64 = 5_000;
 

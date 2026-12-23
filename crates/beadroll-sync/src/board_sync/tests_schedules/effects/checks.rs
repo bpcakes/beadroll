@@ -206,10 +206,17 @@ impl Simulated {
         }
     }
 
+    /// How long a pause may be depends on how many rounds were rejected.
+    pub(super) fn check_rounds(&self, rejected: u32) {
+        if rejected != self.rejections {
+            let why = format!("#{}: {rejected}, not {}", self.id, self.rejections);
+            (self.shared.borrow_mut()).breaks(Property::RoundsAreCounted, why);
+        }
+    }
+
     /// Every round but the last was rejected, and the state and the tip of an answer are those of
     /// the board the remote then had.
     pub(in super::super) fn check_ended(&self, ended: &Ended<Log>) {
-        let mut world = self.shared.borrow_mut();
         let (rounds, answered) = match ended {
             Ended::Unchanged {
                 tip,
@@ -224,11 +231,9 @@ impl Simulated {
             Ended::Contended => (ROUNDS + 1, None),
             _ => return,
         };
-        if rounds != self.rejections + 1 {
-            let why = format!("#{}: {rounds} for {} rejections", self.id, self.rejections);
-            world.breaks(Property::RoundsAreCounted, why);
-        }
+        self.check_rounds(rounds - 1);
         let Some((tip, state)) = answered else { return };
+        let mut world = self.shared.borrow_mut();
         let (tip, seen) = (number_of(tip), world.stores[self.store].seen);
         let log = world.commits[tip].log;
         if seen != Some(tip) || log != *state {
