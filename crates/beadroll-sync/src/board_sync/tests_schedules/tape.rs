@@ -27,6 +27,11 @@ impl Tape {
         self.choices
     }
 
+    /// Whether a replayed tape has no choice left. Another would be zero.
+    pub(super) fn is_over(&self) -> bool {
+        self.more.is_none() && self.at == self.choices.len()
+    }
+
     fn next(&mut self) -> u32 {
         if self.at == self.choices.len() {
             let Some(rng) = &mut self.more else {

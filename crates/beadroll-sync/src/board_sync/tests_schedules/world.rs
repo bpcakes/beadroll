@@ -33,10 +33,12 @@ pub(super) fn holds(log: &Log, all_of: &Log) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Property {
     ConfirmedReachedTheRemote,
+    AnswersWithWhatItPublished,
     ConfirmedLeavesNothingToSettle,
     UnconfirmedCannotLand,
     UnconfirmedLeavesNoMarker,
     ForgetLosesNothing,
+    PushOnlyAdds,
     PushIsOnRecord,
     NoNetworkUnderWsLock,
     ValidatedStateIsHandedOn,
@@ -59,6 +61,8 @@ pub(super) enum Undone {
     PriorMarker,
     UncertainAnswer,
     FetchAfterRejection,
+    /// A store then publishes a tree without what the remote has gained.
+    Merge,
     /// A store then publishes only what it wrote, not what a rollback took from the remote.
     OthersEvents,
 }
@@ -276,6 +280,11 @@ impl World {
     pub(super) fn land(&mut self, lease: usize, commit: usize) -> bool {
         let lands = self.tip() == Some(lease);
         if lands {
+            let (theirs, ours) = (self.commits[lease].log, self.commits[commit].log);
+            if !holds(&ours, &theirs) {
+                let why = format!("push {commit} leaves {ours:?} of {theirs:?}");
+                self.breaks(Property::PushOnlyAdds, why);
+            }
             self.tips.push(Some(commit));
         }
         lands
@@ -431,9 +440,10 @@ async fn command(shared: Shared, store: usize, id: usize, kind: Kind) {
     let transport = Rc::clone(&shared.borrow().stores[store].transport);
     let _transport_lock = take(transport, id, LockBudget::Round).await;
     let began = shared.borrow().tips.len() - 1;
-    let publication = exchange(&mut on, seeded).await.publication();
+    let ended = exchange(&mut on, seeded).await;
     on.check_handed_on("answer");
-    on.answer(publication, &answers_for, began);
+    on.answer(ended.publication(), &answers_for, began);
+    on.check_state(&ended);
 }
 
 fn step(shared: &Shared, running: &mut BTreeMap<usize, Command>, id: usize) {
@@ -462,8 +472,11 @@ fn explore(shared: &Shared) {
         if world.broken.is_some() || (started == COMMANDS && running.is_empty()) {
             return;
         }
+        if world.tape.is_over() {
+            break;
+        }
         world.weather();
-        if started < COMMANDS && world.tape.below(8) == 0 {
+        if started < COMMANDS && world.tape.below(8) == 7 {
             let store = world.tape.below(STORES);
             let kinds = [Kind::Post, Kind::SeededPost, Kind::Sync, Kind::SeededSync];
             let kind = kinds[world.tape.below(kinds.len())];

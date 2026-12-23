@@ -88,9 +88,18 @@ fn undoing_a_protection_does_the_harm_it_guards_against() {
             Undone::FetchAfterRejection,
             Property::RetrySeesTheRemoteMove,
         ),
+        (Undone::Merge, Property::PushOnlyAdds),
         (Undone::OthersEvents, Property::ConfirmedReachedTheRemote),
     ] {
         breaking(harm, undone);
+    }
+}
+
+#[test]
+fn a_tape_that_is_over_or_all_zeros_starts_no_command() {
+    for choices in [vec![], vec![0; 500]] {
+        let trace = run(Tape::replayed(&choices), None).trace;
+        assert_eq!(trace[0], "settling", "{}", trace.join("\n"));
     }
 }
 

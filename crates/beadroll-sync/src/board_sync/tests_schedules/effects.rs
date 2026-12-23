@@ -9,7 +9,7 @@ use beadroll_store::{PublishedState, SegmentDigest, UncertainPush};
 
 use super::super::ack::{prune_unlisted, standing_against};
 use super::super::merge::BoardMergeResult;
-use super::super::protocol::{Effects, LockBudget, RoundTip, SeedStanding, TipSource};
+use super::super::protocol::{Effects, Ended, LockBudget, RoundTip, SeedStanding, TipSource};
 use super::super::pull::{BoardPublication, ReconciledUncertain, SeededTip};
 use super::world::{
     Commit, Flying, Lock, Log, Property, STORES, Shared, Undone, World, commit_oid, digests, holds,
@@ -127,6 +127,22 @@ impl Simulated {
         if !world.faults && publication != BoardPublication::Confirmed {
             let why = format!("#{id} had no fault to blame");
             world.breaks(Property::SettledSyncConfirms, why);
+        }
+    }
+
+    /// The state and the tip of an answer are those of the board the remote then had.
+    pub(super) fn check_state(&self, ended: &Ended<Log>) {
+        let (tip, state) = match ended {
+            Ended::Unchanged { tip, state, .. } => (tip, state),
+            Ended::Pushed { ready, state, .. } => (&ready.attempt.commit_oid, state),
+            _ => return,
+        };
+        let mut world = self.shared.borrow_mut();
+        let (tip, seen) = (number_of(tip), world.stores[self.store].seen);
+        let log = world.commits[tip].log;
+        if seen != Some(tip) || log != *state {
+            let why = format!("#{}: {state:?}, {tip} of {seen:?} holds {log:?}", self.id);
+            world.breaks(Property::AnswersWithWhatItPublished, why);
         }
     }
 
@@ -264,9 +280,9 @@ impl Simulated {
 
 impl Effects for Simulated {
     type WsLock = Lock;
-    type State = ();
+    type State = Log;
 
-    fn observe(&mut self, state: Option<&()>) {
+    fn observe(&mut self, state: Option<&Log>) {
         // A state that nobody validated leaves this set, too.
         self.unshown = self.unshown != state.is_some();
         self.check_handed_on("showing of a state");
@@ -432,7 +448,7 @@ impl Effects for Simulated {
         let theirs = self.shared.borrow().commits[number_of(&round.oid)].log;
         for (replica, theirs) in theirs.into_iter().enumerate() {
             let ours = self.shared.borrow().stores[self.store].log[replica];
-            if theirs > ours {
+            if theirs > ours && !self.undone(Undone::Merge) {
                 self.write("merge a segment").await?;
                 self.shared.borrow_mut().stores[self.store].log[replica] = theirs;
             }
@@ -476,7 +492,7 @@ impl Effects for Simulated {
         })
     }
 
-    async fn validate(&mut self, _lock: &Lock) -> Result<(), Error> {
+    async fn validate(&mut self, _lock: &Lock) -> Result<Log, Error> {
         self.turn("validate").await;
         self.deferred = true;
         let mut world = self.shared.borrow_mut();
@@ -487,7 +503,7 @@ impl Effects for Simulated {
             true => Err(Error::Validation("simulated".to_owned())),
             false => {
                 self.unshown = true;
-                Ok(())
+                Ok(world.stores[self.store].log)
             }
         }
     }
