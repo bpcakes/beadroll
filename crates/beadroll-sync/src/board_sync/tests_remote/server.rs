@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use beadroll_git::{Deadline, ObjectFormat, ObjectKind, Oid, REGULAR_BLOB, TreeEntry, object_id};
 use beadroll_store::{
-    BoardStore, Memo, SegmentDigest, board_segment_files, read, repair_board_tail,
+    BoardStore, Memo, SegmentDigest, board_segment_files, hex_token, read, repair_board_tail,
 };
 
 use super::super::local::local_segments;
@@ -22,15 +22,15 @@ struct Version {
     segments: Segments,
 }
 
-pub(super) fn name_of_segments(segments: &Segments, format: ObjectFormat) -> Oid {
+fn name_of_segments(segments: &Segments, format: ObjectFormat) -> Oid {
     let lines: String = (segments.iter())
         .map(|(path, id)| format!("{id} {path}\n"))
         .collect();
     object_id(ObjectKind::Tree, lines.as_bytes(), format)
 }
 
-pub(super) fn name_of_version(segments: &Oid, made_from: &Oid) -> Oid {
-    let line = format!("{segments} made from {made_from}");
+fn name_of_version(segments: &Oid, made_from: &Oid, attempt: &str) -> Oid {
+    let line = format!("{segments} made from {made_from} by {attempt}");
     object_id(ObjectKind::Commit, line.as_bytes(), made_from.format())
 }
 
@@ -71,6 +71,8 @@ pub(super) enum Answer {
 #[derive(Clone)]
 pub(super) struct Replacement {
     version: Oid,
+    /// The same whenever this replacement is delivered, and in no other.
+    attempt: String,
     segments: Segments,
     /// Only what the replaced version does not hold.
     contents: Contents,
@@ -87,10 +89,13 @@ pub(super) struct Server {
     /// published.
     older_copy: Option<Oid>,
     garbles: bool,
+    /// What the stores have named. A server only learns that with a replacement, but tests ask.
+    named: BTreeMap<Oid, (Oid, Segments)>,
     /// A replacement that its store has given up on.
     held_up: Option<(Oid, Replacement)>,
     pub(super) fate: Fate,
-    pub(super) reachable: bool,
+    /// How many more requests it answers, if it is about to become unreachable.
+    requests_left: Option<usize>,
 }
 
 /// The requests that a store makes. Each is one transaction, and no two share one.
@@ -136,7 +141,8 @@ impl Server {
             return Answer::Moved;
         }
         let segments = name_of_segments(&with.segments, self.format);
-        assert_eq!(with.version, name_of_version(&segments, replaced));
+        let named = name_of_version(&segments, replaced, &with.attempt);
+        assert_eq!(with.version, named);
         for (id, content) in with.contents {
             assert_eq!(object_id(ObjectKind::Blob, &content, self.format), id);
             self.backups.insert(id.clone(), content.clone());
@@ -205,9 +211,23 @@ impl Server {
             older_copy: None,
             garbles: false,
             held_up: None,
+            named: BTreeMap::new(),
             fate: Fate::Judged,
-            reachable: true,
+            requests_left: None,
         }
+    }
+
+    /// Which version a store meant to replace with the one it named, and by what.
+    pub(super) fn named(&self, version: &Oid) -> &(Oid, Segments) {
+        &self.named[version]
+    }
+
+    pub(super) fn cut_off_after(&mut self, requests: usize) {
+        self.requests_left = Some(requests);
+    }
+
+    pub(super) fn reconnect(&mut self) {
+        self.requests_left = None;
     }
 
     fn made_from(&self) -> Option<Oid> {
@@ -254,7 +274,8 @@ impl Server {
     fn publish_on_top(&mut self) {
         let below = self.published.clone().unwrap();
         let segments = self.versions[&below].segments.clone();
-        let version = name_of_version(&name_of_segments(&segments, self.format), &below);
+        let holding = name_of_segments(&segments, self.format);
+        let version = name_of_version(&holding, &below, &hex_token(12));
         let on_top = Version {
             made_from: Some(below),
             segments,
@@ -272,6 +293,7 @@ pub(super) struct ServerRemote<'a> {
     brought: Contents,
     staged: Segments,
     to_send: Contents,
+    attempt: String,
     memo: Memo,
 }
 
@@ -285,15 +307,22 @@ impl<'a> ServerRemote<'a> {
             brought: Contents::new(),
             staged: Segments::new(),
             to_send: Contents::new(),
+            attempt: String::new(),
             memo: Memo::default(),
         }
     }
 
     /// Every request goes through here, and none may be made under ws.lock.
-    fn request(&self) -> RefMut<'_, Server> {
+    fn request(&self) -> Result<RefMut<'_, Server>, Error> {
         let unlocked = self.store.lock_ws(Deadline::Never, None).is_ok();
         assert!(unlocked, "a request was made under ws.lock");
-        self.server.borrow_mut()
+        let mut server = self.server.borrow_mut();
+        match &mut server.requests_left {
+            Some(0) => return Err(self.unreachable()),
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        Ok(server)
     }
 
     fn unreachable(&self) -> Error {
@@ -312,11 +341,12 @@ impl<'a> ServerRemote<'a> {
     fn bring(&mut self, segments: &Segments) -> Result<(), Error> {
         for (path, id) in segments {
             let own = read(&self.store.workspace().dir.join(path)).ok();
-            let content = own
-                .filter(|content| self.has_id(content, id))
-                .or_else(|| self.request().content(id))
-                .filter(|content| self.has_id(content, id));
-            let content = content.ok_or_else(|| self.damaged())?;
+            let content = match own.filter(|content| self.has_id(content, id)) {
+                Some(content) => Some(content),
+                None => self.request()?.content(id),
+            };
+            let checked = content.filter(|content| self.has_id(content, id));
+            let content = checked.ok_or_else(|| self.damaged())?;
             self.brought.insert(id.clone(), content);
         }
         Ok(())
@@ -325,17 +355,14 @@ impl<'a> ServerRemote<'a> {
 
 impl BoardRemote for ServerRemote<'_> {
     fn current(&mut self) -> Result<Option<Oid>, Error> {
-        if !self.request().reachable {
-            return Err(self.unreachable());
-        }
         loop {
-            let answered = self.request().board();
+            let answered = self.request()?.board();
             let Some((version, segments)) = answered.map_err(|Damaged| self.damaged())? else {
                 return Ok(None);
             };
             let brought = self.bring(&segments);
             // An older version came from a copy, or was replaced since. Its content may be gone.
-            if self.request().is_published(&version) {
+            if self.request()?.is_published(&version) {
                 brought?;
                 self.listed.insert(version.clone(), segments);
                 return Ok(Some(version));
@@ -357,7 +384,7 @@ impl BoardRemote for ServerRemote<'_> {
     }
 
     fn includes(&mut self, version: &Oid, earlier: &Oid) -> Result<bool, Error> {
-        Ok(self.request().includes(version, earlier))
+        Ok(self.request()?.includes(version, earlier))
     }
 
     fn stage(&mut self, version: &Oid) -> Result<BoardBuiltTree, Error> {
@@ -386,18 +413,26 @@ impl BoardRemote for ServerRemote<'_> {
     }
 
     fn commit(&mut self, parent: &Oid, staged: &Oid) -> Result<Oid, Error> {
-        Ok(name_of_version(staged, parent))
+        self.attempt = hex_token(12);
+        let version = name_of_version(staged, parent, &self.attempt);
+        let meant = (parent.clone(), self.staged.clone());
+        (self.server.borrow_mut().named).insert(version.clone(), meant);
+        Ok(version)
     }
 
     fn publish(&mut self, version: &Oid, replaces: Option<&Oid>) -> BoardPushResult {
-        let mut server = self.request();
         let replaced = replaces.expect("an exchange replaces what it fetched");
         let lost = |error| BoardPushResult::Uncertain {
             message: "no answer".to_owned(),
             error,
         };
+        let mut server = match self.request() {
+            Ok(server) => server,
+            Err(error) => return lost(Some(error)),
+        };
         let with = Replacement {
             version: version.clone(),
+            attempt: self.attempt.clone(),
             segments: self.staged.clone(),
             contents: self.to_send.clone(),
         };
@@ -411,8 +446,9 @@ impl BoardRemote for ServerRemote<'_> {
                 return BoardPushResult::FailedBeforeStart(full);
             }
             Fate::DeliveredTwice => {
-                server.replace(replaced, with.clone());
-                server.publish_on_top();
+                if matches!(server.replace(replaced, with.clone()), Answer::Published) {
+                    server.publish_on_top();
+                }
             }
             Fate::Judged | Fate::Refused | Fate::AnswerLost => {}
         }

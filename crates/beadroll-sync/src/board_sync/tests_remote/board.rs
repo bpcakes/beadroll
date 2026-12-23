@@ -19,39 +19,21 @@ use super::super::tests_support::{
     BoardSetup, TestDir, append_line, detached_settings, remote_tip,
 };
 use super::super::*;
-use super::server::{Fate, Segments, Server, ServerRemote, name_of_segments, name_of_version};
+use super::server::{Fate, Segments, Server, ServerRemote};
 
 pub(super) const STORES: usize = 3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Step {
-    Append(usize),
-    Exchange(usize),
-    /// After a pull, whose version it starts from.
-    PullAndExchange(usize),
-    Pull(usize),
-    /// Another store appends and exchanges before the first one publishes.
-    Overtaken(usize, usize),
-    Refused(usize),
-    AnswerLost(usize),
-    LostOnTheWay(usize),
-    Unreachable(usize),
-    Delete,
-    Restore,
-    RollBack,
-}
-
-enum Place {
+pub(super) enum Place {
     Git(PathBuf),
-    Server(RefCell<Server>),
+    Server(Box<RefCell<Server>>),
 }
 
 pub(super) struct Published {
-    place: Place,
+    pub(super) place: Place,
     homes: Vec<PathBuf>,
     pub(super) stores: Vec<BoardStore>,
-    setup: BoardSetup,
-    deleted: Option<Oid>,
+    pub(super) setup: BoardSetup,
+    pub(super) deleted: Option<Oid>,
     appended: usize,
     _dir: TestDir,
 }
@@ -72,7 +54,7 @@ pub(super) enum Answered {
     Done {
         told: Told,
         pushed: i64,
-        attempts: Option<u32>,
+        attempts: u32,
     },
     Pulled {
         told: Told,
@@ -127,7 +109,7 @@ fn segments_in(git_dir: &Path, commit: &Oid) -> Segments {
 }
 
 impl Published {
-    fn over(server: impl FnOnce(Oid) -> Option<Server>) -> Self {
+    pub(super) fn over(server: impl FnOnce(Oid) -> Option<Server>) -> Self {
         let dir = TestDir::new();
         let (init, joined, setup) = dir.init_board_pair();
         let homes = vec![
@@ -138,7 +120,7 @@ impl Published {
         let third = setup.join_home(&homes[2]);
         let tip = remote_tip(&setup.remote, DEFAULT_BOARD_REF).unwrap();
         let place = match server(tip) {
-            Some(server) => Place::Server(RefCell::new(server)),
+            Some(server) => Place::Server(Box::new(RefCell::new(server))),
             None => Place::Git(setup.remote.clone()),
         };
         Self {
@@ -158,13 +140,29 @@ impl Published {
         append_line(&self.stores[store], &line);
     }
 
+    pub(super) fn disconnect(&self) {
+        match &self.place {
+            Place::Git(remote) => {
+                std::fs::write(remote.join("packed-refs"), "not a list of refs\n").unwrap();
+            }
+            Place::Server(server) => server.borrow_mut().cut_off_after(0),
+        }
+    }
+
+    fn reconnect(&self) {
+        match &self.place {
+            Place::Git(remote) => drop(std::fs::remove_file(remote.join("packed-refs"))),
+            Place::Server(server) => server.borrow_mut().reconnect(),
+        }
+    }
+
+    /// Reaches the remote again afterwards, whatever cut it off.
     pub(super) fn exchange(
         &self,
         store: &BoardStore,
         seeded: Option<SeededTip>,
         mut before_publishing: impl FnMut(),
     ) -> Answered {
-        let attempts_differ = seeded.is_some();
         let observe = |_: &BoardBinding, _: Option<&()>| before_publishing();
         let validator = &mut NoopBoardValidator;
         let ended = match &self.place {
@@ -178,6 +176,7 @@ impl Published {
                 OnStore::new(&transport, remote, validator, observe, never, None).exchange(seeded)
             }
         };
+        self.reconnect();
         let binding = store.initial_binding();
         match ended {
             Ok(done) => {
@@ -193,9 +192,7 @@ impl Published {
                         rebuilt: done.rebuilt,
                     },
                     pushed: done.pushed,
-                    // A seed that is out of date costs git a rejected push, and the server
-                    // nothing, since it remembers no version to start from.
-                    attempts: (!attempts_differ).then_some(done.attempts),
+                    attempts: done.attempts,
                 }
             }
             Err(failed) => {
@@ -239,6 +236,33 @@ impl Published {
         }
     }
 
+    pub(super) fn pulled(&self, store: usize) -> (Answered, Option<SeededTip>) {
+        match self.pull(&self.stores[store]) {
+            Ok(done) => {
+                assert_eq!(&done.binding, self.stores[store].initial_binding());
+                assert!(self.still_includes(&done.tip), "{done:?}");
+                let seeded = done.seeded_tip();
+                let told = Told {
+                    pulled: done.pulled,
+                    progress: done.progress,
+                    forks: self.all_named(&done.forks),
+                    warnings: Vec::new(),
+                    rebuilt: done.rebuilt,
+                };
+                let uncertain = done.uncertain;
+                (Answered::Pulled { told, uncertain }, Some(seeded))
+            }
+            Err(error) => {
+                let failed = Answered::Failed {
+                    code: error.code(),
+                    publication: None,
+                    told: None,
+                };
+                (failed, None)
+            }
+        }
+    }
+
     /// An exchange whose publication meets `fate`.
     pub(super) fn exchange_meeting(&self, store: usize, fate: Fate) -> Answered {
         let remote = match &self.place {
@@ -265,109 +289,6 @@ impl Published {
         let answered = self.exchange(&store, None, || {});
         let _ = std::fs::remove_file(&hook);
         answered
-    }
-
-    fn unreachable(&self, store: usize) -> Answered {
-        let packed = self.setup.remote.join("packed-refs");
-        match &self.place {
-            Place::Git(_) => std::fs::write(&packed, "not a list of refs\n").unwrap(),
-            Place::Server(server) => server.borrow_mut().reachable = false,
-        }
-        let answered = self.exchange_once(store);
-        match &self.place {
-            Place::Git(_) => std::fs::remove_file(&packed).unwrap(),
-            Place::Server(server) => server.borrow_mut().reachable = true,
-        }
-        answered
-    }
-
-    fn point_ref(&self, args: &[&str]) {
-        let mut git = git_command();
-        git.arg("--git-dir").arg(&self.setup.remote);
-        assert!(git.arg("update-ref").args(args).status().unwrap().success());
-    }
-
-    fn take(&mut self, step: Step) -> Option<Answered> {
-        match step {
-            Step::Append(store) => self.append(store),
-            Step::Exchange(store) => {
-                return Some(self.exchange_once(store));
-            }
-            Step::PullAndExchange(store) => {
-                let seeded = self.pull(&self.stores[store]).map(|done| done.seeded_tip());
-                self.append(store);
-                return Some(self.exchange(&self.stores[store], seeded.ok(), || {}));
-            }
-            Step::Pull(store) => {
-                return Some(match self.pull(&self.stores[store]) {
-                    Ok(done) => {
-                        assert_eq!(&done.binding, self.stores[store].initial_binding());
-                        assert!(self.still_includes(&done.tip), "{done:?}");
-                        Answered::Pulled {
-                            told: Told {
-                                pulled: done.pulled,
-                                progress: done.progress,
-                                forks: self.all_named(&done.forks),
-                                warnings: Vec::new(),
-                                rebuilt: done.rebuilt,
-                            },
-                            uncertain: done.uncertain,
-                        }
-                    }
-                    Err(error) => Answered::Failed {
-                        code: error.code(),
-                        publication: None,
-                        told: None,
-                    },
-                });
-            }
-            Step::Overtaken(store, by) => {
-                self.append(store);
-                self.append(by);
-                let mut overtakes = true;
-                return Some(self.exchange(&self.stores[store], None, || {
-                    if std::mem::take(&mut overtakes) {
-                        self.exchange_once(by);
-                    }
-                }));
-            }
-            Step::Refused(store) => return Some(self.exchange_meeting(store, Fate::Refused)),
-            Step::AnswerLost(store) => {
-                return Some(self.exchange_meeting(store, Fate::AnswerLost));
-            }
-            Step::LostOnTheWay(store) => {
-                return Some(self.exchange_meeting(store, Fate::LostOnTheWay));
-            }
-            Step::Unreachable(store) => return Some(self.unreachable(store)),
-            Step::Delete => {
-                let deleted = match &self.place {
-                    Place::Git(remote) => {
-                        let tip = remote_tip(remote, DEFAULT_BOARD_REF);
-                        self.point_ref(&["-d", DEFAULT_BOARD_REF]);
-                        tip
-                    }
-                    Place::Server(server) => server.borrow_mut().delete(),
-                };
-                self.deleted = deleted.or(self.deleted.take());
-            }
-            Step::Restore => {
-                let tip = self.deleted.take()?;
-                match &self.place {
-                    Place::Git(_) => self.point_ref(&[DEFAULT_BOARD_REF, tip.as_str()]),
-                    Place::Server(server) => server.borrow_mut().restore(tip),
-                }
-            }
-            Step::RollBack => match &self.place {
-                Place::Git(remote) => {
-                    let earlier = format!("{DEFAULT_BOARD_REF}^");
-                    if let Some(earlier) = remote_tip(remote, &earlier) {
-                        self.point_ref(&[DEFAULT_BOARD_REF, earlier.as_str()]);
-                    }
-                }
-                Place::Server(server) => server.borrow_mut().roll_back(),
-            },
-        }
-        None
     }
 
     /// A path with the number of the store in place of its replica.
@@ -421,9 +342,9 @@ impl Published {
                 assert_eq!(parent.as_ref(), Some(&replaces));
                 assert_eq!(segments_in(&git_dir, &push.commit_oid), ids);
             }
-            Place::Server(_) => {
-                let segments = name_of_segments(&ids, replaces.format());
-                assert_eq!(push.commit_oid, name_of_version(&segments, &replaces));
+            Place::Server(server) => {
+                let meant = (replaces.clone(), ids);
+                assert_eq!(*server.borrow().named(&push.commit_oid), meant);
             }
         }
         Some(Marker {
@@ -472,24 +393,6 @@ impl Published {
     }
 }
 
-/// The answer of each step, and what the stores and the remote held after it.
-fn taken(mut board: Published, steps: &[Step]) -> Vec<(Option<Answered>, Left)> {
-    let take = |step: &Step| (board.take(*step), board.left());
-    steps.iter().map(take).collect()
-}
-
 pub(super) fn over_a_server() -> Published {
     Published::over(|tip| Some(Server::with_empty_board(tip)))
-}
-
-pub(super) fn agree_on(steps: &[Step]) -> Left {
-    let (git, server) = std::thread::scope(|threads| {
-        let server = threads.spawn(|| taken(over_a_server(), steps));
-        let git = taken(Published::over(|_| None), steps);
-        (git, server.join().unwrap())
-    });
-    for (at, (over_server, over_git)) in server.iter().zip(&git).enumerate() {
-        assert_eq!(over_server, over_git, "after {:?}", &steps[..=at]);
-    }
-    git.into_iter().next_back().unwrap().1
 }

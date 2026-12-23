@@ -9,7 +9,7 @@ use crate::board_sync::UncertainResolution;
 
 fn attempts(answered: &Answered) -> Option<u32> {
     match answered {
-        Answered::Done { attempts, .. } => *attempts,
+        Answered::Done { attempts, .. } => Some(*attempts),
         _ => None,
     }
 }
@@ -163,6 +163,55 @@ fn an_older_copy_does_not_answer_for_the_server() {
     board.server().answer_from_an_older_copy();
     let answered = board.exchange_once(0);
     assert_eq!(attempts(&answered), Some(1), "{answered:?}");
+}
+
+#[test]
+fn a_replacement_delivered_twice_to_a_deleted_board_is_not_published() {
+    let mut board = over_a_server();
+    board.append(0);
+    let mut deleted = None;
+    board.server().fate = Fate::DeliveredTwice;
+    let answered = board.exchange(&board.stores[0], None, || {
+        deleted = deleted.take().or(board.server().delete());
+    });
+    assert_eq!(
+        failed(&answered),
+        Some((Code::ManifestMissing, Unconfirmed))
+    );
+    assert!(board.left().stores[0].marker.is_none());
+    board.server().fate = Fate::Judged;
+    board.server().restore(deleted.unwrap());
+    assert_all_agree(&board);
+}
+
+#[test]
+fn a_connection_lost_before_any_request_loses_no_events() {
+    let mut board = over_a_server();
+    for requests in 0.. {
+        // Something to settle, something to fetch and something to publish.
+        board.append(0);
+        board.exchange_meeting(0, Fate::LostOnTheWay);
+        board.append(1);
+        board.exchange_once(1);
+        board.append(0);
+
+        board.server().cut_off_after(requests);
+        let answered = board.exchange_once(0);
+        let Some((code, publication)) = failed(&answered) else {
+            // The board, two segments, whether it is current, the earlier push and the new one.
+            assert_eq!(requests, 6, "{answered:?}");
+            break;
+        };
+        let publishing = requests == 5;
+        assert_eq!(code, Code::RemoteUnreachable);
+        assert_eq!(publication, if publishing { Unknown } else { Unconfirmed });
+        let store = board.left().stores.swap_remove(0);
+        assert!(store.marker.is_some());
+        // Until it has recorded what it fetched.
+        assert_eq!(store.dirty, !publishing);
+        assert_all_agree(&board);
+    }
+    assert_all_agree(&board);
 }
 
 #[test]

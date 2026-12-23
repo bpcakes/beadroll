@@ -8,11 +8,11 @@ use crate::link::{BoardBuiltTree, BoardPushResult};
 
 /// A published board, as one command sees it.
 ///
-/// A version is the whole board at one moment, and knows the version it was made from. Its name
-/// comes from what it holds and never from a counter: a remote restored from a backup would give
-/// the same number to another version, and a store would replace what it has not seen. Content
-/// always goes by the id that git gives a blob of it, so that a store can tell which segments it
-/// has without asking.
+/// A version is the whole board at one moment, and knows the version it was made from. No two
+/// attempts to publish give the same name, even to the same content, or one would be settled by
+/// the other. Nor is the name a counter: a remote restored from a backup would give the same number
+/// to another version, and a store would replace what it has not seen. Content always goes by the
+/// id that git gives a blob of it, so that a store can tell which segments it has without asking.
 ///
 /// `segment`, `stage` and `commit` are called under ws.lock, where nothing may wait for a network.
 pub(crate) trait BoardRemote {

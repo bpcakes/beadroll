@@ -2,13 +2,15 @@
 
 mod board;
 mod server;
+mod steps;
 mod storage;
 
-use Step::{
-    AnswerLost, Append, Delete, Exchange, LostOnTheWay, Overtaken, Pull, PullAndExchange, Refused,
-    Restore, RollBack, Unreachable,
+use board::STORES;
+use steps::Step::{
+    self, AnswerLost, Append, CutOff, Delete, Exchange, LostOnTheWay, Overtaken, Pull,
+    PullAndExchange, Refused, Restore, RollBack, Unreachable,
 };
-use board::{STORES, Step, agree_on};
+use steps::agree_on;
 
 #[test]
 fn stores_exchange_what_they_append() {
@@ -100,6 +102,28 @@ fn versions_lost_with_a_restored_backup_are_not_taken_for_those_that_replace_the
 }
 
 #[test]
+fn a_lost_push_is_not_settled_by_another_of_the_same_content() {
+    let lost = [
+        Append(0),
+        Exchange(0),
+        Pull(1),
+        RollBack,
+        LostOnTheWay(0),
+        Exchange(1),
+    ];
+    agree_on(&[&lost[..], &[Pull(0)]].concat());
+    agree_on(&[&lost[..], &[PullAndExchange(0)]].concat());
+}
+
+#[test]
+fn a_connection_may_be_lost_before_publishing() {
+    let publishing = [Append(0), CutOff(0), Pull(0), Append(1), Exchange(1)];
+    // Whoever has nothing to publish does not notice.
+    let not_publishing = [Exchange(0), CutOff(0), Append(0), Exchange(0)];
+    agree_on(&[&publishing[..], &not_publishing].concat());
+}
+
+#[test]
 fn an_exchange_may_start_from_what_a_pull_has_seen() {
     agree_on(&[
         Append(0),
@@ -113,7 +137,7 @@ fn an_exchange_may_start_from_what_a_pull_has_seen() {
 fn generated_steps_leave_the_same_boards_over_git_and_over_a_server() {
     for seed in 1..=3 {
         let mut rng = fastrand::Rng::with_seed(seed);
-        let mut steps = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         for _ in 0..12 {
             let store = rng.usize(..STORES);
             let other = (store + rng.usize(1..STORES)) % STORES;
@@ -125,7 +149,7 @@ fn generated_steps_leave_the_same_boards_over_git_and_over_a_server() {
                 9 | 10 => Overtaken(store, other),
                 11 => AnswerLost(store),
                 12 => LostOnTheWay(store),
-                13 => Refused(store),
+                13 => [Refused(store), CutOff(store)][rng.usize(..2)],
                 14 => RollBack,
                 _ => [Delete, Restore][rng.usize(..2)],
             });
