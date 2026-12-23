@@ -14,13 +14,14 @@ use world::{Outcome, Property, Undone, run};
 
 const SCHEDULES: u64 = 5_000;
 
-const FAULTS: [&str; 21] = [
+const FAULTS: [&str; 22] = [
     "busy-lock",
     "cancelled-in-pause",
     "cancelled-validation",
     "crash",
     "damaged-before-fetch",
     "damaged-before-push",
+    "damaged-in-place",
     "displaced",
     "failed-write",
     "held-push",

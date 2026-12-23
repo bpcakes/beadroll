@@ -7,7 +7,7 @@ use std::task::Poll;
 use beadroll_git::{Oid, TreeEntry};
 use beadroll_store::{PublishedState, SegmentDigest, UncertainPush};
 
-use super::super::ack::{prune_unlisted, standing_against};
+use super::super::ack::{Pruning, prune_unlisted, standing_against};
 use super::super::merge::BoardMergeResult;
 use super::super::protocol::{Effects, Ended, LockBudget, RoundTip, SeedStanding, TipSource};
 use super::super::pull::{BoardPublication, ReconciledUncertain, SeededTip};
@@ -17,6 +17,7 @@ use super::world::{
 };
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult};
+use crate::synchronise::ROUNDS;
 
 /// One command's effects on its store and the remote. Each waits for its turn, which is where
 /// the schedule lets other commands run, or kills this one.
@@ -28,14 +29,22 @@ pub(super) struct Simulated {
     pushed: Vec<usize>,
     warned: bool,
     rejected: Option<(usize, usize)>,
+    rejections: u32,
+    /// Whether the remote has given an answer that ends the exchange.
+    decided: bool,
+    rebuilt: bool,
+    /// Whether the publication has been recorded since ws.lock was taken.
+    recorded: bool,
     fetched: Option<usize>,
     unmarked: bool,
     /// Whether the remote has been asked, by a fetch or an accepted push.
     asked: bool,
     failed: Cell<bool>,
-    /// What validation holds until ws.lock is released, and a state that nobody was shown.
+    /// Whether validation still holds what it defers until ws.lock is released.
     deferred: bool,
-    unshown: bool,
+    /// What this round has validated, and what the observer was shown last.
+    validated: Option<Log>,
+    shown: Option<Log>,
 }
 
 fn failed_write() -> Error {
@@ -52,12 +61,17 @@ impl Simulated {
             pushed: Vec::new(),
             warned: false,
             rejected: None,
+            rejections: 0,
+            decided: false,
+            rebuilt: false,
+            recorded: false,
             fetched: None,
             unmarked: false,
             asked: false,
             failed: Cell::new(false),
             deferred: false,
-            unshown: false,
+            validated: None,
+            shown: None,
         }
     }
 
@@ -79,6 +93,16 @@ impl Simulated {
                 self.failed.set(true);
                 Err(failed_write())
             }
+            false => Ok(()),
+        }
+    }
+
+    /// Reads or writes `sync.git`, which may turn out to be damaged.
+    async fn git(&self, effect: &str) -> Result<(), Error> {
+        self.turn(effect).await;
+        let mut world = self.shared.borrow_mut();
+        match world.fault("damaged-in-place", 150) {
+            true => Err(world.damage(self.store)),
             false => Ok(()),
         }
     }
@@ -108,11 +132,18 @@ impl Simulated {
             world.breaks(Property::ConfirmedReachedTheRemote, why);
         }
         self.check_settled(&mut world, publication);
-        let left = world.stores[self.store].marker.as_ref();
-        let own = left.is_some_and(|marker| self.attempts.contains(&marker.commit_oid));
+        let marker = world.stores[self.store].marker.as_ref();
+        let left = marker.map(|marker| marker.commit_oid.clone());
+        let own = left
+            .as_ref()
+            .is_some_and(|left| self.attempts.contains(left));
         if publication == BoardPublication::Unconfirmed && own && !self.warned {
             let why = format!("#{id} left its push on record, and says it cannot have landed");
             world.breaks(Property::UnconfirmedLeavesNoMarker, why);
+        }
+        if publication == BoardPublication::Unknown && left.as_ref() != self.attempts.last() {
+            let why = format!("#{id} does not know, and has {left:?} on record");
+            world.breaks(Property::PushIsOnRecord, why);
         }
         let landable = self.pushed.iter().find(|push| {
             let flies = |flying: &Flying| flying.commit == **push;
@@ -130,14 +161,29 @@ impl Simulated {
         }
     }
 
-    /// The state and the tip of an answer are those of the board the remote then had.
-    pub(super) fn check_state(&self, ended: &Ended<Log>) {
-        let (tip, state) = match ended {
-            Ended::Unchanged { tip, state, .. } => (tip, state),
-            Ended::Pushed { ready, state, .. } => (&ready.attempt.commit_oid, state),
+    /// Every round but the last was rejected, and the state and the tip of an answer are those of
+    /// the board the remote then had.
+    pub(super) fn check_ended(&self, ended: &Ended<Log>) {
+        let mut world = self.shared.borrow_mut();
+        let (rounds, answered) = match ended {
+            Ended::Unchanged {
+                tip,
+                state,
+                attempts,
+            } => (*attempts, Some((tip, state))),
+            Ended::Pushed {
+                ready,
+                state,
+                attempts,
+            } => (*attempts, Some((&ready.attempt.commit_oid, state))),
+            Ended::Contended => (ROUNDS + 1, None),
             _ => return,
         };
-        let mut world = self.shared.borrow_mut();
+        if rounds != self.rejections + 1 {
+            let why = format!("#{}: {rounds} for {} rejections", self.id, self.rejections);
+            world.breaks(Property::RoundsAreCounted, why);
+        }
+        let Some((tip, state)) = answered else { return };
         let (tip, seen) = (number_of(tip), world.stores[self.store].seen);
         let log = world.commits[tip].log;
         if seen != Some(tip) || log != *state {
@@ -146,20 +192,23 @@ impl Simulated {
         }
     }
 
-    /// A confirmed exchange whose writes all succeeded has recorded what the remote now holds,
-    /// and leaves a marker only for an earlier push that is still on its way.
+    /// A confirmed exchange has recorded what the remote now holds, and leaves a marker only for an
+    /// earlier push that is still on its way. Without a warning, only a dirty mark and an earlier
+    /// marker may outlast a write that failed.
     fn check_settled(&self, world: &mut World, publication: BoardPublication) {
         let store = &world.stores[self.store];
         let Some(seen) = store.seen else { return };
         let confirmed = publication == BoardPublication::Confirmed;
-        if !confirmed || self.warned || self.failed.get() || store.log != world.commits[seen].log {
+        if !confirmed || self.warned || store.log != world.commits[seen].log {
             return;
         }
-        let awaited = store.marker.as_ref().is_none_or(|marker| {
+        let excused = self.failed.get();
+        let settled = store.marker.as_ref().is_none_or(|marker| {
             let judged = world.reconciled(marker, &commit_oid(seen));
             matches!(judged, ReconciledUncertain::StillInFlight(_))
+                || (excused && !self.attempts.contains(&marker.commit_oid))
         });
-        if !awaited || !world.on_record(store) {
+        if !settled || !world.on_record(store) || (store.dirty && !excused) {
             let why = format!("#{}: dirty {}, {:?}", self.id, store.dirty, store.marker);
             world.breaks(Property::ConfirmedLeavesNothingToSettle, why);
         }
@@ -191,10 +240,24 @@ impl Simulated {
             let why = format!("#{id} holds ws.lock at its {before}");
             (self.shared.borrow_mut()).breaks(Property::NoNetworkUnderWsLock, why);
         }
-        if self.deferred || self.unshown {
-            let why = format!("#{id} at its {before}: {} {}", self.deferred, self.unshown);
+        if self.deferred {
+            let why = format!("#{id} still holds what it deferred at its {before}");
             (self.shared.borrow_mut()).breaks(Property::ValidatedStateIsHandedOn, why);
         }
+    }
+
+    /// The observer has the state of the round that ends, or knows that it has none.
+    pub(super) fn check_shown(&self, before: &str) {
+        let (shown, validated) = (self.shown, self.validated);
+        if shown != validated {
+            let why = format!("#{} showed {shown:?} for {validated:?}: {before}", self.id);
+            (self.shared.borrow_mut()).breaks(Property::ValidatedStateIsHandedOn, why);
+        }
+    }
+
+    fn begin_round(&mut self) {
+        self.check_shown("round");
+        self.validated = None;
     }
 
     /// The answer of a push, or none when the command is killed before it hears one.
@@ -203,7 +266,12 @@ impl Simulated {
         let lease = number_of(attempt.fetched_tip.as_ref().expect("an exchange's lease"));
         self.check_lease(lease);
         self.check_handed_on("push");
+        self.check_shown("push");
         let mut world = self.shared.borrow_mut();
+        if self.decided {
+            let why = format!("#{} pushes {commit} after its answer", self.id);
+            world.breaks(Property::OnlyRejectionsAreRetried, why);
+        }
         let recorded = &world.stores[self.store].marker;
         if recorded.as_ref() != Some(attempt) {
             let why = format!("#{} pushes {commit} with {recorded:?} on record", self.id);
@@ -283,8 +351,7 @@ impl Effects for Simulated {
     type State = Log;
 
     fn observe(&mut self, state: Option<&Log>) {
-        // A state that nobody validated leaves this set, too.
-        self.unshown = self.unshown != state.is_some();
+        self.shown = state.copied();
         self.check_handed_on("showing of a state");
     }
 
@@ -306,6 +373,7 @@ impl Effects for Simulated {
 
     async fn reuse(&mut self, seed: SeededTip) -> Result<Option<RoundTip>, Error> {
         self.turn("reuse seed").await;
+        self.begin_round();
         let tip = number_of(seed.tip());
         let cached = self.shared.borrow().stores[self.store].cached == Some(tip);
         Ok(cached.then(|| self.round(TipSource::Seeded, tip)))
@@ -313,6 +381,7 @@ impl Effects for Simulated {
 
     async fn ready_fetch(&mut self) -> Result<(), Error> {
         self.turn("ready fetch").await;
+        self.begin_round();
         let mut world = self.shared.borrow_mut();
         let damages = world.fault("damaged-before-fetch", 60);
         match damages || world.stores[self.store].damaged {
@@ -334,7 +403,7 @@ impl Effects for Simulated {
     }
 
     async fn fetch(&mut self) -> Result<RoundTip, Error> {
-        self.turn("fetch").await;
+        self.git("fetch").await?;
         self.check_handed_on("fetch");
         if self.shared.borrow_mut().fault("unreachable", 12) {
             return Err(Error::RemoteUnreachable("simulated".to_owned()));
@@ -374,7 +443,7 @@ impl Effects for Simulated {
     }
 
     async fn reconcile(&mut self, tip: &Oid) -> Result<ReconciledUncertain, Error> {
-        self.turn("reconcile").await;
+        self.git("reconcile").await?;
         let world = self.shared.borrow();
         let marker = world.stores[self.store].marker.as_ref();
         Ok(marker.map_or(ReconciledUncertain::None, |marker| {
@@ -384,10 +453,15 @@ impl Effects for Simulated {
 
     async fn push(&mut self, attempt: &UncertainPush) -> BoardPushResult {
         self.turn("push").await;
-        match self.pushed_now(attempt) {
-            Some(answer) => answer,
-            None => pending().await,
+        let Some(answer) = self.pushed_now(attempt) else {
+            return pending().await;
+        };
+        match answer {
+            BoardPushResult::Rejected => self.rejections += 1,
+            BoardPushResult::FailedBeforeStart(_) => {}
+            _ => self.decided = true,
         }
+        answer
     }
 
     async fn keep_pushed(&mut self, attempt: &UncertainPush) -> Result<(), Error> {
@@ -407,12 +481,18 @@ impl Effects for Simulated {
 
     async fn rebuild(&mut self) -> Result<(), Error> {
         self.turn("rebuild sync.git").await;
-        self.shared.borrow_mut().stores[self.store].damaged = false;
+        let mut world = self.shared.borrow_mut();
+        if std::mem::replace(&mut self.rebuilt, true) {
+            let why = format!("#{} rebuilds sync.git again", self.id);
+            world.breaks(Property::RebuildsAtMostOnce, why);
+        }
+        world.stores[self.store].damaged = false;
         Ok(())
     }
 
     async fn lock(&mut self, budget: LockBudget) -> Result<Lock, Error> {
         self.turn("take ws.lock").await;
+        self.recorded = false;
         if self.shared.borrow_mut().fault("busy-lock", 40) {
             return Err(Error::Store(beadroll_store::Error::Timeout));
         }
@@ -435,12 +515,16 @@ impl Effects for Simulated {
     }
 
     async fn prune(&mut self, _lock: &Lock, listing: &[TreeEntry]) -> Result<(), Error> {
-        self.write("prune publication").await?;
-        if self.undone(Undone::DigestsBeforePush) {
+        let (mut meta, binding) = {
+            let world = self.shared.borrow();
+            (world.stores[self.store].meta.clone(), world.binding.clone())
+        };
+        let pruning = prune_unlisted(&mut meta, &binding, listing);
+        if pruning == Pruning::Unchanged || self.undone(Undone::DigestsBeforePush) {
             return Ok(());
         }
-        let world = &mut *self.shared.borrow_mut();
-        prune_unlisted(&mut world.stores[self.store].meta, &world.binding, listing);
+        self.write("prune publication").await?;
+        self.shared.borrow_mut().stores[self.store].meta = meta;
         Ok(())
     }
 
@@ -461,6 +545,7 @@ impl Effects for Simulated {
 
     async fn record(&mut self, lock: &Lock, published: &PublishedState) -> Result<(), Error> {
         self.write("record publication").await?;
+        self.recorded = true;
         if lock.budget == LockBudget::Cleanup || !self.undone(Undone::DigestsBeforePush) {
             let store = &mut self.shared.borrow_mut().stores[self.store];
             store.meta.published_state = Some(published.clone());
@@ -469,13 +554,18 @@ impl Effects for Simulated {
     }
 
     async fn clear_dirty(&mut self, _lock: &Lock) {
-        if self.write("clear dirty").await.is_ok() {
+        let dirty = self.shared.borrow().stores[self.store].dirty;
+        if dirty && !self.recorded {
+            let why = format!("#{} clears it before the record", self.id);
+            (self.shared.borrow_mut()).breaks(Property::DirtyUntilRecorded, why);
+        }
+        if dirty && self.write("clear dirty").await.is_ok() {
             self.shared.borrow_mut().stores[self.store].dirty = false;
         }
     }
 
     async fn build(&mut self, _lock: &Lock, tip: &Oid) -> Result<BoardBuiltTree, Error> {
-        self.turn("build tree").await;
+        self.git("build tree").await?;
         let mut world = self.shared.borrow_mut();
         let mut log = world.stores[self.store].log;
         let theirs = world.commits[number_of(tip)].log;
@@ -502,8 +592,9 @@ impl Effects for Simulated {
         match world.fault("invalid-board", 60) {
             true => Err(Error::Validation("simulated".to_owned())),
             false => {
-                self.unshown = true;
-                Ok(world.stores[self.store].log)
+                let log = world.stores[self.store].log;
+                self.validated = Some(log);
+                Ok(log)
             }
         }
     }
@@ -516,7 +607,7 @@ impl Effects for Simulated {
         digests: BTreeMap<String, SegmentDigest>,
         merged: &BoardMergeResult,
     ) -> Result<(UncertainPush, i64), Error> {
-        self.turn("commit").await;
+        self.git("commit").await?;
         let mut world = self.shared.borrow_mut();
         let log = world.trees[number_of(tree)];
         world.commits.push(Commit {

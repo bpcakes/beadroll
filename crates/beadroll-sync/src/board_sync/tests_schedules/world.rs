@@ -40,9 +40,13 @@ pub(super) enum Property {
     ForgetLosesNothing,
     PushOnlyAdds,
     PushIsOnRecord,
+    DirtyUntilRecorded,
     NoNetworkUnderWsLock,
     ValidatedStateIsHandedOn,
     RetrySeesTheRemoteMove,
+    OnlyRejectionsAreRetried,
+    RoundsAreCounted,
+    RebuildsAtMostOnce,
     CommandsFinish,
     SettledSyncConfirms,
     StoresConverge,
@@ -344,15 +348,14 @@ impl World {
     /// What `forget_board` asks before it deletes a store without `--force`.
     fn may_forget(&self, store: &Store) -> bool {
         let free = store.transport.get().is_none() && store.ws.get().is_none();
-        free && store.marker.is_none() && self.on_record(store)
+        free && !store.dirty && store.marker.is_none() && self.on_record(store)
     }
 
     pub(super) fn on_record(&self, store: &Store) -> bool {
         let published = store.meta.published_state.as_ref();
-        !store.dirty
-            && (digests(&store.log).iter()).all(|(path, digest)| {
-                published.is_some_and(|published| published.segments.get(path) == Some(digest))
-            })
+        (digests(&store.log).iter()).all(|(path, digest)| {
+            published.is_some_and(|published| published.segments.get(path) == Some(digest))
+        })
     }
 
     fn check(&mut self) {
@@ -442,8 +445,9 @@ async fn command(shared: Shared, store: usize, id: usize, kind: Kind) {
     let began = shared.borrow().tips.len() - 1;
     let ended = exchange(&mut on, seeded).await;
     on.check_handed_on("answer");
+    on.check_shown("answer");
     on.answer(ended.publication(), &answers_for, began);
-    on.check_state(&ended);
+    on.check_ended(&ended);
 }
 
 fn step(shared: &Shared, running: &mut BTreeMap<usize, Command>, id: usize) {
