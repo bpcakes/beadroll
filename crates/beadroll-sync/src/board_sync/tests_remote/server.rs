@@ -14,7 +14,7 @@ use super::super::remote::BoardRemote;
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult};
 
-type Segments = BTreeMap<String, Oid>;
+pub(super) type Segments = BTreeMap<String, Oid>;
 type Contents = BTreeMap<Oid, Vec<u8>>;
 
 struct Version {
@@ -22,14 +22,14 @@ struct Version {
     segments: Segments,
 }
 
-fn name_of_segments(segments: &Segments, format: ObjectFormat) -> Oid {
+pub(super) fn name_of_segments(segments: &Segments, format: ObjectFormat) -> Oid {
     let lines: String = (segments.iter())
         .map(|(path, id)| format!("{id} {path}\n"))
         .collect();
     object_id(ObjectKind::Tree, lines.as_bytes(), format)
 }
 
-fn name_of_version(segments: &Oid, made_from: &Oid) -> Oid {
+pub(super) fn name_of_version(segments: &Oid, made_from: &Oid) -> Oid {
     let line = format!("{segments} made from {made_from}");
     object_id(ObjectKind::Commit, line.as_bytes(), made_from.format())
 }
@@ -42,7 +42,7 @@ pub(super) enum Fate {
     Refused,
     /// The server crashes after its transaction, or its answer does not arrive.
     AnswerLost,
-    /// The server crashes before its transaction, or the request does not arrive.
+    /// The server crashes before its transaction, or the request does not arrive in time.
     LostOnTheWay,
     /// The server is busy or full, and has undone its transaction.
     NotStored,
@@ -50,16 +50,22 @@ pub(super) enum Fate {
     DeliveredTwice,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Damage {
     Missing,
     Garbled,
+    /// The server holds what it should, and something else arrives.
+    OnTheWay,
 }
+
+/// The server does not hold what the published version is made of.
+pub(super) struct Damaged;
 
 pub(super) enum Answer {
     Published,
     Moved,
     Refused,
+    Damaged,
 }
 
 #[derive(Clone)]
@@ -80,20 +86,35 @@ pub(super) struct Server {
     /// The version that the next answer about the board is read from, though a later one is
     /// published.
     older_copy: Option<Oid>,
+    garbles: bool,
+    /// A replacement that its store has given up on.
+    held_up: Option<(Oid, Replacement)>,
     pub(super) fate: Fate,
     pub(super) reachable: bool,
 }
 
-/// The four requests that a store makes. Each is one transaction, and no two share one.
+/// The requests that a store makes. Each is one transaction, and no two share one.
 impl Server {
-    pub(super) fn board(&mut self) -> Option<(Oid, Segments)> {
-        let version = self.older_copy.take().or(self.published.clone())?;
+    fn board(&mut self) -> Result<Option<(Oid, Segments)>, Damaged> {
+        let Some(version) = self.older_copy.take().or(self.published.clone()) else {
+            return Ok(None);
+        };
+        self.check_contents()?;
         let segments = self.versions[&version].segments.clone();
-        Some((version, segments))
+        Ok(Some((version, segments)))
+    }
+
+    /// Unlike the others, never answered by a copy.
+    fn is_published(&self, version: &Oid) -> bool {
+        self.published.as_ref() == Some(version)
     }
 
     fn content(&self, id: &Oid) -> Option<Vec<u8>> {
-        self.contents.get(id).cloned()
+        let mut content = self.contents.get(id).cloned()?;
+        if self.garbles {
+            content.reverse();
+        }
+        Some(content)
     }
 
     fn includes(&self, version: &Oid, earlier: &Oid) -> bool {
@@ -105,8 +126,10 @@ impl Server {
         if self.fate == Fate::Refused {
             return Answer::Refused;
         }
-        let published = self.published.clone();
-        if published.is_some_and(|published| self.includes(&published, &with.version)) {
+        if self.check_contents().is_err() {
+            return Answer::Damaged;
+        }
+        if self.still_includes(&with.version) {
             return Answer::Published;
         }
         if self.published.as_ref() != Some(replaced) {
@@ -138,6 +161,34 @@ impl Server {
     }
 }
 
+impl Server {
+    /// Whatever a store has itself, what the server has lost is not published any more.
+    fn check_contents(&self) -> Result<(), Damaged> {
+        let Some(segments) = self.segments() else {
+            return Ok(());
+        };
+        let held = |id: &Oid| {
+            let content = self.contents.get(id);
+            content.is_some_and(|content| object_id(ObjectKind::Blob, content, self.format) == *id)
+        };
+        segments.values().all(held).then_some(()).ok_or(Damaged)
+    }
+
+    /// The segments of the published version.
+    pub(super) fn segments(&self) -> Option<&Segments> {
+        Some(self.segments_of(self.published.as_ref()?))
+    }
+
+    pub(super) fn segments_of(&self, version: &Oid) -> &Segments {
+        &self.versions[version].segments
+    }
+
+    pub(super) fn still_includes(&self, version: &Oid) -> bool {
+        let published = self.published.as_ref();
+        published.is_some_and(|published| self.includes(published, version))
+    }
+}
+
 /// What happens to a server apart from the requests it answers.
 impl Server {
     pub(super) fn with_empty_board(version: Oid) -> Self {
@@ -152,6 +203,8 @@ impl Server {
             contents: Contents::new(),
             backups: Contents::new(),
             older_copy: None,
+            garbles: false,
+            held_up: None,
             fate: Fate::Judged,
             reachable: true,
         }
@@ -184,11 +237,18 @@ impl Server {
         match damage {
             Damage::Missing => self.contents.clear(),
             Damage::Garbled => (self.contents.values_mut()).for_each(|content| content.reverse()),
+            Damage::OnTheWay => self.garbles = true,
         }
     }
 
     pub(super) fn repair(&mut self) {
+        self.garbles = false;
         self.restore(self.published.clone().unwrap());
+    }
+
+    pub(super) fn let_the_held_up_arrive(&mut self) {
+        let (replaced, with) = self.held_up.take().unwrap();
+        self.replace(&replaced, with);
     }
 
     fn publish_on_top(&mut self) {
@@ -240,6 +300,10 @@ impl<'a> ServerRemote<'a> {
         Error::RemoteUnreachable(format!("cannot reach {}", self.shown()))
     }
 
+    fn damaged(&self) -> Error {
+        Error::RemoteDamaged(format!("{} has lost some content", self.shown()))
+    }
+
     fn has_id(&self, content: &[u8], id: &Oid) -> bool {
         object_id(ObjectKind::Blob, content, self.format) == *id
     }
@@ -252,10 +316,7 @@ impl<'a> ServerRemote<'a> {
                 .filter(|content| self.has_id(content, id))
                 .or_else(|| self.request().content(id))
                 .filter(|content| self.has_id(content, id));
-            let Some(content) = content else {
-                let shown = self.shown();
-                return Err(Error::RemoteDamaged(format!("{shown} lacks {id}")));
-            };
+            let content = content.ok_or_else(|| self.damaged())?;
             self.brought.insert(id.clone(), content);
         }
         Ok(())
@@ -268,21 +329,16 @@ impl BoardRemote for ServerRemote<'_> {
             return Err(self.unreachable());
         }
         loop {
-            let Some((version, segments)) = self.request().board() else {
+            let answered = self.request().board();
+            let Some((version, segments)) = answered.map_err(|Damaged| self.damaged())? else {
                 return Ok(None);
             };
-            match self.bring(&segments) {
-                Ok(()) => {
-                    self.listed.insert(version.clone(), segments);
-                    return Ok(Some(version));
-                }
-                // Unless the board has moved on since, and its older content was cleaned up.
-                Err(error) => {
-                    let now = self.request().board();
-                    if now.is_some_and(|(now, _)| now == version) {
-                        return Err(error);
-                    }
-                }
+            let brought = self.bring(&segments);
+            // An older version came from a copy, or was replaced since. Its content may be gone.
+            if self.request().is_published(&version) {
+                brought?;
+                self.listed.insert(version.clone(), segments);
+                return Ok(Some(version));
             }
         }
     }
@@ -346,7 +402,10 @@ impl BoardRemote for ServerRemote<'_> {
             contents: self.to_send.clone(),
         };
         match server.fate {
-            Fate::LostOnTheWay => return lost(Some(self.unreachable())),
+            Fate::LostOnTheWay => {
+                server.held_up = Some((replaced.clone(), with));
+                return lost(Some(self.unreachable()));
+            }
             Fate::NotStored => {
                 let full = Error::RemoteUnreachable("the server could not store it".to_owned());
                 return BoardPushResult::FailedBeforeStart(full);
@@ -358,12 +417,14 @@ impl BoardRemote for ServerRemote<'_> {
             Fate::Judged | Fate::Refused | Fate::AnswerLost => {}
         }
         match server.replace(replaced, with) {
-            Answer::Published if server.fate == Fate::AnswerLost => lost(None),
+            _ if server.fate == Fate::AnswerLost => lost(None),
             Answer::Published => BoardPushResult::Ok,
             Answer::Moved => BoardPushResult::Rejected,
             Answer::Refused => BoardPushResult::Refused {
                 message: "not allowed".to_owned(),
             },
+            // It may have been stored by an earlier delivery.
+            Answer::Damaged => lost(Some(self.damaged())),
         }
     }
 

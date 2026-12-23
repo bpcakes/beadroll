@@ -84,24 +84,21 @@ pub(crate) fn exchange_board_observed<V: BoardValidator>(
     {
         return Err(acc.fail(err, BoardPublication::Unconfirmed, None));
     }
-    let binding = transport_lock.binding().clone();
-    acc.binding = Some(binding.clone());
     let mut link = match Link::new_board(&transport_lock, SyncDirection::Exchange) {
         Ok(link) => link,
-        Err(err) => return Err(acc.fail(err, BoardPublication::Unconfirmed, None)),
+        Err(err) => {
+            acc.binding = Some(transport_lock.binding().clone());
+            return Err(acc.fail(err, BoardPublication::Unconfirmed, None));
+        }
     };
-    let on = OnStore {
-        store,
-        transport: &transport_lock,
-        binding,
-        remote: &mut link,
-        mark: FetchMark::Untouched,
+    let on = OnStore::new(
+        &transport_lock,
+        &mut link,
         validator,
         observe,
-        acc,
         deadline,
         cancel,
-    };
+    );
     on.exchange(seeded)
 }
 
@@ -115,23 +112,49 @@ fn completed<T>(exchange: impl Future<Output = T>) -> Option<T> {
 
 /// One exchange of a store with a remote, under the store's transport.lock.
 pub(super) struct OnStore<'a, V, O> {
-    pub(super) store: &'a BoardStore,
-    pub(super) transport: &'a BoardTransportLock<'a>,
-    pub(super) binding: BoardBinding,
-    pub(super) remote: &'a mut (dyn BoardRemote + 'a),
-    pub(super) mark: FetchMark,
-    pub(super) validator: &'a mut V,
-    pub(super) observe: O,
-    pub(super) acc: ExchangeAccum,
-    pub(super) deadline: Deadline,
-    pub(super) cancel: Option<&'a Cancel>,
+    store: &'a BoardStore,
+    transport: &'a BoardTransportLock<'a>,
+    binding: BoardBinding,
+    remote: &'a mut (dyn BoardRemote + 'a),
+    mark: FetchMark,
+    validator: &'a mut V,
+    observe: O,
+    acc: ExchangeAccum,
+    deadline: Deadline,
+    cancel: Option<&'a Cancel>,
 }
 
-impl<V, O> OnStore<'_, V, O>
+impl<'a, V, O> OnStore<'a, V, O>
 where
     V: BoardValidator,
     O: FnMut(&BoardBinding, Option<&V::State>),
 {
+    pub(super) fn new(
+        transport: &'a BoardTransportLock<'a>,
+        remote: &'a mut (dyn BoardRemote + 'a),
+        validator: &'a mut V,
+        observe: O,
+        deadline: Deadline,
+        cancel: Option<&'a Cancel>,
+    ) -> Self {
+        let binding = transport.binding().clone();
+        Self {
+            store: transport.store(),
+            transport,
+            remote,
+            mark: FetchMark::Untouched,
+            validator,
+            observe,
+            acc: ExchangeAccum {
+                binding: Some(binding.clone()),
+                ..ExchangeAccum::default()
+            },
+            binding,
+            deadline,
+            cancel,
+        }
+    }
+
     pub(super) fn exchange(
         mut self,
         seeded: Option<SeededTip>,

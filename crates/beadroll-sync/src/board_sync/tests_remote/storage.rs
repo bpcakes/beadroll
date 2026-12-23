@@ -2,15 +2,23 @@
 
 use beadroll_core::code::Code;
 
+use super::board::{Answered, Published, over_a_server};
 use super::server::{Damage, Fate};
-use super::{Answered, Published, over_a_server};
-use crate::board_sync::BoardPublication;
-
-const UNCONFIRMED: Option<BoardPublication> = Some(BoardPublication::Unconfirmed);
+use crate::board_sync::BoardPublication::{self, Unconfirmed, Unknown};
+use crate::board_sync::UncertainResolution;
 
 fn attempts(answered: &Answered) -> Option<u32> {
     match answered {
         Answered::Done { attempts, .. } => *attempts,
+        _ => None,
+    }
+}
+
+fn failed(answered: &Answered) -> Option<(Code, BoardPublication)> {
+    match answered {
+        Answered::Failed {
+            code, publication, ..
+        } => Some((*code, (*publication)?)),
         _ => None,
     }
 }
@@ -26,7 +34,7 @@ fn assert_all_agree(board: &Published) {
     let left = board.left();
     for store in &left.stores {
         assert_eq!(store.journals, left.stores[0].journals);
-        assert!(!store.unsettled && !store.dirty);
+        assert!(store.marker.is_none() && !store.dirty);
         let recorded = store.recorded.as_ref().unwrap();
         let recorded = recorded.iter().map(|(path, digest)| (path, &digest.oid));
         assert!(recorded.eq(left.published.as_ref().unwrap()));
@@ -39,11 +47,11 @@ fn what_a_server_could_not_store_stays_with_the_store() {
     board.append(0);
     let answered = board.exchange_meeting(0, Fate::NotStored);
     assert_eq!(
-        answered,
-        Answered::Failed(Code::RemoteUnreachable, UNCONFIRMED)
+        failed(&answered),
+        Some((Code::RemoteUnreachable, Unconfirmed))
     );
     let left = board.left();
-    assert!(!left.stores[0].unsettled);
+    assert!(left.stores[0].marker.is_none());
     assert!(left.published.unwrap().is_empty());
     assert_eq!(left.stores[0].journals.len(), 1);
     assert_all_agree(&board);
@@ -55,13 +63,13 @@ fn a_replacement_that_is_delivered_twice_is_published_once() {
     board.append(0);
     let answered = board.exchange_meeting(0, Fate::DeliveredTwice);
     assert_eq!(attempts(&answered), Some(1), "{answered:?}");
-    assert!(!board.left().stores[0].unsettled);
+    assert!(board.left().stores[0].marker.is_none());
     assert_all_agree(&board);
 }
 
 #[test]
-fn missing_or_garbled_content_reaches_no_journal() {
-    for damage in [Damage::Missing, Damage::Garbled] {
+fn damaged_content_reaches_no_journal() {
+    for damage in [Damage::Missing, Damage::Garbled, Damage::OnTheWay] {
         let mut board = over_a_server();
         board.append(0);
         board.exchange_once(0);
@@ -70,16 +78,51 @@ fn missing_or_garbled_content_reaches_no_journal() {
 
         board.server().damage(damage);
         let answered = board.exchange_once(1);
-        assert_eq!(answered, Answered::Failed(Code::RemoteDamaged, UNCONFIRMED));
+        assert_eq!(failed(&answered), Some((Code::RemoteDamaged, Unconfirmed)));
         let after = board.left();
         assert_eq!(after.stores[1].journals, before.stores[1].journals);
         assert_eq!(after.published, before.published);
-        // Nothing that the damaged server holds excuses forgetting the store.
-        assert!(after.stores[1].recorded.as_ref().unwrap().is_empty());
 
         board.server().repair();
         assert_all_agree(&board);
     }
+}
+
+#[test]
+fn a_store_does_not_confirm_what_only_it_has_left() {
+    for damage in [Damage::Missing, Damage::Garbled] {
+        let mut board = over_a_server();
+        board.append(0);
+        board.exchange_once(0);
+        board.pull(&board.stores[1]).unwrap();
+        board.append(1);
+        board.server().damage(damage);
+        // The first has nothing to publish, the second something else.
+        for store in [0, 1] {
+            let answered = board.exchange_once(store);
+            assert_eq!(failed(&answered), Some((Code::RemoteDamaged, Unconfirmed)));
+            // So that the store may not be forgotten.
+            let recorded = board.left().stores[store].recorded.take();
+            assert!(recorded.unwrap().is_empty());
+        }
+        board.server().repair();
+        assert_all_agree(&board);
+    }
+}
+
+#[test]
+fn a_push_to_a_server_that_was_damaged_meanwhile_stays_on_record() {
+    let mut board = over_a_server();
+    board.append(0);
+    board.exchange_once(0);
+    board.append(0);
+    let answered = board.exchange(&board.stores[0], None, || {
+        board.server().damage(Damage::Missing);
+    });
+    assert_eq!(failed(&answered), Some((Code::RemoteDamaged, Unknown)));
+    assert!(board.left().stores[0].marker.is_some());
+    board.server().repair();
+    assert_all_agree(&board);
 }
 
 #[test]
@@ -99,21 +142,39 @@ fn content_cleaned_up_during_a_fetch_is_not_damage() {
 }
 
 #[test]
-fn an_answer_from_an_older_copy_loses_no_events() {
+fn an_older_copy_does_not_answer_for_the_server() {
     let mut board = over_a_server();
-    board.append(0);
-    board.exchange_once(0);
-    board.server().answer_from_an_older_copy();
-    // The same content on top of the same version is the version already published.
-    let answered = board.exchange_once(0);
-    assert_eq!(attempts(&answered), Some(1), "{answered:?}");
-
     board.append(1);
     board.exchange_once(1);
     board.append(0);
+    board.exchange_meeting(0, Fate::LostOnTheWay);
+    // Judged by the version before the one it replaces, the push would seem unable to land.
+    board.server().answer_from_an_older_copy();
+    let pulled = board.pull(&board.stores[0]).unwrap();
+    assert_eq!(pulled.uncertain, UncertainResolution::StillInFlight);
+    assert!(board.left().stores[0].marker.is_some());
+
+    board.server().let_the_held_up_arrive();
+    let pulled = board.pull(&board.stores[0]).unwrap();
+    assert_eq!(pulled.uncertain, UncertainResolution::AcceptedCleared);
+    assert_all_agree(&board);
+
+    board.append(0);
     board.server().answer_from_an_older_copy();
     let answered = board.exchange_once(0);
-    assert_eq!(attempts(&answered), Some(2), "{answered:?}");
+    assert_eq!(attempts(&answered), Some(1), "{answered:?}");
+}
+
+#[test]
+fn a_replacement_that_arrives_after_another_changes_nothing() {
+    let mut board = over_a_server();
+    board.append(0);
+    board.exchange_meeting(0, Fate::LostOnTheWay);
+    board.append(1);
+    board.exchange_once(1);
+    let before = board.left();
+    board.server().let_the_held_up_arrive();
+    assert_eq!(board.left(), before);
     assert_all_agree(&board);
 }
 

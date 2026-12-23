@@ -16,9 +16,13 @@ use crate::link::{BoardBuiltTree, BoardPushResult};
 ///
 /// `segment`, `stage` and `commit` are called under ws.lock, where nothing may wait for a network.
 pub(crate) trait BoardRemote {
-    /// The version published now, or none when the board is gone. Brings along what `listing` and
-    /// `segment` are then asked for, after checking that it belongs to this board and that all
-    /// content has its id.
+    /// The version published now, or none when the board is gone. A copy that lags behind may not
+    /// answer this: a push whose fate is open would be judged by a version from before it, and be
+    /// forgotten while it can still land.
+    ///
+    /// Brings along what `listing` and `segment` are then asked for, after checking that it belongs
+    /// to this board and has its id. That the remote still holds the rest has to be checked too,
+    /// since the store may confirm what only it has left.
     fn current(&mut self) -> Result<Option<Oid>, Error>;
 
     fn listing(&mut self, version: &Oid) -> Result<Vec<TreeEntry>, Error>;
