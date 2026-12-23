@@ -7,10 +7,10 @@ use beadroll_core::published::JournalPath;
 use beadroll_git::{Deadline, Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, BoardWsLock, PublishedPin, PublishedState, SegmentDigest,
-    UncertainPush,
 };
 
 use super::merge::BoardMergeAcc;
+use super::protocol::SeedStanding;
 use super::pull::{BoardPublication, verify_binding_unchanged};
 use crate::error::Error;
 use crate::link::{BoardFetchDirtyState, Link, MergeProgress};
@@ -52,28 +52,6 @@ pub(super) struct ExchangeAccum {
     pub(super) merge: BoardMergeAcc,
     pub(super) binding: Option<BoardBinding>,
     pub(super) warnings: Vec<String>,
-}
-
-pub(super) struct ReadyPush {
-    pub(super) fetched_tip: Oid,
-    pub(super) commit_oid: Oid,
-    pub(super) commit_published: PublishedState,
-    pub(super) new_uncertain: UncertainPush,
-    pub(super) prior_in_flight: Option<UncertainPush>,
-    pub(super) pushed: i64,
-}
-
-pub(super) enum RoundControl<S> {
-    Done(Box<BoardExchangeOutcome<S>>),
-    NextAttempt,
-    RebuildAndRetry,
-}
-
-pub(super) struct AckCtx<'a> {
-    pub(super) store: &'a BoardStore,
-    pub(super) binding: &'a BoardBinding,
-    pub(super) ready: &'a ReadyPush,
-    pub(super) attempt: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,37 +104,20 @@ impl ExchangeAccum {
         Ok(repacked)
     }
 
-    fn finish<S>(
+    pub(super) fn finish<S>(
         mut self,
         link: &mut Link<'_>,
         attempts: u32,
         change: TipChange,
-        round_state: Option<S>,
-        published: impl FnOnce() -> (Oid, BoardBinding),
+        state: S,
+        (tip, binding): (Oid, BoardBinding),
     ) -> Result<BoardExchangeOutcome<S>, Box<BoardExchangeFailure>> {
-        let missing_state = || Error::Validation("missing board validation state".to_owned());
-        // A no-op needs validated state to prove publication. An accepted push is already confirmed.
-        if round_state.is_none() && !matches!(change, TipChange::Pushed(_)) {
-            return Err(self.fail(
-                missing_state(),
-                BoardPublication::Unconfirmed,
-                link.rebuilt.clone(),
-            ));
-        }
         let repacked = match self.maintain(link, change) {
             Ok(repacked) => repacked,
             Err(err) => {
                 return Err(self.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
             }
         };
-        let Some(state) = round_state else {
-            return Err(self.fail(
-                missing_state(),
-                BoardPublication::Confirmed,
-                link.rebuilt.clone(),
-            ));
-        };
-        let (tip, binding) = published();
         Ok(BoardExchangeOutcome {
             publication: BoardPublication::Confirmed,
             tip,
@@ -175,53 +136,6 @@ impl ExchangeAccum {
             state,
         })
     }
-}
-
-pub(super) fn finish_unchanged<S>(
-    tip: Oid,
-    attempt: u32,
-    binding: BoardBinding,
-    round_state: Option<S>,
-    link: &mut Link<'_>,
-    acc: ExchangeAccum,
-    change: TipChange,
-) -> Result<BoardExchangeOutcome<S>, Box<BoardExchangeFailure>> {
-    acc.finish(link, attempt, change, round_state, || (tip, binding))
-}
-
-pub(super) fn finish_push_ok<S>(
-    ctx: AckCtx<'_>,
-    link: &mut Link<'_>,
-    round_state: Option<S>,
-    acc: &mut ExchangeAccum,
-) -> Result<RoundControl<S>, Box<BoardExchangeFailure>> {
-    let AckCtx {
-        store,
-        binding,
-        ready,
-        attempt,
-    } = ctx;
-    if link.env().check().is_ok()
-        && let Err(err) = link.keep_published_board(&ready.commit_oid)
-    {
-        acc.warnings.push(format!(
-            "push was accepted by remote, but updating local refs/beads/remote failed: {err}"
-        ));
-    }
-    if let Err(err) = acknowledge_push_ok(store, link, binding, &ready.commit_published) {
-        acc.warnings.push(format!(
-            "push was accepted by remote, but updating local board metadata failed: {err}"
-        ));
-    }
-    // Keep maintenance outside the ws.lock held by acknowledge_push_ok.
-    let outcome = std::mem::take(acc).finish(
-        link,
-        attempt,
-        TipChange::Pushed(ready.pushed),
-        round_state,
-        || (ready.commit_oid.clone(), binding.clone()),
-    )?;
-    Ok(RoundControl::Done(Box::new(outcome)))
 }
 
 pub(super) fn build_published_state(
@@ -245,33 +159,41 @@ fn listing_sequenced_oids(listing: &[TreeEntry]) -> BTreeMap<&str, &Oid> {
         .collect()
 }
 
-pub(super) fn seed_contradicts_published_state(
+pub(super) fn seed_standing(
     store_dir: &Path,
     link: &Link<'_>,
     binding: &BoardBinding,
     listing: &[TreeEntry],
-) -> Result<bool, Error> {
+) -> Result<SeedStanding, Error> {
     if let Some(lock) = link.board_transport_lock()
         && lock.is_publication_dirty()?
     {
-        return Ok(true);
+        return Ok(SeedStanding::Contradicted);
     }
-    let meta = match BoardMeta::read(store_dir) {
-        Ok(meta) => meta,
-        Err(beadroll_store::Error::Config(_)) => return Ok(true),
-        Err(err) => return Err(err.into()),
-    };
-    let Some(published) = meta.published_state else {
-        return Ok(false);
-    };
-    if published.pin != PublishedPin::from_binding(binding) {
-        return Ok(true);
+    match BoardMeta::read(store_dir) {
+        Ok(meta) => Ok(standing_against(&meta, binding, listing)),
+        Err(beadroll_store::Error::Config(_)) => Ok(SeedStanding::Contradicted),
+        Err(err) => Err(err.into()),
     }
+}
+
+pub(super) fn standing_against(
+    meta: &BoardMeta,
+    binding: &BoardBinding,
+    listing: &[TreeEntry],
+) -> SeedStanding {
+    let Some(published) = &meta.published_state else {
+        return SeedStanding::Consistent;
+    };
     let remote_oids = listing_sequenced_oids(listing);
-    Ok(published
-        .segments
-        .iter()
-        .any(|(path, digest)| remote_oids.get(path.as_str()) != Some(&&digest.oid)))
+    let listed = published.matches_binding(binding)
+        && (published.segments.iter())
+            .all(|(path, digest)| remote_oids.get(path.as_str()) == Some(&&digest.oid));
+    if listed {
+        SeedStanding::Consistent
+    } else {
+        SeedStanding::Contradicted
+    }
 }
 
 pub(crate) fn prune_contradicted_published_state(
@@ -285,26 +207,43 @@ pub(crate) fn prune_contradicted_published_state(
         Err(beadroll_store::Error::Config(_)) => return Ok(()),
         Err(err) => return Err(err.into()),
     };
-    let Some(published) = meta.published_state.as_mut() else {
-        return Ok(());
-    };
-    if published.pin != PublishedPin::from_binding(binding) {
-        meta.published_state = None;
+    if prune_unlisted(&mut meta, binding, listing) == Pruning::Changed {
         ws_lock.write_meta(&meta)?;
-        return Ok(());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pruning {
+    Unchanged,
+    Changed,
+}
+
+pub(super) fn prune_unlisted(
+    meta: &mut BoardMeta,
+    binding: &BoardBinding,
+    listing: &[TreeEntry],
+) -> Pruning {
+    let Some(published) = meta.published_state.as_mut() else {
+        return Pruning::Unchanged;
+    };
+    if !published.matches_binding(binding) {
+        meta.published_state = None;
+        return Pruning::Changed;
     }
     let remote_oids = listing_sequenced_oids(listing);
     let before = published.segments.len();
     published
         .segments
         .retain(|path, digest| remote_oids.get(path.as_str()) == Some(&&digest.oid));
-    if published.segments.len() != before {
-        ws_lock.write_meta(&meta)?;
+    if published.segments.len() == before {
+        Pruning::Unchanged
+    } else {
+        Pruning::Changed
     }
-    Ok(())
 }
 
-pub(super) fn should_invalidate_published_state(err: &Error) -> bool {
+fn should_invalidate_published_state(err: &Error) -> bool {
     matches!(
         err,
         Error::ManifestMissing(_)
@@ -314,7 +253,26 @@ pub(super) fn should_invalidate_published_state(err: &Error) -> bool {
     )
 }
 
-pub(super) fn invalidate_published_state_or_annotate(
+/// Drops the published digests when the fetch shows the bound board gone, or when it could not
+/// be marked dirty beforehand.
+pub(super) fn invalidate_after_failed_fetch(
+    store: &BoardStore,
+    link: &mut Link<'_>,
+    binding: &BoardBinding,
+    error: Error,
+) -> Error {
+    let format_mismatch = link.take_board_format_mismatch();
+    let dirty = link.take_board_fetch_dirty();
+    if format_mismatch
+        || dirty == BoardFetchDirtyState::MarkFailed
+        || should_invalidate_published_state(&error)
+    {
+        return invalidate_published_state_or_annotate(store, link, binding, dirty, error);
+    }
+    error
+}
+
+fn invalidate_published_state_or_annotate(
     store: &BoardStore,
     link: &Link<'_>,
     binding: &BoardBinding,
@@ -361,46 +319,5 @@ fn invalidate_published_state(store: &BoardStore, binding: &BoardBinding) -> Res
         published_state: Some(PublishedState::empty_for(ws_lock.binding())),
     };
     ws_lock.write_meta(&meta)?;
-    Ok(())
-}
-
-pub(super) fn acknowledge_push_ok(
-    store: &BoardStore,
-    link: &Link<'_>,
-    binding: &BoardBinding,
-    commit_published: &PublishedState,
-) -> Result<(), Error> {
-    let cleanup_deadline = Deadline::after(CLEANUP_LOCK_TIMEOUT);
-    let ws_lock = store.lock_ws(cleanup_deadline, None)?;
-    verify_binding_unchanged(ws_lock.binding(), binding)?;
-    ws_lock.clear_uncertain_push()?;
-    let meta = BoardMeta {
-        last_sync: Some(store.workspace().settings.clock.real_utc_stamp()),
-        published_state: Some(commit_published.clone()),
-    };
-    ws_lock.write_meta(&meta)?;
-    if let Some(lock) = link.board_transport_lock() {
-        let _ = lock.clear_publication_dirty();
-    }
-    Ok(())
-}
-
-pub(super) fn clear_push_uncertain(
-    store: &BoardStore,
-    binding: &BoardBinding,
-    written: &UncertainPush,
-    restore_prior: Option<&UncertainPush>,
-) -> Result<(), Error> {
-    let cleanup_deadline = Deadline::after(CLEANUP_LOCK_TIMEOUT);
-    let ws_lock = store.lock_ws(cleanup_deadline, None)?;
-    verify_binding_unchanged(ws_lock.binding(), binding)?;
-    if let Some(current) = UncertainPush::read(store.dir())?
-        && current == *written
-    {
-        match restore_prior {
-            Some(prior) => ws_lock.write_uncertain_push(prior)?,
-            None => ws_lock.clear_uncertain_push()?,
-        }
-    }
     Ok(())
 }

@@ -219,7 +219,8 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
 - **Test and driver variables:** `BEAD_UNDER_TEST` (override `bead` binary path),
   `BEAD_FAILPOINTS` (fault specs; `ownership.before-publish=exit(98)` and
   `ownership.after-publish-ok=exit(99)` for crash tests), `BEAD_SWEEP=full` / `BEAD_SWEEP_GC=1` /
-  `BEAD_SWEEP_CONCURRENT=1` (744-schedule ownership sweep variants), `RT_HOME` (`roundtrip.py`
+  `BEAD_SWEEP_CONCURRENT=1` (744-schedule ownership sweep variants), `BEAD_SCHEDULES` (how many
+  generated board exchanges `board_sync::tests_schedules` runs), `RT_HOME` (`roundtrip.py`
   scratch store), and `BEAD_TEST_REMOTE` / `BEAD_DRIVE_*` / `BEAD_EXPECT_VERSION` (`infra/`
   drivers; see each script's docstring).
 - Commit messages state what changed in behavior, in prose.

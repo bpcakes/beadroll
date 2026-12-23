@@ -269,7 +269,7 @@ impl<'a> Link<'a> {
         }
     }
 
-    pub(super) fn mark_board_pre_fetch_dirty(&mut self) -> Result<(), Error> {
+    pub(crate) fn mark_board_pre_fetch_dirty(&mut self) -> Result<(), Error> {
         let LinkKind::Board(board) = &mut self.kind else {
             return Ok(());
         };

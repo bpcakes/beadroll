@@ -1,0 +1,98 @@
+//! Exchanges over generated schedules: several commands on several stores, interleaved and killed
+//! between any two effects, over a remote that loses replies, holds pushes and is rolled back.
+//! `BEAD_SCHEDULES` sets how many are run. The seeds count from one, so a longer run repeats a
+//! shorter one first.
+
+mod effects;
+mod tape;
+mod world;
+
+use std::collections::BTreeMap;
+
+use tape::{Tape, shrink};
+use world::{Outcome, Property, Undone, run};
+
+const SCHEDULES: u64 = 5_000;
+
+const FAULTS: [&str; 19] = [
+    "busy-lock",
+    "cancelled-in-pause",
+    "cancelled-validation",
+    "crash",
+    "damaged-before-fetch",
+    "damaged-before-push",
+    "displaced",
+    "failed-write",
+    "held-push",
+    "invalid-board",
+    "killed-in-push",
+    "landed-late",
+    "lost-push",
+    "lost-reply",
+    "ref-deleted",
+    "ref-restored",
+    "refused",
+    "rejected-in-place",
+    "rolled-back",
+];
+
+fn shrunk(whole: &Outcome, undone: Option<Undone>) -> Outcome {
+    let choices = shrink(whole.choices.clone(), |choices| {
+        run(Tape::replayed(choices), undone).property() == whole.property()
+    });
+    run(Tape::replayed(&choices), undone)
+}
+
+/// The first schedule that breaks `property` with `undone` undone.
+fn breaking(property: Property, undone: Undone) -> Outcome {
+    (1..=SCHEDULES)
+        .map(|seed| run(Tape::seeded(seed), Some(undone)))
+        .find(|outcome| outcome.property() == Some(property))
+        .unwrap_or_else(|| panic!("no schedule breaks {property:?} with {undone:?} undone"))
+}
+
+#[test]
+fn generated_exchanges_answer_truly_and_lose_nothing() {
+    let schedules = std::env::var("BEAD_SCHEDULES").map_or(SCHEDULES, |schedules| {
+        schedules.parse().expect("BEAD_SCHEDULES is a number")
+    });
+    let mut fired: BTreeMap<&str, u64> = BTreeMap::new();
+    for seed in 1..=schedules {
+        let outcome = run(Tape::seeded(seed), None);
+        if outcome.broken.is_some() {
+            let Outcome { broken, trace, .. } = shrunk(&outcome, None);
+            panic!("schedule {seed} breaks {broken:?}\n{}", trace.join("\n"));
+        }
+        for (fault, times) in outcome.fired {
+            *fired.entry(fault).or_default() += times;
+        }
+    }
+    for fault in FAULTS {
+        assert!(fired.contains_key(fault), "{fault} never fired: {fired:?}");
+    }
+}
+
+#[test]
+fn undoing_a_protection_does_the_harm_it_guards_against() {
+    for (undone, harm) in [
+        (Undone::DirtyMark, Property::ForgetLosesNothing),
+        (Undone::DigestsBeforePush, Property::ForgetLosesNothing),
+        (Undone::Marker, Property::PushIsOnRecord),
+        (Undone::PriorMarker, Property::PushIsOnRecord),
+        (Undone::UncertainAnswer, Property::UnconfirmedCannotLand),
+        (
+            Undone::FetchAfterRejection,
+            Property::RetrySeesTheRemoteMove,
+        ),
+    ] {
+        breaking(harm, undone);
+    }
+}
+
+#[test]
+fn a_failing_schedule_shrinks_to_a_shorter_one_that_fails_alike() {
+    let whole = breaking(Property::PushIsOnRecord, Undone::Marker);
+    let shrunk = shrunk(&whole, Some(Undone::Marker));
+    assert_eq!(shrunk.property(), whole.property());
+    assert!(shrunk.trace.len() < whole.trace.len());
+}

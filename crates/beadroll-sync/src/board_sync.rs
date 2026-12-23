@@ -4,6 +4,7 @@ mod init;
 mod join;
 pub(crate) mod merge;
 pub(crate) mod probe;
+mod protocol;
 pub(crate) mod pull;
 mod rebind;
 
@@ -75,5 +76,7 @@ mod tests_permissions;
 mod tests_races;
 #[cfg(test)]
 mod tests_recovery;
+#[cfg(test)]
+mod tests_schedules;
 #[cfg(test)]
 pub(crate) mod tests_support;
