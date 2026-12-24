@@ -125,6 +125,7 @@ fn fetch_and_merge_staged(
     let mut merge_acc = BoardMergeAcc::default();
     let merge = merge_board_segments(
         &mut link,
+        &ws,
         &tip,
         &binding,
         &listing,

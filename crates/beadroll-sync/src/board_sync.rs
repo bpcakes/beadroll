@@ -2,11 +2,13 @@ pub(crate) mod ack;
 mod exchange;
 mod init;
 mod join;
+pub(crate) mod local;
 pub(crate) mod merge;
 pub(crate) mod probe;
 mod protocol;
 pub(crate) mod pull;
 mod rebind;
+pub(crate) mod remote;
 
 pub(crate) use exchange::exchange_board_observed;
 pub use exchange::{BoardExchangeFailure, BoardExchangeOutcome, exchange_board};
@@ -76,6 +78,8 @@ mod tests_permissions;
 mod tests_races;
 #[cfg(test)]
 mod tests_recovery;
+#[cfg(test)]
+mod tests_remote;
 #[cfg(test)]
 mod tests_schedules;
 #[cfg(test)]

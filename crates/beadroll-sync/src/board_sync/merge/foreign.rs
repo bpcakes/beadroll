@@ -8,11 +8,10 @@ use beadroll_store::{PinnedBoardEvents, complete_board_prefix, read};
 use super::preflight::{
     RemoteReplicaMap, classify_replica_filename_relation, collect_local_segments,
 };
-use super::{BoardMergeScope, SegmentChange, segment_change};
+use super::{BoardMergeScope, Merging, SegmentChange, segment_change};
+use crate::board_sync::local::LocalSegments;
+use crate::board_sync::remote::BoardRemote;
 use crate::error::Error;
-use crate::link::Link;
-
-type LocalBlobs = BTreeMap<String, (Oid, u64)>;
 
 fn changed_history(id: EventId) -> Error {
     Error::JournalFork(format!(
@@ -24,18 +23,22 @@ fn changed_history(id: EventId) -> Error {
 // Check new versions on every replica, including the old replica a rekey will install
 // separately. An append alone can introduce a version that survives a later fork.
 pub(super) fn check_foreign_history(
-    link: &mut Link<'_>,
-    tip: &Oid,
-    own: ReplicaId,
-    remote: &RemoteReplicaMap<'_>,
-    local: &LocalBlobs,
+    remote: &mut dyn BoardRemote,
+    at: Merging<'_>,
+    published: &RemoteReplicaMap<'_>,
+    local: &LocalSegments,
     events: &PinnedBoardEvents,
-    scope: BoardMergeScope,
 ) -> Result<(), Error> {
+    let Merging {
+        ws,
+        tip,
+        own,
+        scope,
+    } = at;
     if !events.has_replica(own) {
         return Ok(());
     }
-    let mut changes = remote
+    let mut changes = published
         .iter()
         .flat_map(|(&replica, segments)| {
             segments.values().filter_map(move |&(path, oid)| {
@@ -49,14 +52,13 @@ pub(super) fn check_foreign_history(
     if changes.peek().is_none() && scope == BoardMergeScope::AllReplicas {
         return Ok(());
     }
-    let ws = link.workspace();
     let past = events.foreign_past(ws, own)?;
     if past.is_empty() {
         return Ok(());
     }
     for (replica, oid) in changes {
         ws.settings.git.check()?;
-        let blob = link.blob(tip, oid)?;
+        let blob = remote.segment(tip, oid)?;
         if let Some(id) = past.conflict(&blob, replica) {
             return Err(changed_history(id));
         }
@@ -70,7 +72,7 @@ pub(super) fn check_foreign_history(
         let files = collect_local_segments(ws, events, |_, replica, _| Ok(replica != own))?;
         let empty = BTreeMap::new();
         for (replica, existing) in files {
-            let segments = remote.get(&replica).unwrap_or(&empty);
+            let segments = published.get(&replica).unwrap_or(&empty);
             let divergent = classify_replica_filename_relation(tip, replica, &existing, segments)?;
             let mut fork = ForkCheck {
                 replica,
@@ -79,7 +81,7 @@ pub(super) fn check_foreign_history(
                 past: &past,
                 archive_from: divergent,
             };
-            fork.check(link, tip, local)?;
+            fork.check(remote, at, local)?;
         }
     }
     Ok(())
@@ -94,8 +96,12 @@ struct ForkCheck<'a> {
 }
 
 impl ForkCheck<'_> {
-    fn check(&mut self, link: &mut Link<'_>, tip: &Oid, local: &LocalBlobs) -> Result<(), Error> {
-        let ws = link.workspace();
+    fn check(
+        &mut self,
+        remote: &mut dyn BoardRemote,
+        Merging { ws, tip, .. }: Merging<'_>,
+        local: &LocalSegments,
+    ) -> Result<(), Error> {
         for (file, path) in self.existing {
             let incoming = self.segments.get(file).map(|&(_, oid)| oid);
             if let Some(oid) = incoming
@@ -112,7 +118,7 @@ impl ForkCheck<'_> {
             ws.settings.git.check()?;
             let prior = read(&ws.dir.join(path))?;
             let replacement = match incoming {
-                Some(oid) if !archived => complete_board_prefix(&link.blob(tip, oid)?),
+                Some(oid) if !archived => complete_board_prefix(&remote.segment(tip, oid)?),
                 _ => Vec::new(),
             };
             if !archived {

@@ -10,8 +10,11 @@ use beadroll_store::{
 };
 
 use super::BoardValidator;
-use super::ack::{invalidate_after_failed_fetch, prune_contradicted_published_state};
+use super::ack::{
+    FetchMark, invalidate_after_failed_fetch, mark_before_fetch, prune_contradicted_published_state,
+};
 use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
+use super::remote::BoardRemote;
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, SyncDirection};
 use crate::synchronise::Rebuild;
@@ -113,7 +116,7 @@ fn is_null_oid(oid: &Oid) -> bool {
 }
 
 pub(crate) fn reconcile_uncertain_push(
-    link: &mut Link<'_>,
+    remote: &mut dyn BoardRemote,
     binding: &BoardBinding,
     tip: &Oid,
     store_dir: &Path,
@@ -137,7 +140,7 @@ pub(crate) fn reconcile_uncertain_push(
     {
         return Ok(ReconciledUncertain::Stale);
     }
-    let landing = if link.is_ancestor(&existing.commit_oid, tip)? {
+    let landing = if remote.includes(tip, &existing.commit_oid)? {
         Landing::Landed
     } else {
         Landing::Absent
@@ -193,7 +196,7 @@ pub(crate) fn recover_pending_rekey_under_transport(
 }
 
 #[derive(Clone, Copy, Debug)]
-enum LockBudget {
+pub(super) enum LockBudget {
     Until(Deadline),
     PerLock(Duration),
 }
@@ -307,18 +310,35 @@ fn pull_board_under_transport<V: BoardValidator>(
 ) -> Result<BoardPullOutcome<V::State>, Error> {
     let (deadline, cancel) = lock_budget.limits(store);
     recover_pending_rekey_under_transport(store, transport_lock, deadline, cancel)?;
-    let binding = transport_lock.binding().clone();
     let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
+    pull_board_from(&mut link, transport_lock, validator, lock_budget)
+}
+
+pub(super) fn pull_board_from<V: BoardValidator>(
+    remote: &mut dyn BoardRemote,
+    transport_lock: &BoardTransportLock<'_>,
+    validator: &mut V,
+    lock_budget: LockBudget,
+) -> Result<BoardPullOutcome<V::State>, Error> {
+    let store = transport_lock.store();
+    let binding = transport_lock.binding().clone();
     let mut rebuild = Rebuild::Available;
     let mut acc = BoardMergeAcc::default();
-    let prior_tip = link.remote_ref_tip().ok().flatten();
+    let prior_tip = remote.last_seen();
     loop {
-        match pull_board_once(store, &mut link, &binding, validator, lock_budget, &mut acc) {
+        match pull_board_once(
+            transport_lock,
+            remote,
+            &binding,
+            validator,
+            lock_budget,
+            &mut acc,
+        ) {
             Ok((tip, uncertain, state)) => {
                 // Keep packfiles bounded on read-only machines once ws.lock is released.
                 let tip_changed = prior_tip.as_ref() != Some(&tip);
                 if (acc.progress == MergeProgress::Merged || tip_changed)
-                    && let Err(err) = link.maintain_board()
+                    && let Err(err) = remote.maintain()
                     && err.interrupted()
                 {
                     return Err(err);
@@ -331,74 +351,60 @@ fn pull_board_under_transport<V: BoardValidator>(
                     progress: acc.progress,
                     forks: acc.forks,
                     uncertain,
-                    rebuilt: link.rebuilt.clone(),
+                    rebuilt: remote.rebuilt(),
                     binding,
                     state,
                     seeded,
                 });
             }
             Err(error) if rebuild.consume_for_damage(&error) => {
-                link.rebuild()?;
+                remote.rebuild()?;
             }
             Err(error) => return Err(error),
         }
     }
 }
 
-/// Lists a tip fetched earlier, unless the local ref has moved on from it.
-pub(super) fn reuse_seeded_tip(
-    link: &mut Link<'_>,
-    seed_tip: &Oid,
-) -> Result<Option<Vec<TreeEntry>>, Error> {
-    link.prepare_board_repository()?;
-    if link.remote_ref_tip()?.as_ref() != Some(seed_tip) || !link.has_commit(seed_tip)? {
-        return Ok(None);
-    }
-    match link.check_board_manifest(seed_tip) {
-        Ok(()) => Ok(Some(link.listing(seed_tip)?)),
-        Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => Err(err),
-        Err(_) => Ok(None),
-    }
-}
-
-/// The last step of a fetch that `ready_fetch` and the dirty mark have begun.
+/// The last step of a fetch that `ready` and the dirty mark have begun.
 pub(super) fn fetch_and_list(
-    link: &mut Link<'_>,
+    remote: &mut dyn BoardRemote,
     binding: &BoardBinding,
 ) -> Result<(Oid, Vec<TreeEntry>), Error> {
-    let Some(tip) = link.fetch_readied()? else {
+    let Some(tip) = remote.current()? else {
         return Err(Error::ManifestMissing(format!(
             "bound board ref {} is missing on {}",
             binding.ref_name,
-            link.url_text()
+            remote.shown()
         )));
     };
-    let listing = link.listing(&tip)?;
+    let listing = remote.listing(&tip)?;
     Ok((tip, listing))
 }
 
 pub(crate) fn fetch_and_list_round(
-    store: &BoardStore,
-    link: &mut Link<'_>,
+    transport: &BoardTransportLock<'_>,
+    remote: &mut dyn BoardRemote,
     binding: &BoardBinding,
 ) -> Result<(Oid, Vec<TreeEntry>), Error> {
-    let fetched = link
-        .ready_fetch()
-        .and_then(|()| link.mark_board_pre_fetch_dirty())
-        .and_then(|()| fetch_and_list(link, binding));
-    fetched.map_err(|error| invalidate_after_failed_fetch(store, link, binding, error))
+    let mut mark = FetchMark::Untouched;
+    let fetched = remote
+        .ready()
+        .and_then(|()| mark_before_fetch(transport, &mut mark))
+        .and_then(|()| fetch_and_list(remote, binding));
+    fetched.map_err(|error| invalidate_after_failed_fetch(transport, remote, binding, mark, error))
 }
 
 fn pull_board_once<V: BoardValidator>(
-    store: &BoardStore,
-    link: &mut Link<'_>,
+    transport: &BoardTransportLock<'_>,
+    remote: &mut dyn BoardRemote,
     binding: &BoardBinding,
     validator: &mut V,
     lock_budget: LockBudget,
     acc: &mut BoardMergeAcc,
 ) -> Result<(Oid, UncertainResolution, V::State), Error> {
-    let (tip, listing) = fetch_and_list_round(store, link, binding)?;
-    let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
+    let store = transport.store();
+    let (tip, listing) = fetch_and_list_round(transport, remote, binding)?;
+    let reconciled = reconcile_uncertain_push(remote, binding, &tip, store.dir())?;
     let uncertain = reconciled.summary();
     let (ws_deadline, cancel) = lock_budget.limits(store);
 
@@ -408,7 +414,8 @@ fn pull_board_once<V: BoardValidator>(
         verify_binding_unchanged(ws_lock.binding(), binding)?;
         prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
         let merge = merge_board_segments(
-            link,
+            remote,
+            ws_lock.workspace(),
             &tip,
             ws_lock.binding(),
             &listing,
@@ -421,9 +428,7 @@ fn pull_board_once<V: BoardValidator>(
             published_state: Some(merge.published_state),
         };
         ws_lock.write_meta(&meta)?;
-        if let Some(lock) = link.board_transport_lock() {
-            let _ = lock.clear_publication_dirty();
-        }
+        let _ = transport.clear_publication_dirty();
         validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)
     })();
     validator.after_unlock();

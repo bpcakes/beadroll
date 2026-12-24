@@ -11,7 +11,7 @@ use beadroll_git::{
 use beadroll_store::{Fired, hex_token, object_format};
 
 use super::board::is_board_local_fs_error;
-use super::{BoardFetchDirtyState, JournalFormat, Link, LinkKind, SyncDirection};
+use super::{JournalFormat, Link, LinkKind, SyncDirection};
 use crate::error::Error;
 
 const FETCH_REFS: &str = "refs/beads/fetch/";
@@ -21,9 +21,6 @@ const FETCH_ATTEMPTS: u32 = 5;
 impl Link<'_> {
     pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
         self.ready_fetch()?;
-        // Persist publication-dirty BEFORE spawning `git fetch` and never clear it on any fetch
-        // failure; only durable meta.json reconciliation under ws.lock clears the marker.
-        self.mark_board_pre_fetch_dirty()?;
         self.fetch_readied()
     }
 
@@ -33,7 +30,6 @@ impl Link<'_> {
         }
         if let LinkKind::Board(board) = &mut self.kind {
             board.last_fetch_format_mismatch = false;
-            board.last_fetch_dirty = BoardFetchDirtyState::Untouched;
         }
         self.helpers.before_fetch();
         self.prepare_repository()?;

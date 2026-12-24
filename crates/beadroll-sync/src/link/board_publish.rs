@@ -15,7 +15,6 @@ use beadroll_store::{
 
 use super::board_cache::check_sync_git_real_dir;
 use super::read::allow_fallback;
-use super::write::BlobUse;
 use super::{Link, LinkKind};
 use crate::error::Error;
 
@@ -211,14 +210,16 @@ impl Link<'_> {
     }
 
     pub(crate) fn build_board_tree(&mut self, tip: &Oid) -> Result<BoardBuiltTree, Error> {
-        let object_format = self.pinned_object_format().ok_or_else(|| {
-            Error::Validation("build_board_tree requires a board link".to_owned())
-        })?;
+        if self.pinned_object_format().is_none() {
+            return Err(Error::Validation(
+                "build_board_tree requires a board link".to_owned(),
+            ));
+        }
         for path in board_segment_files(self.ws)? {
             repair_board_tail(&path, &self.ws.settings.clock, &self.ws.settings.failpoints)?;
         }
         let hashed_before = self.hashed.len();
-        let mut local = self.local_board_blobs(BlobUse::Publication, object_format)?;
+        let mut local = self.local_board_blobs()?;
         self.save_memo();
         let remembered = self.hashed.len() - hashed_before < local.len();
         let mut blobs: BTreeMap<String, Oid> = local
@@ -262,7 +263,7 @@ impl Link<'_> {
             {
                 self.forget_blobs();
                 self.known.forget_trees();
-                local = self.local_board_blobs(BlobUse::Publication, object_format)?;
+                local = self.local_board_blobs()?;
                 blobs = local
                     .iter()
                     .map(|(path, (oid, _))| (path.clone(), oid.clone()))
