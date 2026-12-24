@@ -1,11 +1,14 @@
 //! The steps that boards take over git and over a server.
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
-use beadroll_git::Oid;
-use beadroll_test_support::git_command;
+use beadroll_core::published::MANIFEST;
+use beadroll_git::{ObjectFormat, Oid};
+use beadroll_test_support::{git_command, plumbing_in};
 
 use super::super::init::init_board_by;
-use super::super::tests_support::{TestDir, default_init_req, detached_settings, remote_tip};
+use super::super::tests_support::{
+    TestDir, default_init_req, detached_settings, init_remote, remote_tip,
+};
 use super::board::{Answered, Place, Published, over_a_server, over_git};
 use super::left::Left;
 use super::server::Fate;
@@ -56,7 +59,38 @@ impl Published {
         }
     }
 
-    fn replace_by_another(&self) -> Option<Oid> {
+    pub(super) fn roll_back(&self) {
+        match &self.place {
+            Place::Git(remote) => {
+                let earlier = format!("{DEFAULT_BOARD_REF}^");
+                if let Some(earlier) = remote_tip(remote, &earlier) {
+                    self.point_ref(&[DEFAULT_BOARD_REF, earlier.as_str()]);
+                }
+            }
+            Place::Server(server) => server.server().roll_back(),
+        }
+    }
+
+    /// The board starts over with the same manifest, but with ids of another format.
+    pub(super) fn start_over_in(&self, format: ObjectFormat) {
+        let remote = match &self.place {
+            Place::Git(remote) => remote,
+            Place::Server(server) => return server.server().start_over_in(format),
+        };
+        let manifest = format!("{DEFAULT_BOARD_REF}:{MANIFEST}");
+        let manifest = plumbing_in(remote, &["cat-file", "blob", &manifest], None);
+        std::fs::remove_dir_all(remote).unwrap();
+        let other = init_remote(remote.parent().unwrap(), "other", format);
+        std::fs::rename(other, remote).unwrap();
+        let hash = ["hash-object", "-w", "--stdin"];
+        let blob = plumbing_in(remote, &hash, Some(manifest.as_bytes()));
+        let tree = format!("100644 blob {}\t{MANIFEST}\n", blob.trim());
+        let tree = plumbing_in(remote, &["mktree"], Some(tree.as_bytes()));
+        let commit = plumbing_in(remote, &["commit-tree", tree.trim(), "-m", "anew"], None);
+        self.point_ref(&[DEFAULT_BOARD_REF, commit.trim()]);
+    }
+
+    pub(super) fn replace_by_another(&self) -> Option<Oid> {
         let deleted = self.delete();
         let (home, checkout) = (TestDir::new(), &self.setup.checkout);
         let settings = detached_settings(home.path(), checkout, None);
@@ -131,15 +165,7 @@ impl Published {
                     Place::Server(server) => server.server().restore(tip),
                 }
             }
-            Step::RollBack => match &self.place {
-                Place::Git(remote) => {
-                    let earlier = format!("{DEFAULT_BOARD_REF}^");
-                    if let Some(earlier) = remote_tip(remote, &earlier) {
-                        self.point_ref(&[DEFAULT_BOARD_REF, earlier.as_str()]);
-                    }
-                }
-                Place::Server(server) => server.server().roll_back(),
-            },
+            Step::RollBack => self.roll_back(),
         }
         Vec::new()
     }

@@ -20,7 +20,7 @@ use steps::Step::{
 };
 use steps::{agree_on, agreed};
 
-use super::BoardPublication::Unconfirmed;
+use super::BoardPublication::{Unconfirmed, Unknown};
 use crate::board_tx::BoardRekeyCompletion;
 
 #[test]
@@ -204,6 +204,67 @@ fn a_board_is_not_made_with_ids_of_another_format() {
 }
 
 #[test]
+fn a_board_that_starts_over_with_other_ids_is_not_taken_for_this_one() {
+    let answers = |mut board: Published| {
+        for store in [0, 1, 2, 0, 1] {
+            board.append(store);
+            board.exchange_once(store);
+        }
+        board.append(1);
+        board.start_over_in(ObjectFormat::Sha256);
+        let rekeyed = Answered::refused(&board.rekey(2).unwrap_err());
+        let mut answers = vec![rekeyed, board.exchange_once(1), board.pulled(0).0];
+        answers.push(board.rebind(0));
+        (answers, board.left())
+    };
+    let over_git = answers(over_git());
+    assert_eq!(answers(over_a_server()), over_git);
+    let (told, left) = over_git;
+    for answered in &told {
+        assert!(
+            matches!(
+                answered,
+                Answered::Failed {
+                    code: Code::Config,
+                    ..
+                }
+            ),
+            "{told:?}"
+        );
+    }
+    // So that no store may be forgotten.
+    for store in &left.stores {
+        assert!(store.recorded.as_ref().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_push_to_a_board_that_started_over_with_other_ids_stays_on_record() {
+    let answers = |mut board: Published| {
+        board.append(0);
+        let mut started_over = false;
+        let pushed = board.exchange(&board.stores[0], None, || {
+            if !std::mem::replace(&mut started_over, true) {
+                board.start_over_in(ObjectFormat::Sha256);
+            }
+        });
+        let left = board.left();
+        (pushed, left, board.exchange_once(0), board.left())
+    };
+    let over_git = answers(over_git());
+    assert_eq!(answers(over_a_server()), over_git);
+    let (pushed, left, again, left_again) = over_git;
+    for (answered, expected) in [(&pushed, Unknown), (&again, Unconfirmed)] {
+        let Answered::Failed { publication, .. } = answered else {
+            panic!("{answered:?}");
+        };
+        assert_eq!(*publication, Some(expected));
+    }
+    assert!(left.stores[0].marker.is_some());
+    assert_eq!(left_again.stores[0].marker, left.stores[0].marker);
+}
+
+#[test]
 fn a_board_whose_making_was_not_heard_of_can_be_joined() {
     let answers = |mut board: Published| -> Vec<Answered> {
         vec![board.make_unheard(0), board.make(0), board.join(0)]
@@ -258,7 +319,8 @@ fn a_board_tells_the_replicas_that_are_taken() {
             board.append(store);
             board.exchange_once(store);
         }
-        assert_eq!(board.replicas_taken(1), ["0", "2"]);
+        let told = board.replicas_taken(1, || board.roll_back());
+        assert_eq!(told, [vec!["0", "2"], vec!["0"]]);
     }
 }
 
@@ -270,7 +332,7 @@ fn a_rekey_carries_a_store_to_a_new_replica() {
         board.post(1, "from another store, and not fetched yet");
         board.exchange_once(1);
         board.post(0, "not published");
-        let rekeyed = board.rekey(0);
+        let rekeyed = board.rekey(0).unwrap();
         for store in [0, 1, 2, 0] {
             board.exchange_once(store);
         }
