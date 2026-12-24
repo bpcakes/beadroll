@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
 use beadroll_git::{Deadline, ObjectFormat, Oid};
+use beadroll_store::ForceMode;
 use beadroll_test_support::{
-    git_command, loose_object, plumbing_in, raw_tree_entry_literal, replace_loose_object,
-    unpack_objects,
+    git_command, git_on_path, git_shim, loose_object, plumbing_in, raw_tree_entry_literal,
+    replace_loose_object, shell_quoted, unpack_objects,
 };
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
-    init_sha1_checkout, remote_tip,
+    init_sha1_checkout, remote_tip, with_path,
 };
 use super::*;
 use crate::error::Error;
@@ -102,6 +103,47 @@ fn sha256_init_head_only_remote_join_and_sync_git_rebuild_work_from_sha1_checkou
     assert_eq!(pulled.pulled, 1);
     let rebuilt_fmt = plumbing_in(&sync_git_b, &["rev-parse", "--show-object-format"], None);
     assert_eq!(rebuilt_fmt.trim(), "sha256");
+}
+
+#[test]
+fn a_rebind_to_another_object_format_is_refused_before_anything_is_made_in_it() {
+    let dir = TestDir::new();
+    let (init, setup) = dir.init_board();
+    let sha256_remote = init_remote(dir.path(), "other", ObjectFormat::Sha256);
+    let elsewhere = detached_settings(&dir.peer_home(), &setup.checkout, None);
+    let mut request = default_init_req(&sha256_remote, &setup.checkout);
+    request.object_format = Some(ObjectFormat::Sha256);
+    let made = init_board(elsewhere, request).unwrap();
+    assert_eq!(made.binding.object_format, ObjectFormat::Sha256);
+
+    // As a git without support for SHA-256 does.
+    let git = shell_quoted(git_on_path());
+    let script = format!(
+        "#!/bin/sh\nfor arg; do\n  case $arg in --object-format=sha256)\n    \
+         echo 'fatal: unknown hash algorithm' >&2; exit 128;;\n  esac\ndone\n\
+         exec {git} \"$@\"\n"
+    );
+    let path = git_shim(&dir.path().join("sha1-only"), script);
+    let refused = rebind_board(
+        Arc::new(with_path(&setup.settings, path)),
+        BoardRebindRequest {
+            alias: "company".to_owned(),
+            new_remote: sha256_remote.to_str().unwrap().to_owned(),
+            caller_cwd: setup.checkout.clone(),
+            ssh_command: SshCommandUpdate::Keep,
+            force: ForceMode::Safe,
+            lock_deadline: Deadline::Never,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(refused, Error::Store(beadroll_store::Error::Config(_))),
+        "{refused}"
+    );
+    let said = refused.to_string();
+    assert!(said.contains("uses sha256 object format, but this board is bound to sha1"));
+    let kept = beadroll_store::BoardStore::open_alias(setup.settings, "company").unwrap();
+    assert_eq!(kept.initial_binding(), &init.binding);
 }
 
 fn plant_additive_remote_commit(

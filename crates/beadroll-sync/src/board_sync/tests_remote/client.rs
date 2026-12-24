@@ -76,7 +76,7 @@ impl Transport for ByServer {
         let server = self.request(None)?;
         let ref_name = address.ref_name;
         match (sought, &server.published) {
-            (Sought::Board(_), None) => {
+            (Sought::Board | Sought::BoundBoard(_), None) => {
                 let missing = format!("{ref_name} does not exist on {SHOWN}");
                 return Err(Error::ManifestMissing(missing));
             }
@@ -84,7 +84,7 @@ impl Transport for ByServer {
                 let taken = format!("{ref_name} already exists on {SHOWN}");
                 return Err(Error::Validation(taken));
             }
-            (Sought::Board(_), Some(_)) | (Sought::Vacancy(_), None) => {}
+            (Sought::Board | Sought::BoundBoard(_), Some(_)) | (Sought::Vacancy(_), None) => {}
         }
         Ok(Found {
             remote: address.remote.to_owned(),
