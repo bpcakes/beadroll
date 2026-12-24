@@ -61,7 +61,7 @@ pub(crate) trait BoardRemote {
     /// What the board says it is, in the version that `current` returned.
     fn manifest(&mut self) -> Result<BoardManifest, Error>;
 
-    /// The replicas that the listed version has a place for, even one without segments.
+    /// The replicas that the version listed last has a place for, even one without segments.
     fn replicas(&mut self) -> BTreeSet<ReplicaId>;
 
     /// Sets a board without any segments aside, to be the first version.
@@ -75,8 +75,8 @@ pub(crate) trait BoardRemote {
     /// first one has no parent.
     fn commit(&mut self, parent: Option<&Oid>, staged: &Oid) -> Result<Oid, Error>;
 
-    /// Publishes `version` if `replaces` is still the current one, or if there still is none. The answer claims only what is
-    /// certain:
+    /// Publishes `version` if `replaces` is still the current one, or if there still is none. The
+    /// answer claims only what is certain:
     /// - `Ok`: it is stored so that a crash does not lose it, even if by an earlier delivery of
     ///   the same request.
     /// - `Rejected`: it was not published, and another round may help.

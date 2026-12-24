@@ -97,7 +97,7 @@ pub(super) enum Answered {
 }
 
 impl Answered {
-    fn refused(error: &Error) -> Self {
+    pub(super) fn refused(error: &Error) -> Self {
         Self::Failed {
             code: error.code(),
             publication: None,
@@ -257,28 +257,33 @@ impl Published {
         emit_board_event(&self.stores[store], &actor, mode, Deadline::Never, post).unwrap();
     }
 
-    pub(super) fn rekey(&mut self, store: usize) -> BoardRekeyOutcome {
+    pub(super) fn rekey(&mut self, store: usize) -> Result<BoardRekeyOutcome, Error> {
         let (by, never) = (self.place.transport(), Deadline::Never);
-        let rekeyed = rekey_board_by(by, &self.stores[store], ForceMode::Safe, never).unwrap();
+        let rekeyed = rekey_board_by(by, &self.stores[store], ForceMode::Safe, never)?;
         let again = BoardStore::open_alias(self.settings(store, None), "company").unwrap();
         assert_eq!(&rekeyed.binding, again.initial_binding());
         self.installed(store, again);
-        rekeyed
+        Ok(rekeyed)
     }
 
-    /// By the names of their stores, as `store` is told.
-    pub(super) fn replicas_taken(&self, store: usize) -> Vec<String> {
+    /// By the names of their stores, as `store` is told before and after what happens meanwhile.
+    pub(super) fn replicas_taken(&self, store: usize, meanwhile: impl Fn()) -> [Vec<String>; 2] {
         let store = &self.stores[store];
         let lock = store.lock_transport(Deadline::Never, None).unwrap();
         let direction = SyncDirection::PullOnly;
         let mut remote = self.place.transport().open(&lock, direction).unwrap();
         remote.ready().unwrap();
-        let version = remote.current().unwrap().unwrap();
-        remote.listing(&version).unwrap();
-        let taken = remote.replicas().into_iter();
-        let mut names: Vec<_> = taken.map(|taken| self.named(taken.as_str())).collect();
-        names.sort();
-        names
+        let mut told = || -> Vec<String> {
+            let version = remote.current().unwrap().unwrap();
+            remote.listing(&version).unwrap();
+            let taken = remote.replicas().into_iter();
+            let mut names: Vec<_> = taken.map(|taken| self.named(taken.as_str())).collect();
+            names.sort();
+            names
+        };
+        let before = told();
+        meanwhile();
+        [before, told()]
     }
 
     /// How many lines each store has in each of its segments.

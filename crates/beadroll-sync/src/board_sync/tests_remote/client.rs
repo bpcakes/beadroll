@@ -2,6 +2,7 @@
 
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use beadroll_core::board::{BoardManifest, DEFAULT_BOARD_REF};
 use beadroll_core::id::ReplicaId;
@@ -24,17 +25,18 @@ use super::server::{
 use crate::error::Error;
 use crate::link::SyncDirection;
 
-/// A server with one board. What a command fetched stays here for as long as the command runs.
+/// A server with one board.
 pub(super) struct ByServer {
     server: RefCell<Server>,
-    brought: RefCell<Contents>,
+    /// The version that each store fetched last, with its content.
+    brought: RefCell<BTreeMap<PathBuf, (Oid, Contents)>>,
 }
 
 impl ByServer {
     pub(super) fn new(server: Server) -> Self {
         Self {
             server: RefCell::new(server),
-            brought: RefCell::new(Contents::new()),
+            brought: RefCell::default(),
         }
     }
 
@@ -65,6 +67,11 @@ fn unreachable() -> Error {
     Error::RemoteUnreachable(format!("cannot reach {SHOWN}"))
 }
 
+fn other_ids(uses: ObjectFormat, asked: ObjectFormat) -> Error {
+    let other = format!("{SHOWN} uses {uses} object format, not {asked}");
+    Error::Store(beadroll_store::Error::Config(other))
+}
+
 impl Transport for ByServer {
     fn find(
         &self,
@@ -86,8 +93,7 @@ impl Transport for ByServer {
                 return Err(Error::Validation(taken));
             }
             (Sought::Vacancy(Some(asked)), None) if asked != server.format => {
-                let other = format!("{SHOWN} uses {} object format, not {asked}", server.format);
-                return Err(Error::Store(beadroll_store::Error::Config(other)));
+                return Err(other_ids(server.format, asked));
             }
             (Sought::Board | Sought::BoundBoard(_), Some(_)) | (Sought::Vacancy(_), None) => {}
         }
@@ -102,13 +108,9 @@ impl Transport for ByServer {
         &'a self,
         spec: StagedBoard<'a>,
     ) -> Result<Box<dyn BoardRemote + 'a>, Error> {
-        assert_eq!(spec.object_format, self.server().format);
-        Ok(Box::new(ServerRemote::new(
-            self,
-            spec.ws,
-            None,
-            spec.policy,
-        )))
+        let (ws, format) = (spec.ws, spec.object_format);
+        let remote = ServerRemote::new(self, ws, None, spec.policy, format);
+        Ok(Box::new(remote))
     }
 
     fn open<'a>(
@@ -117,8 +119,9 @@ impl Transport for ByServer {
         _direction: SyncDirection,
     ) -> Result<Box<dyn BoardRemote + 'a>, Error> {
         let store = transport_lock.store();
-        let policy = BoardManifestPolicy::of(transport_lock.binding());
-        let remote = ServerRemote::new(self, store.workspace(), Some(store), policy);
+        let binding = transport_lock.binding();
+        let (ws, policy) = (store.workspace(), BoardManifestPolicy::of(binding));
+        let remote = ServerRemote::new(self, ws, Some(store), policy, binding.object_format);
         Ok(Box::new(remote))
     }
 }
@@ -129,8 +132,11 @@ struct ServerRemote<'a> {
     /// None as long as the store is only being set up.
     store: Option<&'a BoardStore>,
     policy: BoardManifestPolicy,
+    /// Of the ids that the store has, whatever the server uses by now.
     format: ObjectFormat,
-    listed: BTreeMap<Oid, Segments>,
+    uses_other_ids: bool,
+    fetched: BTreeMap<Oid, Segments>,
+    listed: Option<Oid>,
     manifest: Option<BoardManifest>,
     staged: Segments,
     to_send: Contents,
@@ -145,14 +151,17 @@ impl<'a> ServerRemote<'a> {
         ws: &'a Workspace,
         store: Option<&'a BoardStore>,
         policy: BoardManifestPolicy,
+        format: ObjectFormat,
     ) -> Self {
         Self {
             by,
             ws,
             store,
             policy,
-            format: by.server().format,
-            listed: BTreeMap::new(),
+            format,
+            uses_other_ids: false,
+            fetched: BTreeMap::new(),
+            listed: None,
             manifest: None,
             staged: Segments::new(),
             to_send: Contents::new(),
@@ -175,7 +184,8 @@ impl<'a> ServerRemote<'a> {
     }
 
     /// Also what the store has itself, since it may have appended by the time that is asked for.
-    fn bring(&mut self, segments: &Segments) -> Result<(), Error> {
+    fn bring(&self, segments: &Segments) -> Result<Contents, Error> {
+        let mut brought = Contents::new();
         for (path, id) in segments {
             let own = read(&self.ws.dir.join(path)).ok();
             let content = match own.filter(|content| self.has_id(content, id)) {
@@ -184,30 +194,48 @@ impl<'a> ServerRemote<'a> {
             };
             let checked = content.filter(|content| self.has_id(content, id));
             let content = checked.ok_or_else(|| self.damaged())?;
-            self.by.brought.borrow_mut().insert(id.clone(), content);
+            brought.insert(id.clone(), content);
         }
-        Ok(())
+        Ok(brought)
+    }
+
+    fn check(&self, manifest: &BoardManifest, segments: &Segments) -> Result<Contents, Error> {
+        let checked = self.policy.check(manifest);
+        checked.map_err(|error| map_board_manifest_error(error, "the board", SHOWN))?;
+        self.bring(segments)
     }
 }
 
 impl BoardRemote for ServerRemote<'_> {
     fn current(&mut self) -> Result<Option<Oid>, Error> {
+        self.uses_other_ids = false;
         loop {
             let answered = self.request()?.board();
-            let answered = answered.map_err(|Damaged| self.damaged())?;
+            let checked = answered
+                .as_ref()
+                .map(|(_, manifest, segments)| self.check(manifest, segments));
+            let version = answered.as_ref().map(|(version, ..)| version);
+            // The answer may be from a copy that lags behind, or was replaced since. Whatever was
+            // found wrong with it does not count until the server itself confirms the version.
+            let server = self.request()?;
+            if !server.is_published(version) {
+                continue;
+            }
+            let (format, held) = (server.format, server.check_contents());
+            drop(server);
+            self.uses_other_ids = format != self.format;
+            if self.uses_other_ids {
+                return Err(other_ids(format, self.format));
+            }
+            held.map_err(|Damaged| self.damaged())?;
             let Some((version, manifest, segments)) = answered else {
                 return Ok(None);
             };
-            let checked = self.policy.check(&manifest);
-            checked.map_err(|error| map_board_manifest_error(error, "the board", SHOWN))?;
-            let brought = self.bring(&segments);
-            // An older version came from a copy, or was replaced since. Its content may be gone.
-            if self.request()?.is_published(&version) {
-                brought?;
-                self.listed.insert(version.clone(), segments);
-                self.manifest = Some(manifest);
-                return Ok(Some(version));
-            }
+            let brought = (version.clone(), checked.transpose()?.unwrap_or_default());
+            (self.by.brought.borrow_mut()).insert(self.ws.dir.clone(), brought);
+            self.fetched.insert(version.clone(), segments);
+            self.manifest = Some(manifest);
+            return Ok(Some(version));
         }
     }
 
@@ -217,11 +245,18 @@ impl BoardRemote for ServerRemote<'_> {
             path: path.clone().into_bytes(),
             oid: oid.clone(),
         };
-        Ok(self.listed[version].iter().map(entry).collect())
+        self.listed = Some(version.clone());
+        Ok(self.fetched[version].iter().map(entry).collect())
     }
 
-    fn segment(&mut self, _version: &Oid, content: &Oid) -> Result<Vec<u8>, Error> {
-        Ok(self.by.brought.borrow()[content].clone())
+    fn segment(&mut self, version: &Oid, content: &Oid) -> Result<Vec<u8>, Error> {
+        let brought = self.by.brought.borrow();
+        let (fetched, contents) = &brought[&self.ws.dir];
+        assert_eq!(
+            fetched, version,
+            "the store has fetched another version since"
+        );
+        Ok(contents[content].clone())
     }
 
     fn includes(&mut self, version: &Oid, earlier: &Oid) -> Result<bool, Error> {
@@ -233,7 +268,8 @@ impl BoardRemote for ServerRemote<'_> {
     }
 
     fn replicas(&mut self) -> BTreeSet<ReplicaId> {
-        let paths = self.listed.values().flat_map(BTreeMap::keys);
+        let listed = self.listed.iter().map(|version| &self.fetched[version]);
+        let paths = listed.flat_map(BTreeMap::keys);
         (paths.filter_map(|path| JournalPath::canonical(path)))
             .map(|parsed| parsed.replica)
             .collect()
@@ -250,7 +286,7 @@ impl BoardRemote for ServerRemote<'_> {
             repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints)?;
         }
         let local = local_segments(ws, &mut self.memo, self.format)?;
-        let published = &self.listed[version];
+        let published = &self.fetched[version];
         self.staged.clear();
         self.to_send.clear();
         for (path, (id, _)) in &local {
@@ -286,6 +322,9 @@ impl BoardRemote for ServerRemote<'_> {
             Ok(server) => server,
             Err(error) => return lost(Some(error)),
         };
+        if server.format != self.format {
+            return lost(None);
+        }
         let with = Replacement {
             version: version.clone(),
             attempt: self.attempt.clone(),
@@ -327,5 +366,9 @@ impl BoardRemote for ServerRemote<'_> {
 
     fn shown(&self) -> String {
         SHOWN.to_owned()
+    }
+
+    fn found_another_board(&mut self) -> bool {
+        std::mem::take(&mut self.uses_other_ids)
     }
 }

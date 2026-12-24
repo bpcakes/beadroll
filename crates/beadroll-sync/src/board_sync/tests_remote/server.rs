@@ -81,9 +81,9 @@ pub(super) struct Server {
     /// What the published version holds. Older content is cleaned up.
     contents: Contents,
     backups: Contents,
-    /// The version that the next answer about the board is read from, though a later one is
-    /// published.
-    older_copy: Option<Oid>,
+    /// What the next answer about the board is read from, though something else is published. A
+    /// copy from before the board was made holds none.
+    older_copy: Option<Option<Oid>>,
     garbles: bool,
     /// What the stores have named. A server only learns that with a replacement, but tests ask.
     pub(super) named: BTreeMap<Oid, (Option<Oid>, Segments)>,
@@ -96,18 +96,16 @@ pub(super) struct Server {
 
 /// The requests that a store makes. Each is one transaction, and no two share one.
 impl Server {
-    pub(super) fn board(&mut self) -> Result<Option<(Oid, BoardManifest, Segments)>, Damaged> {
-        let Some(version) = self.older_copy.take().or(self.published.clone()) else {
-            return Ok(None);
-        };
-        self.check_contents()?;
+    /// May come from a copy that lags behind.
+    pub(super) fn board(&mut self) -> Option<(Oid, BoardManifest, Segments)> {
+        let version = (self.older_copy.take()).unwrap_or(self.published.clone())?;
         let held = self.versions[&version].clone();
-        Ok(Some((version, held.manifest, held.segments)))
+        Some((version, held.manifest, held.segments))
     }
 
     /// Unlike the others, never answered by a copy.
-    pub(super) fn is_published(&self, version: &Oid) -> bool {
-        self.published.as_ref() == Some(version)
+    pub(super) fn is_published(&self, version: Option<&Oid>) -> bool {
+        self.published.as_ref() == version
     }
 
     pub(super) fn content(&self, id: &Oid) -> Option<Vec<u8>> {
@@ -179,7 +177,7 @@ impl Server {
     }
 
     /// Whatever a store has itself, what the server has lost is not published any more.
-    fn check_contents(&self) -> Result<(), Damaged> {
+    pub(super) fn check_contents(&self) -> Result<(), Damaged> {
         let Some(segments) = self.segments() else {
             return Ok(());
         };
@@ -256,7 +254,26 @@ impl Server {
     }
 
     pub(super) fn answer_from_an_older_copy(&mut self) {
-        self.older_copy = self.made_from();
+        self.answer_from_a_copy_of(self.made_from());
+    }
+
+    pub(super) fn answer_from_a_copy_of(&mut self, version: Option<Oid>) {
+        self.older_copy = Some(version);
+    }
+
+    pub(super) fn start_over_in(&mut self, format: ObjectFormat) {
+        self.format = format;
+        let segments = Segments::new();
+        let version = name_of_version(&name_of_segments(&segments, format), None, &hex_token(12));
+        let first = Version {
+            made_from: None,
+            manifest: self.versions[self.published.as_ref().unwrap()]
+                .manifest
+                .clone(),
+            segments,
+        };
+        self.versions.insert(version.clone(), first);
+        self.publish(version);
     }
 
     pub(super) fn damage(&mut self, damage: Damage) {
