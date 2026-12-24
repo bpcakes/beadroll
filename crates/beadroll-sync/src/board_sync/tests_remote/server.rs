@@ -9,8 +9,10 @@ use beadroll_store::hex_token;
 pub(super) type Segments = BTreeMap<String, Oid>;
 pub(super) type Contents = BTreeMap<Oid, Vec<u8>>;
 
+#[derive(Clone)]
 struct Version {
     made_from: Option<Oid>,
+    manifest: BoardManifest,
     segments: Segments,
 }
 
@@ -65,7 +67,7 @@ pub(super) struct Replacement {
     pub(super) version: Oid,
     /// The same whenever this replacement is delivered, and in no other.
     pub(super) attempt: String,
-    /// Only of a first version, which makes the board.
+    /// Only of a first version, which makes the board. Later ones keep that of the replaced one.
     pub(super) manifest: Option<BoardManifest>,
     pub(super) segments: Segments,
     /// Only what the replaced version does not hold.
@@ -74,7 +76,6 @@ pub(super) struct Replacement {
 
 pub(super) struct Server {
     pub(super) format: ObjectFormat,
-    manifest: Option<BoardManifest>,
     pub(super) published: Option<Oid>,
     versions: BTreeMap<Oid, Version>,
     /// What the published version holds. Older content is cleaned up.
@@ -100,9 +101,8 @@ impl Server {
             return Ok(None);
         };
         self.check_contents()?;
-        let manifest = self.manifest.clone().ok_or(Damaged)?;
-        let segments = self.versions[&version].segments.clone();
-        Ok(Some((version, manifest, segments)))
+        let held = self.versions[&version].clone();
+        Ok(Some((version, held.manifest, held.segments)))
     }
 
     /// Unlike the others, never answered by a copy.
@@ -143,11 +143,15 @@ impl Server {
             self.backups.insert(id.clone(), content.clone());
             self.contents.insert(id, content);
         }
+        let manifest = match replaced {
+            Some(replaced) => self.versions[replaced].manifest.clone(),
+            None => with.manifest.expect("a first version makes the board"),
+        };
         let version = Version {
             made_from: replaced.cloned(),
+            manifest,
             segments: with.segments,
         };
-        self.manifest = with.manifest.or(self.manifest.take());
         self.versions.insert(with.version.clone(), version);
         self.publish(with.version);
         Answer::Published
@@ -206,7 +210,6 @@ impl Server {
     pub(super) fn without_a_board(format: ObjectFormat) -> Self {
         Self {
             format,
-            manifest: None,
             published: None,
             versions: BTreeMap::new(),
             contents: Contents::new(),
@@ -252,12 +255,6 @@ impl Server {
         }
     }
 
-    /// Such as when its boards were made anew under the same addresses.
-    pub(super) fn hold_another_board(&mut self) {
-        let another = BoardManifest::new("board-another".to_owned(), "msg".to_owned());
-        self.manifest = Some(another.unwrap());
-    }
-
     pub(super) fn answer_from_an_older_copy(&mut self) {
         self.older_copy = self.made_from();
     }
@@ -282,13 +279,10 @@ impl Server {
 
     pub(super) fn publish_on_top(&mut self) {
         let below = self.published.clone().unwrap();
-        let segments = self.versions[&below].segments.clone();
-        let holding = name_of_segments(&segments, self.format);
+        let mut on_top = self.versions[&below].clone();
+        let holding = name_of_segments(&on_top.segments, self.format);
         let version = name_of_version(&holding, Some(&below), &hex_token(12));
-        let on_top = Version {
-            made_from: Some(below),
-            segments,
-        };
+        on_top.made_from = Some(below);
         self.versions.insert(version.clone(), on_top);
         self.publish(version);
     }

@@ -7,15 +7,20 @@ mod server;
 mod steps;
 mod storage;
 
+use beadroll_core::code::Code;
+use beadroll_git::ObjectFormat;
+
 use board::{
     Answered, Published, STORES, nowhere_on_a_server, nowhere_on_git, over_a_server, over_git,
 };
 use steps::Step::{
     self, AnswerLost, Append, CutOff, Delete, Exchange, LostOnTheWay, Overtaken, Pull,
-    PullAndExchange, Rebind, Refused, Rejoin, Restore, RollBack, Unreachable,
+    PullAndExchange, Rebind, Refused, Rejoin, ReplacedByAnother, ReplacedMeanwhile, Restore,
+    RollBack, Unreachable,
 };
-use steps::agree_on;
+use steps::{agree_on, agreed};
 
+use super::BoardPublication::Unconfirmed;
 use crate::board_tx::BoardRekeyCompletion;
 
 #[test]
@@ -83,6 +88,40 @@ fn a_board_that_is_gone_or_rolled_back_takes_no_record_with_it() {
 }
 
 #[test]
+fn another_board_at_the_same_address_is_not_taken_for_this_one() {
+    let known = [Append(1), Exchange(1), Append(0), Exchange(0)];
+    let restored = [
+        Pull(2),
+        Rebind(0),
+        Restore,
+        Exchange(1),
+        Exchange(0),
+        Exchange(2),
+    ];
+    let before = [ReplacedByAnother, Append(1), Exchange(1)];
+    for replaced in [&before[..], &[ReplacedMeanwhile(1)]] {
+        let mut taken = agreed(&[&known[..], replaced, &restored].concat());
+        taken.pop().unwrap().1.assert_settled();
+        let (_, known) = &taken[known.len() - 1];
+        assert!(!known.stores[1].recorded.as_ref().unwrap().is_empty());
+
+        let (answers, left) = &taken[taken.len() - restored.len()];
+        let refused = matches!(
+            answers[..],
+            [Answered::Failed {
+                code: Code::WorkspaceMismatch,
+                publication: Some(Unconfirmed),
+                ..
+            }]
+        );
+        assert!(refused, "{answers:?}");
+        assert!(left.published.as_ref().unwrap().is_empty());
+        // So that the store may not be forgotten.
+        assert!(left.stores[1].recorded.as_ref().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn versions_lost_with_a_restored_backup_are_not_taken_for_those_that_replace_them() {
     let left = agree_on(&[
         Append(0),
@@ -145,6 +184,23 @@ fn a_board_is_made_once_and_joined_only_once_it_is_there() {
     assert_eq!(answers(nowhere_on_a_server()), over_git);
     assert!(matches!(over_git[2], Answered::Failed { .. }));
     assert!(matches!(over_git[3], Answered::Joined { .. }));
+}
+
+#[test]
+fn a_board_is_not_made_with_ids_of_another_format() {
+    let refused = |code| Answered::Failed {
+        code,
+        publication: None,
+        told: None,
+    };
+    for mut board in [nowhere_on_git(), nowhere_on_a_server()] {
+        let other = board.make_in(0, ObjectFormat::Sha256);
+        assert_eq!(other, refused(Code::Config));
+        assert_eq!(board.join(0), refused(Code::ManifestMissing));
+        assert_eq!(board.make_in(0, ObjectFormat::Sha1), Answered::Made);
+        let taken = board.make_in(1, ObjectFormat::Sha256);
+        assert_eq!(taken, refused(Code::Validation));
+    }
 }
 
 #[test]
@@ -257,7 +313,12 @@ fn generated_steps_leave_the_same_boards_over_git_and_over_a_server() {
                 14 if forgets => Rebind(store),
                 14 => RollBack,
                 _ if forgets => Rejoin(store),
-                _ => [Delete, Restore][rng.usize(..2)],
+                _ => match rng.u8(..4) {
+                    0 => Delete,
+                    1 => ReplacedByAnother,
+                    2 => ReplacedMeanwhile(store),
+                    _ => Restore,
+                },
             });
         }
         // Whatever happened, the stores can still agree.
