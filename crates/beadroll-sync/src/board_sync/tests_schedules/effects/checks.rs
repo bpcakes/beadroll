@@ -199,8 +199,7 @@ impl Simulated {
             let why = format!("#{id} never warns: {error}");
             world.breaks(Property::WarnsOfWhatFailed, why);
         }
-        let reached = (world.tips[began..].iter().flatten())
-            .any(|tip| holds(&world.commits[*tip].log, answers_for));
+        let reached = world.reached(answers_for, began);
         if publication == BoardPublication::Confirmed && !(reached && self.asked) {
             let asked = self.asked;
             let why = format!("#{id} answers for {answers_for:?}: {reached}, asked: {asked}");
@@ -236,6 +235,15 @@ impl Simulated {
         if world.settling && !matches!(answer, End::Unchanged | End::Pushed(_)) {
             let why = format!("#{id} had no fault to blame");
             world.breaks(Property::SettledSyncConfirms, why);
+        }
+    }
+
+    /// A store with nothing to publish holds nothing that the remote has not shown it.
+    pub(in super::super) fn check_up_to_date(&self, held: &Log, began: usize) {
+        let mut world = self.shared.borrow_mut();
+        if !world.reached(held, began) {
+            let why = format!("#{} has nothing to publish of {held:?}", self.id);
+            world.breaks(Property::ConfirmedReachedTheRemote, why);
         }
     }
 

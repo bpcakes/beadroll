@@ -20,6 +20,8 @@ mod tests_rekey_hardening;
 
 #[cfg(test)]
 pub(crate) use tests_drops::{board_drop_probe, board_journal_drop_probe};
+#[cfg(test)]
+pub(crate) use write::is_pre_write_pull_fallback;
 
 pub use batch::{
     EncodedBoardBatch, ReplyAwaitMode, plan_ask_await_delta, plan_reply_await_delta,
