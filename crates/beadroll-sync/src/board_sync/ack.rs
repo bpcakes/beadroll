@@ -4,16 +4,18 @@ use std::time::Duration;
 
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
-use beadroll_git::{Deadline, Oid, TreeEntry};
+use beadroll_git::{Deadline, Env, Oid, TreeEntry};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, BoardWsLock, PublishedPin, PublishedState, SegmentDigest,
+    BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, PublishedPin,
+    PublishedState, SegmentDigest,
 };
 
 use super::merge::BoardMergeAcc;
 use super::protocol::SeedStanding;
 use super::pull::{BoardPublication, verify_binding_unchanged};
+use super::remote::BoardRemote;
 use crate::error::Error;
-use crate::link::{BoardFetchDirtyState, Link, MergeProgress};
+use crate::link::MergeProgress;
 
 /// How long a push the remote has answered waits for ws.lock to record the answer, or a created
 /// board to install itself, after an interruption.
@@ -80,11 +82,16 @@ impl ExchangeAccum {
         })
     }
 
-    fn maintain(&mut self, link: &mut Link<'_>, change: TipChange) -> Result<bool, Error> {
-        link.env().check()?;
+    fn maintain(
+        &mut self,
+        remote: &mut dyn BoardRemote,
+        env: &Env,
+        change: TipChange,
+    ) -> Result<bool, Error> {
+        env.check()?;
         let changed = self.merge.progress == MergeProgress::Merged || change != TipChange::Same;
         let repacked = if changed {
-            match link.maintain_board() {
+            match remote.maintain() {
                 Ok(repacked) => repacked,
                 Err(err) if err.interrupted() => return Err(err),
                 Err(err) => {
@@ -100,22 +107,23 @@ impl ExchangeAccum {
         } else {
             false
         };
-        link.env().check()?;
+        env.check()?;
         Ok(repacked)
     }
 
     pub(super) fn finish<S>(
         mut self,
-        link: &mut Link<'_>,
+        remote: &mut dyn BoardRemote,
+        env: &Env,
         attempts: u32,
         change: TipChange,
         state: S,
         (tip, binding): (Oid, BoardBinding),
     ) -> Result<BoardExchangeOutcome<S>, Box<BoardExchangeFailure>> {
-        let repacked = match self.maintain(link, change) {
+        let repacked = match self.maintain(remote, env, change) {
             Ok(repacked) => repacked,
             Err(err) => {
-                return Err(self.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
+                return Err(self.fail(err, BoardPublication::Confirmed, remote.rebuilt()));
             }
         };
         Ok(BoardExchangeOutcome {
@@ -130,7 +138,7 @@ impl ExchangeAccum {
             progress: self.merge.progress,
             forks: self.merge.forks,
             repacked,
-            rebuilt: link.rebuilt.clone(),
+            rebuilt: remote.rebuilt(),
             binding,
             warnings: self.warnings,
             state,
@@ -160,17 +168,14 @@ fn listing_sequenced_oids(listing: &[TreeEntry]) -> BTreeMap<&str, &Oid> {
 }
 
 pub(super) fn seed_standing(
-    store_dir: &Path,
-    link: &Link<'_>,
+    transport: &BoardTransportLock<'_>,
     binding: &BoardBinding,
     listing: &[TreeEntry],
 ) -> Result<SeedStanding, Error> {
-    if let Some(lock) = link.board_transport_lock()
-        && lock.is_publication_dirty()?
-    {
+    if transport.is_publication_dirty()? {
         return Ok(SeedStanding::Contradicted);
     }
-    match BoardMeta::read(store_dir) {
+    match BoardMeta::read(transport.store().dir()) {
         Ok(meta) => Ok(standing_against(&meta, binding, listing)),
         Err(beadroll_store::Error::Config(_)) => Ok(SeedStanding::Contradicted),
         Err(err) => Err(err.into()),
@@ -253,44 +258,66 @@ fn should_invalidate_published_state(err: &Error) -> bool {
     )
 }
 
+/// Whether the publication could be marked dirty before the last fetch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FetchMark {
+    #[default]
+    Untouched,
+    Marked,
+    Failed,
+}
+
+/// Only a record of what was fetched, written to meta.json under ws.lock, clears the mark again.
+pub(super) fn mark_before_fetch(
+    transport: &BoardTransportLock<'_>,
+    mark: &mut FetchMark,
+) -> Result<(), Error> {
+    let marked = match transport.is_publication_dirty() {
+        Ok(true) => transport.flush_publication_dirty_dir(),
+        Ok(false) => transport.mark_publication_dirty(),
+        Err(err) => Err(err),
+    };
+    *mark = match marked {
+        Ok(()) => FetchMark::Marked,
+        Err(_) => FetchMark::Failed,
+    };
+    Ok(marked?)
+}
+
 /// Drops the published digests when the fetch shows the bound board gone, or when it could not
 /// be marked dirty beforehand.
 pub(super) fn invalidate_after_failed_fetch(
-    store: &BoardStore,
-    link: &mut Link<'_>,
+    transport: &BoardTransportLock<'_>,
+    remote: &mut dyn BoardRemote,
     binding: &BoardBinding,
+    mark: FetchMark,
     error: Error,
 ) -> Error {
-    let format_mismatch = link.take_board_format_mismatch();
-    let dirty = link.take_board_fetch_dirty();
-    if format_mismatch
-        || dirty == BoardFetchDirtyState::MarkFailed
+    if remote.found_another_board()
+        || mark == FetchMark::Failed
         || should_invalidate_published_state(&error)
     {
-        return invalidate_published_state_or_annotate(store, link, binding, dirty, error);
+        return invalidate_published_state_or_annotate(transport, binding, mark, error);
     }
     error
 }
 
 fn invalidate_published_state_or_annotate(
-    store: &BoardStore,
-    link: &Link<'_>,
+    transport: &BoardTransportLock<'_>,
     binding: &BoardBinding,
-    dirty: BoardFetchDirtyState,
+    mark: FetchMark,
     primary: Error,
 ) -> Error {
-    let dirty_marked = match dirty {
-        BoardFetchDirtyState::Marked => true,
-        BoardFetchDirtyState::MarkFailed => false,
-        BoardFetchDirtyState::Untouched => match link.board_transport_lock() {
-            Some(lock) => lock.mark_publication_dirty().is_ok(),
-            None => true,
-        },
+    let store = transport.store();
+    let dirty_marked = match mark {
+        FetchMark::Marked => true,
+        FetchMark::Failed => false,
+        FetchMark::Untouched => transport.mark_publication_dirty().is_ok(),
     };
     let cleared = invalidate_published_state(store, binding).is_ok();
     if cleared {
-        if dirty_marked && let Some(lock) = link.board_transport_lock() {
-            let _ = lock.clear_publication_dirty();
+        if dirty_marked {
+            let _ = transport.clear_publication_dirty();
         }
         return primary;
     }
@@ -303,7 +330,7 @@ fn invalidate_published_state_or_annotate(
             "local publication state could not be invalidated; run `{}` \
                successfully before `bead board leave --forget` (forced deletion may lose \
                unpublished data)",
-            link.board_sync_command()
+            store.sync_command()
         ),
     }
 }

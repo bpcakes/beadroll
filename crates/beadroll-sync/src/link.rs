@@ -3,6 +3,7 @@ mod board;
 mod board_cache;
 mod board_manifest;
 mod board_publish;
+mod board_remote;
 #[cfg(test)]
 mod cancellation;
 mod fetch;
@@ -15,7 +16,7 @@ mod read;
 mod replaced;
 mod write;
 
-pub(crate) use board::{BoardFetchDirtyState, BoardManifestPolicy, StagedBoardLinkSpec};
+pub(crate) use board::{BoardManifestPolicy, StagedBoardLinkSpec};
 pub(crate) use board_cache::{map_endpoint_error, verify_or_rebuild_board_sync_git};
 pub(crate) use board_publish::{BoardBuiltTree, BoardPushResult, init_bare_repo};
 pub(crate) use merge::MergeFacts;
@@ -27,7 +28,6 @@ pub(crate) use publish::PublishFailure;
 pub use publish::PublishMode;
 #[cfg(test)]
 pub(crate) use publish::check_publish_tree_budget_with_extras;
-pub(crate) use write::BlobUse;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -216,10 +216,6 @@ impl<'a> Link<'a> {
         &self.endpoint
     }
 
-    pub(crate) fn workspace(&self) -> &'a Workspace {
-        self.ws
-    }
-
     fn git_oid(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<Oid, Error> {
         Self::parse_oid(&self.git(args, input)?)
     }
@@ -274,7 +270,6 @@ impl<'a> Link<'a> {
             board.validated_manifest = None;
             board.last_push_format_mismatch = false;
             board.last_fetch_format_mismatch = false;
-            board.last_fetch_dirty = BoardFetchDirtyState::Untouched;
         }
     }
 

@@ -67,14 +67,6 @@ pub(super) fn is_board_local_fs_error(git_dir: &Path, said: &str) -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BoardFetchDirtyState {
-    #[default]
-    Untouched,
-    Marked,
-    MarkFailed,
-}
-
 #[derive(Debug)]
 pub(crate) struct BoardLinkState<'a> {
     pub(crate) witness: BoardTransportWitness<'a>,
@@ -87,7 +79,6 @@ pub(crate) struct BoardLinkState<'a> {
     pub(crate) validated_manifest: Option<(Oid, Oid, BoardManifest)>,
     pub(crate) last_push_format_mismatch: bool,
     pub(crate) last_fetch_format_mismatch: bool,
-    pub(crate) last_fetch_dirty: BoardFetchDirtyState,
 }
 
 pub(crate) struct StagedBoardLinkSpec<'a> {
@@ -183,7 +174,6 @@ impl<'a> Link<'a> {
                 validated_manifest: None,
                 last_push_format_mismatch: false,
                 last_fetch_format_mismatch: false,
-                last_fetch_dirty: BoardFetchDirtyState::Untouched,
             })),
             direction: spec.direction,
             remote_name: String::new(),
@@ -269,38 +259,7 @@ impl<'a> Link<'a> {
         }
     }
 
-    pub(crate) fn mark_board_pre_fetch_dirty(&mut self) -> Result<(), Error> {
-        let LinkKind::Board(board) = &mut self.kind else {
-            return Ok(());
-        };
-        let BoardTransportWitness::Installed(lock) = board.witness else {
-            return Ok(());
-        };
-        let result = match lock.is_publication_dirty() {
-            Ok(true) => lock.flush_publication_dirty_dir(),
-            Ok(false) => lock.mark_publication_dirty(),
-            Err(err) => Err(err),
-        };
-        match result {
-            Ok(()) => {
-                board.last_fetch_dirty = BoardFetchDirtyState::Marked;
-                Ok(())
-            }
-            Err(err) => {
-                board.last_fetch_dirty = BoardFetchDirtyState::MarkFailed;
-                Err(err.into())
-            }
-        }
-    }
-
-    pub(crate) fn take_board_fetch_dirty(&mut self) -> BoardFetchDirtyState {
-        match &mut self.kind {
-            LinkKind::Board(board) => std::mem::take(&mut board.last_fetch_dirty),
-            LinkKind::Tracker { .. } => BoardFetchDirtyState::Untouched,
-        }
-    }
-
-    pub(crate) fn board_transport_lock(&self) -> Option<&BoardTransportLock<'a>> {
+    fn board_transport_lock(&self) -> Option<&BoardTransportLock<'a>> {
         match &self.kind {
             LinkKind::Board(board) => match board.witness {
                 BoardTransportWitness::Installed(lock) => Some(lock),

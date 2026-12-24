@@ -51,6 +51,7 @@ pub(super) fn merge_foreign_before_commit(
     let mut pre_merge_link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
     let _ = merge_board_segments(
         &mut pre_merge_link,
+        ws_lock.workspace(),
         &fetched.tip,
         ws_lock.binding(),
         &fetched.listing,
@@ -220,6 +221,7 @@ fn finish_post_commit_under_ws_lock(
         )?;
         let merge = merge_board_segments(
             &mut merge_link,
+            ws_lock.workspace(),
             &fetched.tip,
             ws_lock.binding(),
             &fetched.listing,
@@ -231,9 +233,7 @@ fn finish_post_commit_under_ws_lock(
             published_state: Some(merge.published_state),
         };
         ws_lock.write_meta(&meta)?;
-        if let Some(lock) = merge_link.board_transport_lock() {
-            lock.clear_publication_dirty()?;
-        }
+        transport_lock.clear_publication_dirty()?;
         Ok(())
     })();
 
