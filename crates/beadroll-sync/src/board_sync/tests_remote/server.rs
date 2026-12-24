@@ -123,8 +123,7 @@ impl Server {
     }
 
     fn includes(&self, version: &Oid, earlier: &Oid) -> bool {
-        let made_from = |at: &Oid| self.versions.get(at)?.made_from.clone();
-        std::iter::successors(Some(version.clone()), made_from).any(|at| at == *earlier)
+        self.versions_up_to(Some(version)).any(|at| at == *earlier)
     }
 
     fn replace(&mut self, replaced: &Oid, with: Replacement) -> Answer {
@@ -168,6 +167,16 @@ impl Server {
 }
 
 impl Server {
+    fn versions_up_to(&self, last: Option<&Oid>) -> impl Iterator<Item = Oid> {
+        let made_from = |at: &Oid| self.versions.get(at)?.made_from.clone();
+        std::iter::successors(last.cloned(), made_from)
+    }
+
+    /// The published version and all that led to it.
+    pub(super) fn versions(&self) -> impl Iterator<Item = Oid> {
+        self.versions_up_to(self.published.as_ref())
+    }
+
     /// Whatever a store has itself, what the server has lost is not published any more.
     fn check_contents(&self) -> Result<(), Damaged> {
         let Some(segments) = self.segments() else {

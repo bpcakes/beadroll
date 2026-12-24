@@ -2,7 +2,7 @@
 
 use beadroll_core::code::Code;
 
-use super::board::{Answered, Published, over_a_server};
+use super::board::{Answered, Published, STORES, over_a_server};
 use super::server::{Damage, Fate};
 use crate::board_sync::BoardPublication::{self, Unconfirmed, Unknown};
 use crate::board_sync::UncertainResolution;
@@ -23,22 +23,14 @@ fn failed(answered: &Answered) -> Option<(Code, BoardPublication)> {
     }
 }
 
-/// Every store has every event, and so has the server.
-fn assert_all_agree(board: &Published) {
+fn assert_settles(board: &Published) {
     for _ in 0..2 {
-        for store in 0..3 {
+        for store in 0..STORES {
             let answered = board.exchange_once(store);
             assert!(matches!(answered, Answered::Done { .. }), "{answered:?}");
         }
     }
-    let left = board.left();
-    for store in &left.stores {
-        assert_eq!(store.journals, left.stores[0].journals);
-        assert!(store.marker.is_none() && !store.dirty);
-        let recorded = store.recorded.as_ref().unwrap();
-        let recorded = recorded.iter().map(|(path, digest)| (path, &digest.oid));
-        assert!(recorded.eq(left.published.as_ref().unwrap()));
-    }
+    board.left().assert_settled();
 }
 
 #[test]
@@ -54,17 +46,20 @@ fn what_a_server_could_not_store_stays_with_the_store() {
     assert!(left.stores[0].marker.is_none());
     assert!(left.published.unwrap().is_empty());
     assert_eq!(left.stores[0].journals.len(), 1);
-    assert_all_agree(&board);
+    assert_settles(&board);
 }
 
 #[test]
 fn a_replacement_that_is_delivered_twice_is_published_once() {
     let mut board = over_a_server();
     board.append(0);
+    let before = board.server().versions().count();
     let answered = board.exchange_meeting(0, Fate::DeliveredTwice);
     assert_eq!(attempts(&answered), Some(1), "{answered:?}");
     assert!(board.left().stores[0].marker.is_none());
-    assert_all_agree(&board);
+    // The other version, published between the deliveries, is still there on top of it.
+    assert_eq!(board.server().versions().count(), before + 2);
+    assert_settles(&board);
 }
 
 #[test]
@@ -84,7 +79,7 @@ fn damaged_content_reaches_no_journal() {
         assert_eq!(after.published, before.published);
 
         board.server().repair();
-        assert_all_agree(&board);
+        assert_settles(&board);
     }
 }
 
@@ -106,7 +101,7 @@ fn a_store_does_not_confirm_what_only_it_has_left() {
             assert!(recorded.unwrap().is_empty());
         }
         board.server().repair();
-        assert_all_agree(&board);
+        assert_settles(&board);
     }
 }
 
@@ -122,7 +117,7 @@ fn a_push_to_a_server_that_was_damaged_meanwhile_stays_on_record() {
     assert_eq!(failed(&answered), Some((Code::RemoteDamaged, Unknown)));
     assert!(board.left().stores[0].marker.is_some());
     board.server().repair();
-    assert_all_agree(&board);
+    assert_settles(&board);
 }
 
 #[test]
@@ -157,7 +152,7 @@ fn an_older_copy_does_not_answer_for_the_server() {
     board.server().let_the_held_up_arrive();
     let pulled = board.pull(&board.stores[0]).unwrap();
     assert_eq!(pulled.uncertain, UncertainResolution::AcceptedCleared);
-    assert_all_agree(&board);
+    assert_settles(&board);
 
     board.append(0);
     board.server().answer_from_an_older_copy();
@@ -181,7 +176,7 @@ fn a_replacement_delivered_twice_to_a_deleted_board_is_not_published() {
     assert!(board.left().stores[0].marker.is_none());
     board.server().fate = Fate::Judged;
     board.server().restore(deleted.unwrap());
-    assert_all_agree(&board);
+    assert_settles(&board);
 }
 
 #[test]
@@ -209,9 +204,9 @@ fn a_connection_lost_before_any_request_loses_no_events() {
         assert!(store.marker.is_some());
         // Until it has recorded what it fetched.
         assert_eq!(store.dirty, !publishing);
-        assert_all_agree(&board);
+        assert_settles(&board);
     }
-    assert_all_agree(&board);
+    assert_settles(&board);
 }
 
 #[test]
@@ -222,9 +217,11 @@ fn a_replacement_that_arrives_after_another_changes_nothing() {
     board.append(1);
     board.exchange_once(1);
     let before = board.left();
+    let versions: Vec<_> = board.server().versions().collect();
     board.server().let_the_held_up_arrive();
     assert_eq!(board.left(), before);
-    assert_all_agree(&board);
+    assert!(board.server().versions().eq(versions));
+    assert_settles(&board);
 }
 
 #[test]
@@ -246,5 +243,5 @@ fn a_backup_restored_during_an_exchange_is_not_published_over() {
     assert_eq!(attempts(&answered), Some(2), "{answered:?}");
     let published = board.left().published.unwrap();
     assert!(published.keys().any(|path| path.starts_with("events/2/")));
-    assert_all_agree(&board);
+    assert_settles(&board);
 }

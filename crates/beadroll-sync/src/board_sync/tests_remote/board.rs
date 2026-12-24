@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::code::Code;
-use beadroll_git::{Deadline, Oid};
+use beadroll_git::{Deadline, ObjectFormat, ObjectKind, Oid, object_id};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, SegmentDigest, UncertainPush, board_segment_files, layout,
     read, relative,
@@ -34,7 +34,9 @@ pub(super) struct Published {
     pub(super) stores: Vec<BoardStore>,
     pub(super) setup: BoardSetup,
     pub(super) deleted: Option<Oid>,
-    appended: usize,
+    /// All that the stores have ever appended, kept apart from them.
+    appended: Journals,
+    events: usize,
     _dir: TestDir,
 }
 
@@ -67,6 +69,7 @@ pub(super) enum Answered {
     },
 }
 
+type Journals = BTreeMap<String, String>;
 type Digests = BTreeMap<String, SegmentDigest>;
 
 /// A push on record. A version goes by what it holds, since each remote names its own.
@@ -79,7 +82,7 @@ pub(super) struct Marker {
 /// What one store has on disk. Replicas go by the number of their store.
 #[derive(Debug, PartialEq)]
 pub(super) struct OnDisk {
-    pub(super) journals: BTreeMap<String, String>,
+    pub(super) journals: Journals,
     pub(super) recorded: Option<Digests>,
     synced: bool,
     pub(super) marker: Option<Marker>,
@@ -90,6 +93,54 @@ pub(super) struct OnDisk {
 pub(super) struct Left {
     pub(super) stores: Vec<OnDisk>,
     pub(super) published: Option<Segments>,
+    /// How many versions led to the published one, with it.
+    versions: usize,
+    appended: Journals,
+}
+
+fn own_segment(store: usize) -> String {
+    format!("events/{store}/000001.jsonl")
+}
+
+fn digest_of(text: &str) -> SegmentDigest {
+    SegmentDigest {
+        len: text.len() as u64,
+        oid: object_id(ObjectKind::Blob, text.as_bytes(), ObjectFormat::Sha1),
+    }
+}
+
+impl Left {
+    /// At any time a store has all that it appended itself, and nobody has what no store did.
+    fn check(&self) {
+        for (at, store) in self.stores.iter().enumerate() {
+            let own = own_segment(at);
+            assert_eq!(store.journals.get(&own), self.appended.get(&own), "{own}");
+            for (path, text) in &store.journals {
+                assert!(
+                    self.appended[path].starts_with(text),
+                    "{path} on store {at}"
+                );
+            }
+        }
+        for (path, id) in self.published.iter().flatten() {
+            let all = &self.appended[path];
+            let mut ends = all.match_indices('\n').map(|(at, _)| at + 1);
+            assert!(ends.any(|end| digest_of(&all[..end]).oid == *id), "{path}");
+        }
+    }
+
+    /// Every store and the remote have all that was ever appended, and nothing is left to do.
+    pub(super) fn assert_settled(&self) {
+        let digest = |(path, text): (&String, &String)| (path.clone(), digest_of(text));
+        let digests: Digests = self.appended.iter().map(digest).collect();
+        let ids = digests.iter().map(|(path, digest)| (path, &digest.oid));
+        assert!(ids.eq(self.published.iter().flatten()), "{self:?}");
+        for store in &self.stores {
+            assert_eq!(store.journals, self.appended);
+            assert_eq!(store.recorded.as_ref(), Some(&digests));
+            assert!(store.marker.is_none() && !store.dirty, "{store:?}");
+        }
+    }
 }
 
 /// The journal segments in a commit.
@@ -106,6 +157,14 @@ fn segments_in(git_dir: &Path, commit: &Oid) -> Segments {
             (path.to_owned(), oid.unwrap())
         })
         .collect()
+}
+
+fn versions_in(git_dir: &Path, commit: &Oid) -> usize {
+    let mut git = git_command();
+    git.arg("--git-dir").arg(git_dir);
+    let counted = git.args(["rev-list", "--count", commit.as_str()]).output();
+    let counted = String::from_utf8(counted.unwrap().stdout).unwrap();
+    counted.trim().parse().unwrap()
 }
 
 impl Published {
@@ -129,15 +188,18 @@ impl Published {
             stores: vec![*init.store, *joined.store, *third.store],
             setup,
             deleted: None,
-            appended: 0,
+            appended: Journals::new(),
+            events: 0,
             _dir: dir,
         }
     }
 
     pub(super) fn append(&mut self, store: usize) {
-        self.appended += 1;
-        let line = format!(r#"{{"v":2,"id":"{}-by-{store}"}}"#, self.appended);
+        self.events += 1;
+        let line = format!(r#"{{"v":2,"id":"{}-by-{store}"}}"#, self.events);
         append_line(&self.stores[store], &line);
+        let own = self.appended.entry(own_segment(store)).or_default();
+        *own = format!("{own}{line}\n");
     }
 
     pub(super) fn disconnect(&self) {
@@ -375,21 +437,28 @@ impl Published {
     }
 
     pub(super) fn left(&self) -> Left {
-        let published = match &self.place {
-            Place::Git(remote) => {
-                let tip = remote_tip(remote, DEFAULT_BOARD_REF);
-                tip.map(|tip| segments_in(remote, &tip))
+        let (published, versions) = match &self.place {
+            Place::Git(remote) => match remote_tip(remote, DEFAULT_BOARD_REF) {
+                Some(tip) => (Some(segments_in(remote, &tip)), versions_in(remote, &tip)),
+                None => (None, 0),
+            },
+            Place::Server(server) => {
+                let server = server.borrow();
+                (server.segments().cloned(), server.versions().count())
             }
-            Place::Server(server) => server.borrow().segments().cloned(),
         };
-        Left {
+        let left = Left {
             stores: self
                 .stores
                 .iter()
                 .map(|store| self.on_disk(store))
                 .collect(),
             published: published.map(|segments| self.by_name(segments)),
-        }
+            versions,
+            appended: self.appended.clone(),
+        };
+        left.check();
+        left
     }
 }
 

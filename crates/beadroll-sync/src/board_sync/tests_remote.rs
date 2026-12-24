@@ -95,10 +95,7 @@ fn versions_lost_with_a_restored_backup_are_not_taken_for_those_that_replace_the
         Exchange(1),
         Exchange(2),
     ]);
-    assert_eq!(left.published.unwrap().len(), 3);
-    for store in &left.stores {
-        assert_eq!(store.journals, left.stores[0].journals);
-    }
+    left.assert_settled();
 }
 
 #[test]
@@ -163,9 +160,6 @@ fn generated_steps_leave_the_same_boards_over_git_and_over_a_server() {
             Exchange(0),
             Exchange(1),
         ]);
-        let left = agree_on(&steps);
-        for store in &left.stores {
-            assert_eq!(store.journals, left.stores[0].journals, "{steps:?}");
-        }
+        agree_on(&steps).assert_settled();
     }
 }
