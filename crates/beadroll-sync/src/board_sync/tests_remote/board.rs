@@ -13,8 +13,8 @@ use beadroll_store::{
 };
 use beadroll_test_support::{executable, git_command};
 
-use super::super::exchange::OnStore;
-use super::super::pull::{LockBudget, pull_board_from};
+use super::super::on_store::{LockWait, OnStore};
+use super::super::pull::pull_board_from;
 use super::super::tests_support::{
     BoardSetup, TestDir, append_line, detached_settings, remote_tip,
 };
@@ -234,8 +234,10 @@ impl Published {
             Place::Server(server) => {
                 let transport = store.lock_transport(Deadline::Never, None).unwrap();
                 let remote = &mut ServerRemote::new(server, store);
-                let never = Deadline::Never;
-                OnStore::new(&transport, remote, validator, observe, never, None).exchange(seeded)
+                let waits = LockWait::Until(Deadline::Never);
+                let direction = SyncDirection::Exchange;
+                let on = OnStore::new(&transport, remote, validator, observe, waits, direction);
+                on.exchange(seeded)
             }
         };
         self.reconnect();
@@ -292,7 +294,7 @@ impl Published {
             Place::Server(server) => {
                 let transport = store.lock_transport(Deadline::Never, None).unwrap();
                 let remote = &mut ServerRemote::new(server, store);
-                let budget = LockBudget::Until(Deadline::Never);
+                let budget = LockWait::Until(Deadline::Never);
                 pull_board_from(remote, &transport, validator, budget)
             }
         }

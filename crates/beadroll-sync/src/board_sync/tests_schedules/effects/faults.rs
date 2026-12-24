@@ -7,7 +7,7 @@ use std::task::Poll;
 use beadroll_store::UncertainPush;
 
 use super::super::super::protocol::LockBudget;
-use super::super::world::{Flying, Lock, Property, STORES, Store, Undone, number_of, take};
+use super::super::world::{Flying, Lock, Property, Store, Undone, number_of, take};
 use super::Simulated;
 use super::checks::Due;
 use crate::error::Error;
@@ -91,16 +91,6 @@ impl Simulated {
         };
         drop(world);
         Err(self.ended_by(error))
-    }
-
-    /// Drops the digests of the last publication, as the store does within `fetch_failed`.
-    pub(super) async fn invalidate(&mut self) -> Result<(), Error> {
-        let _lock = self.try_lock(LockBudget::Cleanup).await?;
-        let empty = self.shared.borrow().published(&[0; STORES]);
-        self.write("record no publication", |store| {
-            store.meta.published_state = Some(empty);
-        })
-        .await
     }
 
     /// The answer of a push, or none when the command is killed before it hears one.

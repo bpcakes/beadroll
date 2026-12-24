@@ -11,9 +11,7 @@ use beadroll_store::{
     read_board_segments_with_repair_nofollow_into,
 };
 
-use crate::board_sync::pull::{
-    ReconciledUncertain, fetch_and_list_round, reconcile_uncertain_push,
-};
+use crate::board_sync::pull::{ReconciledUncertain, fetch_published, reconcile_uncertain_push};
 use crate::error::Error;
 use crate::link::{Link, SyncDirection};
 
@@ -32,7 +30,7 @@ pub(super) fn fetch_remote_for_rekey(
     force: ForceMode,
 ) -> Result<FetchedForRekey, Error> {
     let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-    let (tip, listing) = fetch_and_list_round(transport_lock, &mut link, binding)?;
+    let (tip, listing) = fetch_published(transport_lock, &mut link)?;
     let reconciled = reconcile_uncertain_push(&mut link, binding, &tip, store.dir())?;
     let clear_uncertain = match reconciled {
         ReconciledUncertain::None => RekeyClearUncertain::Keep,

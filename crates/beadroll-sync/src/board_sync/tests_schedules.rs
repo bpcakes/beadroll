@@ -127,6 +127,42 @@ fn a_schedule_cut_short_still_finishes_every_command_it_started() {
 }
 
 #[test]
+fn a_write_goes_no_further_than_its_pull_allows() {
+    let (mut ended, mut kept) = (0, 0);
+    for seed in 1..=500 {
+        let trace = run(Tape::seeded(seed), None).trace;
+        for start in &trace {
+            let Some((id, kind)) = start.split_once(" starts on ") else {
+                continue;
+            };
+            let said = |what: &str| {
+                let mut lines = trace
+                    .iter()
+                    .filter(|line| line.starts_with(&format!("{id} ")));
+                lines.any(|line| line.contains(what))
+            };
+            if kind.ends_with("Pull") || kind.ends_with("Sync") || !said("pulled: Failed") {
+                continue;
+            }
+            let unreachable = said("pulled: Failed(RemoteUnreachable");
+            let goes_on = unreachable && !kind.contains("RequirePull");
+            if !goes_on {
+                assert!(!said(": append"), "{}", trace.join("\n"));
+            }
+            for further in [": commit", ": push", "answers Confirmed"] {
+                assert!(!said(further), "{}", trace.join("\n"));
+            }
+            ended += usize::from(said("answers that it wrote nothing"));
+            kept += usize::from(goes_on && said(": append"));
+        }
+    }
+    assert!(
+        ended > 0 && kept > 0,
+        "{ended} ended, {kept} kept their event"
+    );
+}
+
+#[test]
 fn a_failing_schedule_shrinks_to_a_shorter_one_that_fails_alike() {
     let whole = breaking(Property::UnconfirmedCannotLand, Undone::UncertainAnswer);
     let shrunk = shrunk(&whole, Some(Undone::UncertainAnswer));

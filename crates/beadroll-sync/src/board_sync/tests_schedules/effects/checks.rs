@@ -1,8 +1,8 @@
 use beadroll_store::UncertainPush;
 
-use super::super::super::protocol::{Ended, LockBudget};
+use super::super::super::protocol::{Effects, Ended, LockBudget, Pulled};
 use super::super::super::pull::{BoardPublication, ReconciledUncertain};
-use super::super::world::{Flying, Log, Property, World, commit_oid, holds, number_of};
+use super::super::world::{Flying, Log, Property, Undone, World, commit_oid, holds, number_of};
 use super::Simulated;
 use crate::error::Error;
 use crate::link::BoardPushResult;
@@ -16,14 +16,16 @@ pub(super) enum Due {
     Push,
     Pause,
     Rebuild,
-    /// What a fetch that failed with this error says of the last publication.
+    /// To take the last publication off the record, after a fetch failed with this error.
     Invalidation(Error),
+    /// To clear the dirty mark after that.
+    Unmark(Error),
     /// The local ref of an accepted push, which added so many events.
     Keep(i64),
     Answer(End),
 }
 
-/// What an exchange answers.
+/// What a command answers. A pull is as good as an exchange that had nothing to push.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum End {
     Unchanged,
@@ -35,11 +37,17 @@ pub(super) enum End {
     Contended,
 }
 
+impl Due {
+    pub(super) fn fails(error: Error) -> Self {
+        Self::Answer(End::Failed(error, BoardPublication::Unconfirmed))
+    }
+}
+
 impl End {
     fn of(ended: &Ended<Log>) -> Self {
         match ended {
             Ended::Unchanged { .. } => Self::Unchanged,
-            Ended::Pushed { ready, .. } => Self::Pushed(ready.pushed),
+            Ended::Pushed { pushed, .. } => Self::Pushed(*pushed),
             Ended::Failed { error, publication } => Self::Failed(error.clone(), *publication),
             Ended::Refused(message) => Self::Refused(message.clone()),
             Ended::Uncertain(message) => Self::Uncertain(message.clone()),
@@ -65,23 +73,48 @@ impl Simulated {
         self.due = match &self.due {
             Due::Answer(end) if !matches!(end, End::Unchanged | End::Contended) => return error,
             _ if damaged && !self.rebuilt => Due::Rebuild,
-            _ => Due::Answer(End::Failed(error.clone(), BoardPublication::Unconfirmed)),
+            _ => Due::fails(error.clone()),
         };
         error
     }
 
     pub(super) fn fetch_fails(&mut self, error: Error) -> Error {
+        if !self.unmarked && !self.contradicts_record(&error) {
+            return self.ended_by(error);
+        }
         self.due = Due::Invalidation(error.clone());
         error
+    }
+
+    pub(super) fn check_invalidates(&self, budget: LockBudget) {
+        let due = matches!(self.due, Due::Invalidation(_));
+        if due != (budget == LockBudget::Invalidation) {
+            let why = format!("#{} locks for {budget:?}, with {:?} due", self.id, self.due);
+            (self.shared.borrow_mut()).breaks(Property::DoesWhatIsDue, why);
+        }
+    }
+
+    /// The fetch still failed. Only a store without a dirty mark has to be told of its record.
+    fn give_up_invalidation(&mut self) {
+        if let Due::Invalidation(error) = self.due.clone() {
+            self.due = Due::fails(match self.unmarked {
+                true => self.still_on_record(error),
+                false => error,
+            });
+        }
     }
 
     /// Ends the round, or leaves a clean-up undone, which is warned of. Either way the marker on
     /// disk may outlast the exchange.
     pub(super) fn failed_under(&mut self, budget: LockBudget, error: Error) -> Error {
+        if budget == LockBudget::Invalidation {
+            self.give_up_invalidation();
+            return error;
+        }
         let marker = self.shared.borrow().stores[self.store].marker.clone();
         self.stuck.extend(marker.map(|marker| marker.commit_oid));
         match budget {
-            LockBudget::Round => self.ended_by(error),
+            LockBudget::Round | LockBudget::Invalidation => self.ended_by(error),
             LockBudget::Cleanup => {
                 self.unrecorded = true;
                 self.owes_warning(error)
@@ -166,8 +199,7 @@ impl Simulated {
             let why = format!("#{id} never warns: {error}");
             world.breaks(Property::WarnsOfWhatFailed, why);
         }
-        let reached = (world.tips[began..].iter().flatten())
-            .any(|tip| holds(&world.commits[*tip].log, answers_for));
+        let reached = world.reached(answers_for, began);
         if publication == BoardPublication::Confirmed && !(reached && self.asked) {
             let asked = self.asked;
             let why = format!("#{id} answers for {answers_for:?}: {reached}, asked: {asked}");
@@ -206,12 +238,48 @@ impl Simulated {
         }
     }
 
+    /// A store with nothing to publish holds nothing that the remote has not shown it.
+    pub(in super::super) fn check_up_to_date(&self, held: &Log, began: usize) {
+        let mut world = self.shared.borrow_mut();
+        if !world.reached(held, began) {
+            let why = format!("#{} has nothing to publish of {held:?}", self.id);
+            world.breaks(Property::ConfirmedReachedTheRemote, why);
+        }
+    }
+
     /// How long a pause may be depends on how many rounds were rejected.
     pub(super) fn check_rounds(&self, rejected: u32) {
         if rejected != self.rejections {
             let why = format!("#{}: {rejected}, not {}", self.id, self.rejections);
             (self.shared.borrow_mut()).breaks(Property::RoundsAreCounted, why);
         }
+    }
+
+    /// A pull has what the remote then had, and leaves what an exchange leaves.
+    pub(in super::super) fn check_pulled(&self, pulled: &Result<Pulled<Log>, Error>) {
+        let mut world = self.shared.borrow_mut();
+        let answer = match pulled {
+            Ok(_) => End::Unchanged,
+            Err(error) => End::Failed(error.clone(), BoardPublication::Unconfirmed),
+        };
+        world.say(format!("#{} pulled: {answer:?}", self.id));
+        if !matches!(&self.due, Due::Answer(end) if *end == answer) {
+            let why = format!("#{} pulled {answer:?}, with {:?} due", self.id, self.due);
+            world.breaks(Property::DoesWhatIsDue, why);
+        }
+        let Ok(pulled) = pulled else { return };
+        let (tip, seen) = (number_of(&pulled.tip), world.stores[self.store].seen);
+        let log = world.commits[tip].log;
+        let state = Some(pulled.state);
+        if seen != Some(tip) || !holds(&pulled.state, &log) || state != self.validated {
+            let why = format!("#{}: {state:?}, {tip} of {seen:?} holds {log:?}", self.id);
+            world.breaks(Property::AnswersWithWhatItPublished, why);
+        }
+        if pulled.settled != self.judged {
+            let why = format!("#{}: {:?}, not {:?}", self.id, pulled.settled, self.judged);
+            world.breaks(Property::ConfirmedLeavesNothingToSettle, why);
+        }
+        self.check_settled(&mut world);
     }
 
     /// Every round but the last was rejected, and the state and the tip of an answer are those of
@@ -222,12 +290,13 @@ impl Simulated {
                 tip,
                 state,
                 attempts,
-            } => (*attempts, Some((tip, state))),
-            Ended::Pushed {
-                ready,
+            }
+            | Ended::Pushed {
+                tip,
                 state,
                 attempts,
-            } => (*attempts, Some((&ready.attempt.commit_oid, state))),
+                ..
+            } => (*attempts, Some((tip, state))),
             Ended::Contended => (ROUNDS + 1, None),
             _ => return,
         };
@@ -262,6 +331,9 @@ impl Simulated {
 
     /// The publication on record is the one that the remote has shown.
     pub(super) fn check_recorded(&self, world: &mut World, tip: usize, before: &str) {
+        if world.undone == Some(Undone::DigestsBeforePush) {
+            return;
+        }
         let store = &world.stores[self.store];
         let shown = world.published(&world.commits[tip].log);
         let recorded = self.unrecorded || store.meta.published_state.as_ref() == Some(&shown);

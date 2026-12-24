@@ -5,24 +5,31 @@ use std::collections::BTreeMap;
 use std::future::pending;
 
 use beadroll_git::{Oid, TreeEntry};
-use beadroll_store::{PublishedState, SegmentDigest, UncertainPush};
+use beadroll_store::{PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 
 use super::super::ack::{Pruning, prune_unlisted, standing_against};
 use super::super::merge::BoardMergeResult;
 use super::super::protocol::{Effects, LockBudget, RoundTip, SeedStanding, TipSource};
-use super::super::pull::{BoardPublication, ReconciledUncertain, SeededTip};
+use super::super::pull::{BoardPublication, ReconciledUncertain, SeededTip, UncertainResolution};
 use super::world::{
-    Commit, Lock, Log, Property, Shared, Store, Undone, commit_oid, digests, listing, number_of,
-    tree_oid,
+    Commit, Lock, Log, Property, STORES, Shared, Store, Undone, commit_oid, digests, listing,
+    number_of, tree_oid,
 };
 use checks::{Due, End};
 
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Task {
+    Exchange,
+    Pull,
+}
+
 /// One command's effects on its store and the remote. Each waits for its turn, which is where
 /// the schedule lets other commands run, or kills this one.
 pub(super) struct Simulated {
+    task: Task,
     shared: Shared,
     store: usize,
     id: usize,
@@ -42,6 +49,8 @@ pub(super) struct Simulated {
     /// Whether this round has built a tree that the remote already has.
     unchanged: bool,
     unmarked: bool,
+    /// How the earlier push was judged that this round found on record.
+    judged: UncertainResolution,
     /// Whether the remote has been asked, by a fetch or an accepted push.
     asked: bool,
     /// Of the last wait for ws.lock.
@@ -60,8 +69,9 @@ pub(super) struct Simulated {
 }
 
 impl Simulated {
-    pub(super) fn new(shared: Shared, store: usize, id: usize) -> Self {
+    pub(super) fn new(shared: Shared, store: usize, id: usize, task: Task) -> Self {
         Self {
+            task,
             shared,
             store,
             id,
@@ -77,6 +87,7 @@ impl Simulated {
             fetched: None,
             unchanged: false,
             unmarked: false,
+            judged: UncertainResolution::None,
             asked: false,
             budget: LockBudget::Round,
             stuck: Vec::new(),
@@ -119,6 +130,17 @@ impl Effects for Simulated {
         self.shared
             .borrow_mut()
             .say(format!("    warns: {message}"));
+    }
+
+    fn contradicts_record(&mut self, error: &Error) -> bool {
+        matches!(error, Error::ManifestMissing(_))
+    }
+
+    fn still_on_record(&self, error: Error) -> Error {
+        Error::WithHint {
+            source: Box::new(error),
+            hint: "the last publication is still on record".to_owned(),
+        }
     }
 
     async fn marker(&mut self) -> Result<Option<UncertainPush>, Error> {
@@ -190,32 +212,15 @@ impl Effects for Simulated {
         Ok(self.round(TipSource::Fetched, tip))
     }
 
-    /// As `invalidate_after_failed_fetch` does, whose writes pull and rekey share.
-    async fn fetch_failed(&mut self, error: Error) -> Error {
-        self.check_due(&Due::Invalidation(error.clone()));
-        if !self.unmarked && !matches!(error, Error::ManifestMissing(_)) {
-            return self.ended_by(error);
-        }
-        let invalidated = self.invalidate().await.is_ok();
-        if invalidated && !self.unmarked {
-            let _ = self.write("clear dirty", |store| store.dirty = false).await;
-        }
-        if invalidated || !self.unmarked {
-            return self.ended_by(error);
-        }
-        self.ended_by(Error::WithHint {
-            source: Box::new(error),
-            hint: "the last publication is still on record".to_owned(),
-        })
-    }
-
     async fn reconcile(&mut self, tip: &Oid) -> Result<ReconciledUncertain, Error> {
         self.git("reconcile").await?;
         let world = self.shared.borrow();
         let marker = world.stores[self.store].marker.as_ref();
-        Ok(marker.map_or(ReconciledUncertain::None, |marker| {
+        let judged = marker.map_or(ReconciledUncertain::None, |marker| {
             world.reconciled(marker, tip)
-        }))
+        });
+        self.judged = judged.summary();
+        Ok(judged)
     }
 
     async fn push(&mut self, attempt: &UncertainPush) -> BoardPushResult {
@@ -265,6 +270,7 @@ impl Effects for Simulated {
     }
 
     async fn lock(&mut self, budget: LockBudget) -> Result<Lock, Error> {
+        self.check_invalidates(budget);
         let taken = self.try_lock(budget).await;
         taken.map_err(|error| self.failed_under(budget, error))
     }
@@ -317,16 +323,32 @@ impl Effects for Simulated {
         })
     }
 
-    async fn record(&mut self, lock: &Lock, published: &PublishedState) -> Result<(), Error> {
+    async fn record(&mut self, lock: &Lock, published: PublishedState) -> Result<(), Error> {
         let records = lock.budget == LockBudget::Cleanup || !self.undone(Undone::DigestsBeforePush);
         self.write_under(lock, "record publication", |store| {
             if records {
-                store.meta.published_state = Some(published.clone());
+                store.meta.published_state = Some(published);
             }
         })
         .await?;
         self.recorded = true;
         self.still_dirty = false;
+        Ok(())
+    }
+
+    async fn record_nothing(&mut self, lock: &Lock) -> Result<(), Error> {
+        let empty = self.shared.borrow().published(&[0; STORES]);
+        self.write_under(lock, "record no publication", |store| {
+            store.meta.published_state = Some(empty);
+        })
+        .await?;
+        self.recorded = true;
+        if let Due::Invalidation(error) = self.due.clone() {
+            self.due = match self.unmarked {
+                true => Due::fails(error),
+                false => Due::Unmark(error),
+            };
+        }
         Ok(())
     }
 
@@ -338,6 +360,9 @@ impl Effects for Simulated {
         }
         let clear = |store: &mut Store| store.dirty = false;
         self.still_dirty = dirty && self.write("clear dirty", clear).await.is_err();
+        if let Due::Unmark(error) = self.due.clone() {
+            self.due = Due::fails(error);
+        }
     }
 
     async fn build(&mut self, _lock: &Lock, tip: &Oid) -> Result<BoardBuiltTree, Error> {
@@ -375,7 +400,9 @@ impl Effects for Simulated {
         if self.shared.borrow_mut().fault("invalid-board", 60) {
             return Err(self.ended_by(Error::Validation("simulated".to_owned())));
         }
-        if self.unchanged {
+        if self.task == Task::Pull {
+            self.due = Due::Answer(End::Unchanged);
+        } else if self.unchanged {
             // A seed may be out of date, so only a fetch confirms that nothing is left to push.
             self.due = match fetched {
                 true => Due::Answer(End::Unchanged),
@@ -392,7 +419,7 @@ impl Effects for Simulated {
         tip: &Oid,
         tree: &Oid,
         digests: BTreeMap<String, SegmentDigest>,
-        merged: &BoardMergeResult,
+        _remote_lines: &BTreeMap<String, usize>,
     ) -> Result<(UncertainPush, i64), Error> {
         self.git("commit").await?;
         let mut world = self.shared.borrow_mut();
@@ -407,7 +434,7 @@ impl Effects for Simulated {
             fetched_tip: Some(tip.clone()),
             commit_oid: commit_oid(world.commits.len() - 1),
             commit_published: PublishedState {
-                pin: merged.published_state.pin.clone(),
+                pin: PublishedPin::from_binding(&world.binding),
                 segments: digests,
             },
         };

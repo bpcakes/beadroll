@@ -95,7 +95,7 @@ pub struct BoardEmitOutcome<T> {
 /// fetch after successful endpoint validation; never swallow endpoint-validation timeouts,
 /// cancellations, deadline expirations, lock busyness, manifest/workspace mismatches, or forks.
 #[cfg(test)]
-pub(super) fn is_pre_write_pull_fallback(error: &Error) -> bool {
+pub(crate) fn is_pre_write_pull_fallback(error: &Error) -> bool {
     is_pre_write_pull_fallback_inner(error)
 }
 

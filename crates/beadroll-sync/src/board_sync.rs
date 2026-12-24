@@ -4,6 +4,7 @@ mod init;
 mod join;
 pub(crate) mod local;
 pub(crate) mod merge;
+mod on_store;
 pub(crate) mod probe;
 mod protocol;
 pub(crate) mod pull;
