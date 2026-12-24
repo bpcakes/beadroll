@@ -47,7 +47,7 @@ impl End {
     fn of(ended: &Ended<Log>) -> Self {
         match ended {
             Ended::Unchanged { .. } => Self::Unchanged,
-            Ended::Pushed { ready, .. } => Self::Pushed(ready.pushed),
+            Ended::Pushed { pushed, .. } => Self::Pushed(*pushed),
             Ended::Failed { error, publication } => Self::Failed(error.clone(), *publication),
             Ended::Refused(message) => Self::Refused(message.clone()),
             Ended::Uncertain(message) => Self::Uncertain(message.clone()),
@@ -282,12 +282,13 @@ impl Simulated {
                 tip,
                 state,
                 attempts,
-            } => (*attempts, Some((tip, state))),
-            Ended::Pushed {
-                ready,
+            }
+            | Ended::Pushed {
+                tip,
                 state,
                 attempts,
-            } => (*attempts, Some((&ready.attempt.commit_oid, state))),
+                ..
+            } => (*attempts, Some((tip, state))),
             Ended::Contended => (ROUNDS + 1, None),
             _ => return,
         };

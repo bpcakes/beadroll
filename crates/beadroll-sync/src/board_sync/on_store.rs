@@ -240,11 +240,11 @@ where
     async fn record(
         &mut self,
         lock: &BoardWsLock<'a>,
-        published: &PublishedState,
+        published: PublishedState,
     ) -> Result<(), Error> {
         let meta = BoardMeta {
             last_sync: Some(self.store.workspace().settings.clock.real_utc_stamp()),
-            published_state: Some(published.clone()),
+            published_state: Some(published),
         };
         Ok(lock.write_meta(&meta)?)
     }
@@ -280,10 +280,10 @@ where
         tip: &Oid,
         tree: &Oid,
         digests: BTreeMap<String, SegmentDigest>,
-        merged: &BoardMergeResult,
+        remote_lines: &BTreeMap<String, usize>,
     ) -> Result<(UncertainPush, i64), Error> {
         let (ws, memo) = (lock.workspace(), self.remote.memo());
-        let pushed = count_newly_pushed_lines(ws, memo, &digests, &merged.remote_lines)?;
+        let pushed = count_newly_pushed_lines(ws, memo, &digests, remote_lines)?;
         let attempt = UncertainPush {
             binding_epoch: self.binding.binding_epoch,
             endpoint: self.binding.endpoint.clone(),
