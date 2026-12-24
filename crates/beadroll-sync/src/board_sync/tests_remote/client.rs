@@ -3,7 +3,7 @@
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::BoardManifest;
+use beadroll_core::board::{BoardManifest, DEFAULT_BOARD_REF};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{Deadline, ObjectFormat, ObjectKind, Oid, REGULAR_BLOB, TreeEntry, object_id};
@@ -24,7 +24,7 @@ use super::server::{
 use crate::error::Error;
 use crate::link::SyncDirection;
 
-/// Boards on one server. What a command fetched stays here for as long as the command runs.
+/// A server with one board. What a command fetched stays here for as long as the command runs.
 pub(super) struct ByServer {
     server: RefCell<Server>,
     brought: RefCell<Contents>,
@@ -75,6 +75,7 @@ impl Transport for ByServer {
     ) -> Result<Found, Error> {
         let server = self.request(None)?;
         let ref_name = address.ref_name;
+        assert_eq!(ref_name, DEFAULT_BOARD_REF, "the server has one board");
         match (sought, &server.published) {
             (Sought::Board | Sought::BoundBoard(_), None) => {
                 let missing = format!("{ref_name} does not exist on {SHOWN}");
@@ -83,6 +84,10 @@ impl Transport for ByServer {
             (Sought::Vacancy(_), Some(_)) => {
                 let taken = format!("{ref_name} already exists on {SHOWN}");
                 return Err(Error::Validation(taken));
+            }
+            (Sought::Vacancy(Some(asked)), None) if asked != server.format => {
+                let other = format!("{SHOWN} uses {} object format, not {asked}", server.format);
+                return Err(Error::Store(beadroll_store::Error::Config(other)));
             }
             (Sought::Board | Sought::BoundBoard(_), Some(_)) | (Sought::Vacancy(_), None) => {}
         }
@@ -97,6 +102,7 @@ impl Transport for ByServer {
         &'a self,
         spec: StagedBoard<'a>,
     ) -> Result<Box<dyn BoardRemote + 'a>, Error> {
+        assert_eq!(spec.object_format, self.server().format);
         Ok(Box::new(ServerRemote::new(
             self,
             spec.ws,

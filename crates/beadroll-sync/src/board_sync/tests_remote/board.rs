@@ -39,7 +39,7 @@ pub(super) enum Place {
 }
 
 impl Place {
-    fn transport(&self) -> &dyn Transport {
+    pub(super) fn transport(&self) -> &dyn Transport {
         match self {
             Self::Git(_) => &Git,
             Self::Server(server) => server.as_ref(),
@@ -158,7 +158,11 @@ impl Published {
     }
 
     pub(super) fn make(&mut self, store: usize) -> Answered {
-        self.make_with(store, None)
+        self.make_with(store, None, None)
+    }
+
+    pub(super) fn make_in(&mut self, store: usize, format: ObjectFormat) -> Answered {
+        self.make_with(store, Some(format), None)
     }
 
     /// Makes a board, but does not hear that it is there.
@@ -166,16 +170,23 @@ impl Published {
         if let Place::Server(server) = &self.place {
             server.server().fate = Fate::AnswerLost;
         }
-        let answered = self.make_with(store, Some("push.reply=fail-reply"));
+        let answered = self.make_with(store, None, Some("push.reply=fail-reply"));
         if let Place::Server(server) = &self.place {
             server.server().fate = Fate::Judged;
         }
         answered
     }
 
-    fn make_with(&mut self, store: usize, failpoints: Option<&str>) -> Answered {
-        let (remote, cwd) = (&self.setup.remote, &self.setup.checkout);
-        let request = default_init_req(remote, cwd);
+    fn make_with(
+        &mut self,
+        store: usize,
+        object_format: Option<ObjectFormat>,
+        failpoints: Option<&str>,
+    ) -> Answered {
+        let request = BoardInitRequest {
+            object_format,
+            ..default_init_req(&self.setup.remote, &self.setup.checkout)
+        };
         let settings = self.settings(store, failpoints);
         match init_board_by(self.place.transport(), settings, request) {
             Ok(made) => {

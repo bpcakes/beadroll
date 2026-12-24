@@ -1,9 +1,11 @@
 //! The steps that boards take over git and over a server.
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
+use beadroll_git::Oid;
 use beadroll_test_support::git_command;
 
-use super::super::tests_support::remote_tip;
+use super::super::init::init_board_by;
+use super::super::tests_support::{TestDir, default_init_req, detached_settings, remote_tip};
 use super::board::{Answered, Place, Published, over_a_server, over_git};
 use super::left::Left;
 use super::server::Fate;
@@ -24,6 +26,11 @@ pub(super) enum Step {
     /// The connection is lost between the fetch and the publication.
     CutOff(usize),
     Delete,
+    /// Another board is made where this one was.
+    ReplacedByAnother,
+    /// The same, between the fetch and the publication of a store.
+    ReplacedMeanwhile(usize),
+    /// Brings back what was deleted or replaced by another board.
     Restore,
     RollBack,
     /// The store is forgotten, if that is safe, and another one joins in its place.
@@ -36,6 +43,26 @@ impl Published {
         let mut git = git_command();
         git.arg("--git-dir").arg(&self.setup.remote);
         assert!(git.arg("update-ref").args(args).status().unwrap().success());
+    }
+
+    fn delete(&self) -> Option<Oid> {
+        match &self.place {
+            Place::Git(remote) => {
+                let tip = remote_tip(remote, DEFAULT_BOARD_REF);
+                self.point_ref(&["-d", DEFAULT_BOARD_REF]);
+                tip
+            }
+            Place::Server(server) => server.server().delete(),
+        }
+    }
+
+    fn replace_by_another(&self) -> Option<Oid> {
+        let deleted = self.delete();
+        let (home, checkout) = (TestDir::new(), &self.setup.checkout);
+        let settings = detached_settings(home.path(), checkout, None);
+        let request = default_init_req(&self.setup.remote, checkout);
+        init_board_by(self.place.transport(), settings, request).unwrap();
+        deleted
     }
 
     /// Answers with every answer that was given on the way.
@@ -79,15 +106,21 @@ impl Published {
             Step::Rejoin(store) => return self.rejoin(store),
             Step::Rebind(store) => return vec![self.rebind(store)],
             Step::Delete => {
-                let deleted = match &self.place {
-                    Place::Git(remote) => {
-                        let tip = remote_tip(remote, DEFAULT_BOARD_REF);
-                        self.point_ref(&["-d", DEFAULT_BOARD_REF]);
-                        tip
-                    }
-                    Place::Server(server) => server.server().delete(),
-                };
-                self.deleted = deleted.or(self.deleted.take());
+                let deleted = self.delete();
+                self.deleted = self.deleted.take().or(deleted);
+            }
+            Step::ReplacedByAnother => {
+                let deleted = self.replace_by_another();
+                self.deleted = self.deleted.take().or(deleted);
+            }
+            Step::ReplacedMeanwhile(store) => {
+                self.append(store);
+                let mut deleted = None;
+                let answered = self.exchange(&self.stores[store], None, || {
+                    deleted = deleted.take().or_else(|| self.replace_by_another());
+                });
+                self.deleted = self.deleted.take().or(deleted);
+                return vec![answered];
             }
             Step::Restore => {
                 let Some(tip) = self.deleted.take() else {
@@ -119,6 +152,11 @@ fn taken(mut board: Published, steps: &[Step]) -> Vec<(Vec<Answered>, Left)> {
 }
 
 pub(super) fn agree_on(steps: &[Step]) -> Left {
+    agreed(steps).pop().unwrap().1
+}
+
+/// The answers of each step, and what it left.
+pub(super) fn agreed(steps: &[Step]) -> Vec<(Vec<Answered>, Left)> {
     let (git, server) = std::thread::scope(|threads| {
         let server = threads.spawn(|| taken(over_a_server(), steps));
         let git = taken(over_git(), steps);
@@ -127,5 +165,5 @@ pub(super) fn agree_on(steps: &[Step]) -> Left {
     for (at, (over_server, over_git)) in server.iter().zip(&git).enumerate() {
         assert_eq!(over_server, over_git, "after {:?}", &steps[..=at]);
     }
-    git.into_iter().next_back().unwrap().1
+    git
 }
