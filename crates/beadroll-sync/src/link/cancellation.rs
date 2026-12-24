@@ -292,9 +292,10 @@ fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
     let (actor, signature) = command_request("t1", &format!("claim {key}"));
     let (result, ()) = alongside(
         || {
-            crate::coordinated_until_answered::<(), Error>(
+            crate::coordinated::<(), Error>(
                 &ws,
                 &actor,
+                crate::NetworkMode::Online,
                 None,
                 &signature,
                 |tx, mode| {

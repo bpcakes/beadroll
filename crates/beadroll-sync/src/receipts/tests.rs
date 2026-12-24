@@ -130,7 +130,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
         assert!(receipt.exists(), "receipt must remain after {bad:?}");
     }
 
-    // Restoring a valid attempt keeps the receipt under KeepRecognized until retired.
+    // Restoring a valid attempt keeps the receipt until it is retired.
     std::fs::write(&attempt, valid_claim_attempt(accepted_id)).unwrap();
     let recognized = recognize(&ws, &actor, &signature);
     let kept = recognized.finish().expect("valid attempt");
@@ -138,7 +138,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
     assert_eq!(kept.events()[0].issue.to_string(), id(1));
     assert!(
         receipt.exists(),
-        "KeepRecognized must keep receipt until caller retires"
+        "the receipt must stay until the caller retires it"
     );
     kept.retire().expect("caller retires receipt");
     assert!(!receipt.exists());

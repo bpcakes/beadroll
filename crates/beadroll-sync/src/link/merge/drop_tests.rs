@@ -14,7 +14,7 @@ use beadroll_test_support::{Gate, Sandbox, alongside, built_bead, events, json};
 use super::tests::fixture;
 use crate::testing::{command_request, origin_link};
 use crate::tx::{DropProbe, with_lock_deferred, with_lock_keeping};
-use crate::{Error, Mode, NetworkMode, coordinated_for_answer, synchronise};
+use crate::{Error, Mode, NetworkMode, coordinated, synchronise};
 
 struct Observation {
     lock: PathBuf,
@@ -169,7 +169,7 @@ fn failed_sync_destroys_its_unused_merge_after_unlocking() {
 fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     let (_sandbox, ws) = fixture("ownership.after-confirm=error(IO)");
     let (actor, signature) = command_request("merge-drop", "claim");
-    let result = coordinated_for_answer(
+    let result = coordinated(
         &ws,
         &actor,
         NetworkMode::Online,
@@ -186,7 +186,7 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
     assert_eq!(pending_files(&ws).unwrap().len(), 1);
     let (result, states) = observe(&ws, || {
-        coordinated_for_answer(
+        coordinated(
             &ws,
             &actor,
             NetworkMode::Online,
@@ -238,7 +238,7 @@ fn observed_start(
     let ((result, states), met) = alongside(
         || {
             observe(ws, || {
-                coordinated_for_answer(
+                coordinated(
                     ws,
                     &actor,
                     NetworkMode::Online,

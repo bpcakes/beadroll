@@ -18,7 +18,7 @@ use crate::PublishMode;
 use crate::error::Error;
 use crate::link::{Link, Merged, PublishFailure};
 use crate::receipts::{
-    self, Accepted, AttemptEvent, ReceiptFiles, Receipts, RecognizedRetry, read_validated_attempt,
+    self, Accepted, AttemptEvent, ReceiptFiles, RecognizedRetry, read_validated_attempt,
 };
 use crate::synchronise::{pause, refused, refused_attempt};
 use crate::tx::{Deferred, DeferredGuard, PreparedWrite, Spent, SweptPending, Tx};
@@ -43,7 +43,6 @@ pub(super) struct OnTracker<'w, B> {
     pub(super) actor: &'w Actor,
     pub(super) named: Option<&'w OsStr>,
     pub(super) signature: &'w str,
-    pub(super) receipts: Receipts,
     pub(super) build: B,
     /// How much the remote had of each journal file when it was last fetched.
     pub(super) fetched: HashMap<String, usize>,
@@ -64,10 +63,6 @@ where
     type Receipts = ReceiptFiles;
     type Retry = RecognizedRetry;
     type Accepted = Accepted;
-
-    fn keeps_receipts(&self) -> Receipts {
-        self.receipts
-    }
 
     fn is_accepted(&self, attempt: &AttemptFiles) -> bool {
         attempt.confirmed()
@@ -283,14 +278,6 @@ where
         attempt: &AttemptFiles,
     ) -> Result<(), Error> {
         Ok(remove(&attempt.pending)?)
-    }
-
-    async fn remove_receipt(
-        &mut self,
-        _lock: &Held<'w>,
-        attempt: AttemptFiles,
-    ) -> Result<(), Error> {
-        Ok(remove(&attempt.receipt)?)
     }
 
     async fn note_fetched(&mut self, _lock: &Held<'w>) {

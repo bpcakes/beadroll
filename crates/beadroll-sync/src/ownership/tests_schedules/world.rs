@@ -12,7 +12,6 @@ use beadroll_test_support::events::{Event, claim_data, creation, ordered_id};
 use beadroll_test_support::json;
 
 use crate::error::Error;
-use crate::receipts::Receipts;
 use crate::testing::tape::Tape;
 
 pub(super) const MACHINES: usize = 3;
@@ -30,15 +29,16 @@ pub(super) enum Property {
     PushIsOnRecord,
     DecidesOnceSettled,
     PublishesOnWhatItFetched,
+    PublishesATracker,
     AnswersWithWhatWasAccepted,
     AnswersOnceNothingCanLand,
-    AcceptedIsAnswered,
     AnswersWithWhatFailed,
     StopsWhenItFails,
     CommentIsWritten,
     KeepsReceiptsUntilAnswered,
     AnsweredLeavesNoFiles,
     LeavesOnlyWhatMayLand,
+    UnansweredIsOnRecord,
     NotesOnlyWhatIsPublished,
     NotesWhatItLearned,
     WaitsWithoutTheLock,
@@ -51,7 +51,10 @@ pub(super) enum Property {
 impl Property {
     /// Whether it is a means to the others. An undone protection has to show its harm instead.
     fn is_means(self) -> bool {
-        matches!(self, Self::PushIsOnRecord | Self::DecidesOnceSettled)
+        matches!(
+            self,
+            Self::PushIsOnRecord | Self::DecidesOnceSettled | Self::UnansweredIsOnRecord
+        )
     }
 }
 
@@ -79,11 +82,18 @@ pub(super) enum Verb {
     Comment,
 }
 
+/// How a command was asked for. Two may do the same and still not be the same command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wording {
+    ByName,
+    Otherwise,
+}
+
 /// What tells a repeated command from another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Request {
     pub(super) verb: Verb,
-    pub(super) receipts: Receipts,
+    pub(super) wording: Wording,
 }
 
 pub(super) struct Attempt {
@@ -176,7 +186,8 @@ pub(super) struct World {
     pub(super) tip: Option<usize>,
     pub(super) flying: Vec<Flying>,
     pub(super) stores: [Store; MACHINES],
-    /// The attempts of each actor that no answer has told it of, and that were not given up.
+    /// The attempts of each actor that no answer has told it of, whatever became of their files.
+    /// Those given up are not among them, nor those before a later command that succeeded.
     pub(super) unanswered: [BTreeSet<EventId>; ACTORS.len()],
     /// Whether the remote has just accepted the attempt of the command that the actor runs.
     pub(super) granted: [bool; ACTORS.len()],
@@ -425,6 +436,15 @@ impl World {
         if let Some(push) = unrecorded {
             let why = format!("store {} forgot {:?}", push.store, push.attempt);
             self.breaks(Property::PushIsOnRecord, why);
+        }
+        let unknown = (0..ACTORS.len()).find_map(|actor| {
+            let receipts = &self.stores[ACTORS[actor]].receipts;
+            let mut owed = self.unanswered[actor].iter();
+            owed.find(|id| self.published(**id) && !receipts.contains(id))
+        });
+        if let Some(attempt) = unknown {
+            let why = format!("{attempt} was accepted, but only its command knows of it");
+            self.breaks(Property::UnansweredIsOnRecord, why);
         }
         let remote = self.tree_at(self.tip);
         let ahead = self

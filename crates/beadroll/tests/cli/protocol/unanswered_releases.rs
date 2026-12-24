@@ -7,7 +7,8 @@ use beadroll_test_support::{
 };
 
 use crate::fixtures::{
-    crash_after_confirm, crash_after_push, pending_attempts as pending, remote_kinds,
+    crash_after_confirm, crash_after_push, pending_attempts as pending, pending_receipts,
+    remote_kinds,
 };
 
 fn claimed_target(name: &str, make: fn(&Sandbox, &str) -> Machine) -> PublishedPair {
@@ -118,4 +119,41 @@ fn a_claim_that_is_repeated_and_recognized_outlives_a_release_still_on_its_way()
     assert!(a.show(&key).get("claim").is_some(), "it said Claimed");
     assert!(b.show(&key).get("claim").is_some());
     assert_eq!(pending(&a), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_command_that_dies_after_its_acceptance_is_answered_for_when_it_is_repeated() {
+    let pair = claimed_target("untold", crate::this_build);
+    let PublishedPair { a, b, key, .. } = pair;
+    let closed = a.create("to be claimed and closed at once");
+    let release = ["release", key.as_str()];
+    let close = ["update", &closed, "--claim", "--status", "closed"];
+    for command in [&release[..], &close] {
+        // The last that a command writes before it answers.
+        let noting = a.cmd(command).failpoints("atomic-write:meta.json=exit(97)");
+        noting.run().assert_exit(97);
+        a.run_json(command).assert_ok();
+        assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new(), "{command:?}");
+    }
+    assert_released(&a, &b, &key);
+    assert_eq!(b.show(&closed)["status"].as_str(), Some("closed"));
+}
+
+#[test]
+fn a_repeated_claim_leaves_what_was_sent_to_another_remote_to_be_answered_for() {
+    let PublishedPair {
+        sandbox, a, key, ..
+    } = claimed_target("elsewhere", crate::this_build);
+    let mirror = sandbox.bare("mirror.git");
+    let mirror = mirror.to_str().unwrap();
+    let other = a.create("claimed by another thread");
+    crash_after_confirm(a.cmd(["claim", &other]).thread("t-2"));
+    a.sync();
+    assert_eq!(pending(&a), Vec::<PathBuf>::new());
+    let release = ["release", &key, "--remote", mirror];
+    crash_after_push(&a, &release);
+
+    let claimed = a.cmd(["claim", &other]).thread("t-2").run();
+    claimed.assert_ok();
+    a.run_json(release).assert_ok();
 }

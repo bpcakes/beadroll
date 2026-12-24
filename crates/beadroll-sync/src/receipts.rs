@@ -105,12 +105,6 @@ impl ReceiptFiles {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Receipts {
-    KeepRecognized,
-    UntilAnswered,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptDep {
     pub to: EventId,

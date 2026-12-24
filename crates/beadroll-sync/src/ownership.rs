@@ -13,7 +13,7 @@ use crate::NetworkMode;
 use crate::effects::{completed, suspended};
 use crate::error::Error;
 use crate::link::Link;
-use crate::receipts::{Accepted, Receipts};
+use crate::receipts::Accepted;
 use crate::synchronise::{Rebuild, conflict_detail};
 use crate::tx::{Tx, WriteResult, locked, with_lock_deferred, writing, writing_state};
 
@@ -42,7 +42,9 @@ impl Mode {
     }
 }
 
-pub fn coordinated_for_answer<T, E: From<Error>>(
+/// Runs a command that may change ownership, which the remote decides on. Whatever it accepted
+/// comes with its receipt, which the caller retires once it has given the answer.
+pub fn coordinated<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
     network_mode: NetworkMode,
@@ -50,11 +52,11 @@ pub fn coordinated_for_answer<T, E: From<Error>>(
     signature: &str,
     build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
 ) -> Result<Coordinated<T>, E> {
-    let policy = (Receipts::KeepRecognized, WriteResult::DiscardState);
-    coordinate(ws, actor, network_mode, remote, signature, policy, build).map(|(done, _)| done)
+    let local = WriteResult::DiscardState;
+    coordinate(ws, actor, network_mode, remote, signature, local, build).map(|(done, _)| done)
 }
 
-pub fn coordinated_for_answer_with_state<T, E: From<Error>>(
+pub fn coordinated_with_state<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
     network_mode: NetworkMode,
@@ -62,32 +64,8 @@ pub fn coordinated_for_answer_with_state<T, E: From<Error>>(
     signature: &str,
     build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
 ) -> Result<(Coordinated<T>, Option<State>), E> {
-    let policy = (Receipts::KeepRecognized, WriteResult::KeepState);
-    coordinate(ws, actor, network_mode, remote, signature, policy, build)
-}
-
-pub fn coordinated_until_answered<T, E: From<Error>>(
-    ws: &Workspace,
-    actor: &Actor,
-    remote: Option<&OsStr>,
-    signature: &str,
-    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
-) -> Result<Coordinated<T>, E> {
-    let policy = (Receipts::UntilAnswered, WriteResult::DiscardState);
-    let online = NetworkMode::Online;
-    coordinate(ws, actor, online, remote, signature, policy, build).map(|(done, _)| done)
-}
-
-pub fn coordinated_until_answered_with_state<T, E: From<Error>>(
-    ws: &Workspace,
-    actor: &Actor,
-    remote: Option<&OsStr>,
-    signature: &str,
-    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
-) -> Result<(Coordinated<T>, Option<State>), E> {
-    let policy = (Receipts::UntilAnswered, WriteResult::KeepState);
-    let online = NetworkMode::Online;
-    coordinate(ws, actor, online, remote, signature, policy, build)
+    let local = WriteResult::KeepState;
+    coordinate(ws, actor, network_mode, remote, signature, local, build)
 }
 
 // A preview may fetch but must never fence an in-flight push or retire an unanswered receipt.
@@ -135,7 +113,7 @@ fn coordinate<T, E: From<Error>>(
     network_mode: NetworkMode,
     named: Option<&OsStr>,
     signature: &str,
-    (receipts, local): (Receipts, WriteResult),
+    local: WriteResult,
     mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
 ) -> Result<(Coordinated<T>, Option<State>), E> {
     let remote = match connection(ws, network_mode, named).map_err(E::from)? {
@@ -151,7 +129,6 @@ fn coordinate<T, E: From<Error>>(
         actor,
         named,
         signature,
-        receipts,
         build,
         fetched: HashMap::new(),
     };

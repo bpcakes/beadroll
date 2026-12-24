@@ -5,7 +5,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{view_after_write, view_written_selecting};
-use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered_with_state};
+use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_with_state};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{
@@ -102,9 +102,10 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
     let signature = command_signature(ctx.actor, &own.asked, None);
     let mut previous = None;
     let mut lost = Vec::new();
-    let (done, written) = coordinated_until_answered_with_state(
+    let (done, written) = coordinated_with_state(
         ctx.ws,
         ctx.actor,
+        NetworkMode::Online,
         own.remote.as_deref(),
         &signature,
         |tx, mode| {

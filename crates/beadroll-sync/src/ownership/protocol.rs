@@ -9,7 +9,6 @@ use beadroll_git::{Oid, PushOutcome};
 
 use crate::error::Error;
 use crate::link::PublishFailure;
-use crate::receipts::Receipts;
 use crate::synchronise::{ROUNDS, Rebuild};
 
 /// Why a command ended without an answer.
@@ -39,9 +38,9 @@ pub(super) enum Settlement<E: Effects + ?Sized> {
 }
 
 pub(super) enum Done<E: Effects + ?Sized> {
-    /// Nothing is left of the attempt, if there was one.
+    /// There was nothing to attempt.
     Built(E::Answer),
-    /// The receipt stays until the answer has been given.
+    /// The receipt stays until the answer has been given, or nothing would know the command again.
     Confirmed {
         answer: E::Answer,
         events: E::Events,
@@ -67,7 +66,6 @@ pub(super) trait Effects {
     type Retry;
     type Accepted;
 
-    fn keeps_receipts(&self) -> Receipts;
     fn is_accepted(&self, attempt: &Self::Attempt) -> bool;
     fn is_empty(&self, swept: &Self::Swept) -> bool;
     fn changes_ownership(&self, change: &Self::Change<'_>) -> bool;
@@ -149,11 +147,6 @@ pub(super) trait Effects {
         lock: &Self::Lock,
         attempt: &Self::Attempt,
     ) -> Result<(), Error>;
-    async fn remove_receipt(
-        &mut self,
-        lock: &Self::Lock,
-        attempt: Self::Attempt,
-    ) -> Result<(), Error>;
 
     /// Notes what the remote is known to have. No answer depends on these, so none can fail.
     async fn note_fetched(&mut self, lock: &Self::Lock);
@@ -202,7 +195,7 @@ pub(super) async fn coordinate<E: Effects>(on: &mut E) -> Result<Done<E>, Stoppe
             Ok(Round::Landed(landed)) => {
                 let events = on.read_accepted(&landed.attempt).await?;
                 let lock = on.lock().await?;
-                return Ok(retire(on, &lock, landed, Some(events)).await?);
+                return Ok(retire(on, &lock, landed, events).await?);
             }
             Ok(Round::Recognized(retry)) => {
                 let ReadRetry { accepted, obsolete } = on.read_retry(retry).await?;
@@ -282,10 +275,7 @@ async fn accepted<E: Effects>(
     attempted: Attempted<E>,
 ) -> Result<Round<E>, Error> {
     on.confirm(lock, change).await?;
-    let events = match on.keeps_receipts() {
-        Receipts::KeepRecognized => None,
-        Receipts::UntilAnswered => Some(on.events(change, &attempted.attempt)?),
-    };
+    let events = on.events(change, &attempted.attempt)?;
     let done = retire(on, lock, attempted, events).await?;
     on.note_published(lock).await;
     Ok(Round::Done(done))
@@ -303,10 +293,7 @@ async fn settle<E: Effects>(
     if let Some(landed) = uncertain.take_if(|uncertain| on.is_accepted(&uncertain.attempt)) {
         on.note_accepted(lock, merged).await;
         on.drop_accepted_pending(lock, merged).await?;
-        return Ok(Settled::Ended(match on.keeps_receipts() {
-            Receipts::KeepRecognized => Round::Done(retire(on, lock, landed, None).await?),
-            Receipts::UntilAnswered => Round::Landed(landed),
-        }));
+        return Ok(Settled::Ended(Round::Landed(landed)));
     }
     let settled = match on.settle_receipts(lock, merged).await {
         Ok(Settlement::Accepted(retry)) => {
@@ -334,7 +321,11 @@ async fn settle<E: Effects>(
         match on.fence(lock, tip, merged).await? {
             PushOutcome::Ok => {
                 on.note_published(lock).await;
-                on.drop_swept(lock, swept).await?;
+                // The fence settles only what was sent to this remote, and the files do not tell
+                // where that was. A command that repeats an answer can leave them all alone.
+                if matches!(settled, Settled::Clear { .. }) {
+                    on.drop_swept(lock, swept).await?;
+                }
             }
             PushOutcome::Rejected => return Ok(Settled::Ended(Round::Again)),
             PushOutcome::Refused => return Err(on.refused()),
@@ -350,7 +341,7 @@ async fn retire<E: Effects>(
     on: &mut E,
     lock: &E::Lock,
     attempted: Attempted<E>,
-    events: Option<E::Events>,
+    events: E::Events,
 ) -> Result<Done<E>, Error> {
     let Attempted {
         attempt,
@@ -359,15 +350,9 @@ async fn retire<E: Effects>(
     } = attempted;
     on.remove_pending(lock, &attempt).await?;
     on.retire(lock, superseded).await?;
-    Ok(match events {
-        Some(events) => Done::Confirmed {
-            answer,
-            events,
-            attempt,
-        },
-        None => {
-            on.remove_receipt(lock, attempt).await?;
-            Done::Built(answer)
-        }
+    Ok(Done::Confirmed {
+        answer,
+        events,
+        attempt,
     })
 }

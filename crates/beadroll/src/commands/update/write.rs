@@ -2,9 +2,7 @@ use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
 use beadroll_core::state::State;
-use beadroll_sync::{
-    Accepted, Coordinated, Mode, coordinated_for_answer_with_state, writing_state,
-};
+use beadroll_sync::{Accepted, Coordinated, Mode, coordinated_with_state, writing_state};
 
 use super::super::ownership::{ClaimStep, claim_note, command_signature};
 use super::super::publish::TrackedEmit;
@@ -24,7 +22,7 @@ pub(super) enum CoordinatedSync {
 }
 
 pub(super) enum WrittenTargets {
-    Built(Vec<EventId>),
+    Built(Vec<EventId>, Option<Accepted>),
     Recognized(Accepted),
 }
 
@@ -60,7 +58,7 @@ pub(super) fn write_update(
             .with("status", status.map(str::to_owned))
             .into_value();
         let signature = command_signature(ctx.actor, &args.asked, Some(&request));
-        let (done, written) = coordinated_for_answer_with_state(
+        let (done, written) = coordinated_with_state(
             ctx.ws,
             ctx.actor,
             args.network,
@@ -92,25 +90,27 @@ pub(super) fn write_update(
         } else {
             CoordinatedSync::Synced
         };
-        let (ended, tracked, status_changed, targets) = match done {
-            Coordinated::Built { answer, .. } => (
-                answer.ended,
-                answer.tracked,
-                answer.status_changed,
-                WrittenTargets::Built(answer.resolved),
-            ),
-            Coordinated::Recognized(accepted) | Coordinated::Confirmed { accepted, .. } => (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                WrittenTargets::Recognized(accepted),
-            ),
+        let (answer, accepted) = match done {
+            Coordinated::Built { answer, .. } => (answer, None),
+            Coordinated::Confirmed { answer, accepted } => (answer, Some(accepted)),
+            Coordinated::Recognized(accepted) => {
+                return Ok(WrittenUpdate {
+                    ended: Vec::new(),
+                    tracked: Vec::new(),
+                    status_changed: Vec::new(),
+                    targets: WrittenTargets::Recognized(accepted),
+                    written,
+                    notes,
+                    check_held,
+                    coordinated,
+                });
+            }
         };
         return Ok(WrittenUpdate {
-            ended,
-            tracked,
-            status_changed,
-            targets,
+            ended: answer.ended,
+            tracked: answer.tracked,
+            status_changed: answer.status_changed,
+            targets: WrittenTargets::Built(answer.resolved, accepted),
             written,
             notes,
             check_held,
@@ -125,7 +125,7 @@ pub(super) fn write_update(
         ended: done.ended,
         tracked: done.tracked,
         status_changed: done.status_changed,
-        targets: WrittenTargets::Built(done.resolved),
+        targets: WrittenTargets::Built(done.resolved, None),
         written,
         notes: Vec::new(),
         check_held: false,

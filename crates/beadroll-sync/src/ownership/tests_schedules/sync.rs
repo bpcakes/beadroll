@@ -6,15 +6,14 @@ use beadroll_git::PushOutcome;
 
 use super::super::protocol::Effects;
 use super::effects::Simulated;
-use super::world::{Request, Shared, Verb};
+use super::world::{Request, Shared, Verb, Wording};
 use crate::error::Error;
 use crate::link::PublishMode;
-use crate::receipts::Receipts;
 use crate::synchronise::{ROUNDS, Rebuild};
 
 const ASKS_NOTHING: Request = Request {
     verb: Verb::Comment,
-    receipts: Receipts::KeepRecognized,
+    wording: Wording::ByName,
 };
 
 pub(super) async fn sync(shared: &Shared, actor: usize, id: usize) -> Result<(), Error> {
@@ -44,6 +43,9 @@ async fn round(on: &mut Simulated) -> Result<PushOutcome, Error> {
     }
     let merged = on.merge_tip(tip).await?;
     on.drop_accepted_pending(&lock, &merged).await?;
+    if tip.is_none() && !on.has_journals() {
+        return Err(on.nothing_published());
+    }
     let swept = on.sweep(&lock).await?;
     let mode = match swept.is_empty() {
         true => PublishMode::IfChanged,

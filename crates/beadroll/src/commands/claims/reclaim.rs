@@ -8,9 +8,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Claim, Issue, State};
 use beadroll_store::{ClaimGitStatus, Label, Settings, replica_id, view_after_write};
-use beadroll_sync::{
-    AttemptEvent, Coordinated, Mode, NetworkMode, coordinated_until_answered, preview_ownership,
-};
+use beadroll_sync::{AttemptEvent, Coordinated, Mode, NetworkMode, coordinated, preview_ownership};
 
 use super::{
     ClaimActivity, ClaimGitView, ClaimPlace, Context, Failure, Line, Reply, Tone, claim_query,
@@ -352,9 +350,10 @@ pub(crate) fn reclaim(ctx: &Context<'_>, args: &ReclaimArgs, now: f64) -> Result
     }
     let signature = command_signature(ctx.actor, &own.asked, None);
     let mut original = None;
-    let done = coordinated_until_answered(
+    let done = coordinated(
         ctx.ws,
         ctx.actor,
+        NetworkMode::Online,
         own.remote.as_deref(),
         &signature,
         |tx, mode| {

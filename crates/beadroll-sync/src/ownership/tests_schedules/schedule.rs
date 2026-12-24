@@ -10,8 +10,7 @@ use std::task::{Context, Waker};
 use super::super::protocol::{Done, Stopped, coordinate};
 use super::effects::Simulated;
 use super::sync::sync;
-use super::world::{ACTORS, Property, Request, Shared, Undone, Verb, World};
-use crate::receipts::Receipts;
+use super::world::{ACTORS, Property, Request, Shared, Undone, Verb, Wording, World};
 use crate::synchronise::ROUNDS;
 use crate::testing::tape::Tape;
 
@@ -43,17 +42,17 @@ enum Kind {
 }
 
 const KINDS: [Kind; 9] = {
-    const fn ownership(verb: Verb, receipts: Receipts) -> Kind {
-        Kind::Ownership(Request { verb, receipts })
+    const fn ownership(verb: Verb, wording: Wording) -> Kind {
+        Kind::Ownership(Request { verb, wording })
     }
     [
-        ownership(Verb::Claim, Receipts::KeepRecognized),
-        ownership(Verb::Claim, Receipts::UntilAnswered),
-        ownership(Verb::Takeover, Receipts::UntilAnswered),
-        ownership(Verb::Takeover, Receipts::KeepRecognized),
-        ownership(Verb::Release, Receipts::KeepRecognized),
-        ownership(Verb::Release, Receipts::UntilAnswered),
-        ownership(Verb::Comment, Receipts::KeepRecognized),
+        ownership(Verb::Claim, Wording::ByName),
+        ownership(Verb::Claim, Wording::Otherwise),
+        ownership(Verb::Takeover, Wording::ByName),
+        ownership(Verb::Takeover, Wording::Otherwise),
+        ownership(Verb::Release, Wording::ByName),
+        ownership(Verb::Release, Wording::Otherwise),
+        ownership(Verb::Comment, Wording::ByName),
         Kind::Sync,
         Kind::Sync,
     ]

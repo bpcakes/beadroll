@@ -10,7 +10,7 @@ use super::super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::world::{ACTORS, Attempt, Lock, Property, Request, Shared, Tree, Undone, Verb, World};
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
-use crate::receipts::{Acceptance, Judged, Receipts, SignatureMatch, judge};
+use crate::receipts::{Acceptance, Judged, SignatureMatch, judge};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -73,8 +73,6 @@ pub(super) struct Simulated {
     pushed: Option<Push>,
     /// The error that the protocol was last given and may not swallow.
     failed: Option<Error>,
-    /// An accepted attempt that has no receipt any more, so only this command knows of it.
-    untold: Option<EventId>,
     /// The receipt of the actor's latest accepted attempt, once this command has removed it.
     let_go: Option<EventId>,
     /// Whether what was published could not be noted.
@@ -99,7 +97,6 @@ impl Simulated {
             rebuilt: false,
             pushed: None,
             failed: None,
-            untold: None,
             let_go: None,
             unnoted: false,
         }
@@ -160,10 +157,6 @@ impl Effects for Simulated {
     type Receipts = Vec<EventId>;
     type Retry = Retry;
     type Accepted = EventId;
-
-    fn keeps_receipts(&self) -> Receipts {
-        self.request.receipts
-    }
 
     fn is_accepted(&self, attempt: &EventId) -> bool {
         let world = self.shared.borrow();
@@ -265,6 +258,7 @@ impl Effects for Simulated {
                 store.receipts.remove(&receipt);
             })
             .await?;
+            // The actor has gone on to another command.
             self.shared.borrow_mut().unanswered[self.actor].remove(&receipt);
         }
         Ok(())
@@ -384,16 +378,6 @@ impl Effects for Simulated {
             store.pending.remove(attempt);
         })
         .await
-    }
-
-    async fn remove_receipt(&mut self, _lock: &Lock, attempt: EventId) -> Result<(), Error> {
-        self.remove("remove a receipt", |store| {
-            store.receipts.remove(&attempt);
-        })
-        .await?;
-        self.shared.borrow_mut().unanswered[self.actor].remove(&attempt);
-        self.untold = Some(attempt);
-        Ok(())
     }
 
     async fn note_fetched(&mut self, _lock: &Lock) {

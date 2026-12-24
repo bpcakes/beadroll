@@ -6,7 +6,7 @@ use std::task::Poll;
 use beadroll_core::id::EventId;
 use beadroll_git::{Oid, PushOutcome};
 
-use super::super::world::{Commit, Flying, Store, Undone};
+use super::super::world::{Commit, Flying, MACHINES, Property, Store, Undone};
 use super::Simulated;
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
@@ -118,6 +118,10 @@ impl Simulated {
         let unchanged = parent.is_some_and(|parent| world.commits[parent].tree == tree);
         if mode == PublishMode::IfChanged && unchanged {
             return Some(Ok(PushOutcome::Ok));
+        }
+        if tree.journals == [0; MACHINES] {
+            let why = format!("#{} publishes a version without a tracker", self.id);
+            world.breaks(Property::PublishesATracker, why);
         }
         let commit = world.commits.len();
         world.commits.push(Commit { parent, tree });

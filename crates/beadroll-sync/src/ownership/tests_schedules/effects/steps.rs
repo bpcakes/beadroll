@@ -6,7 +6,7 @@ use std::rc::Rc;
 use beadroll_core::id::EventId;
 use beadroll_git::PushOutcome;
 
-use super::super::world::{Lock, Tree, Undone, take};
+use super::super::world::{Lock, MACHINES, Tree, Undone, take};
 use super::{Merged, Push, Simulated};
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
@@ -108,6 +108,15 @@ impl Simulated {
         self.read("list pending attempts").await?;
         let world = self.shared.borrow();
         Ok(world.stores[self.store].pending.iter().copied().collect())
+    }
+
+    pub(in super::super) fn has_journals(&self) -> bool {
+        let world = self.shared.borrow();
+        world.stores[self.store].tree.journals != [0; MACHINES]
+    }
+
+    pub(in super::super) fn nothing_published(&mut self) -> Error {
+        self.gives(Error::NotInitialized("simulated".to_owned()))
     }
 
     pub(in super::super) async fn give_up(&mut self, attempt: EventId) -> Result<(), Error> {

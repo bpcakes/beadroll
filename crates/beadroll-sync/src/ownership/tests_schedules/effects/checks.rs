@@ -10,7 +10,6 @@ use super::super::world::{Property, Tree, World};
 use super::{Answer, Push, Refusal, Simulated, faults};
 use crate::error::Error;
 use crate::link::PublishMode;
-use crate::receipts::Receipts;
 use crate::synchronise::ROUNDS;
 
 type Ended = Result<Done<Simulated>, Stopped<Refusal>>;
@@ -127,7 +126,7 @@ impl Simulated {
         };
         let world = self.shared.borrow();
         let published = world.tree_at(world.tip).attempts;
-        let owed = self.untold.or_else(|| self.owed(&world, &published));
+        let owed = self.owed(&world, &published);
         let store = &world.stores[self.store];
         let noted = store.noted.holds(&world.tree_at(self.learned));
         let mine = store.receipts.iter().filter(|receipt| {
@@ -159,10 +158,7 @@ impl Simulated {
             let why = format!("keeps the receipts {kept:?}, not {due:?}, pending: {pending}");
             self.breaks(Property::AnsweredLeavesNoFiles, &why);
         }
-        let until_answered = self.request.receipts == Receipts::UntilAnswered;
-        if let Ok(Done::Built(Answer::Changed(_))) = ended
-            && until_answered
-        {
+        if let Ok(Done::Built(Answer::Changed(_))) = ended {
             self.breaks(Property::KeepsReceiptsUntilAnswered, "has no receipt left");
         }
         if let Ok(Done::Confirmed {
@@ -203,10 +199,6 @@ impl Simulated {
     }
 
     fn check_failure(&self, error: &Error) {
-        if let Some(attempt) = self.untold {
-            let why = format!("fails with {error}, though {attempt} was accepted");
-            self.breaks(Property::AcceptedIsAnswered, &why);
-        }
         let pushed = |mode, outcome| self.pushed == Some(Push { mode, outcome });
         let caused = match error {
             Error::SyncConflict(_) => self.rounds == ROUNDS,

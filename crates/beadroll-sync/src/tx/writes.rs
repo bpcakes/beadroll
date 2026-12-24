@@ -129,7 +129,7 @@ mod tests {
     use crate::testing::{machine_workspace, store};
     use crate::tx::Tx;
     use crate::tx::tests::{append_waiting_event, machine_with_issue};
-    use crate::{Error, NetworkMode, coordinated_for_answer};
+    use crate::{Error, NetworkMode, coordinated};
 
     #[test]
     fn a_write_keeping_its_state_is_not_recorded_when_that_state_cannot_be_read() {
@@ -177,7 +177,7 @@ mod tests {
         assert!(ws.wrote() && ws.committed());
 
         let after = journal();
-        coordinated_for_answer(
+        coordinated(
             &ws,
             &actor,
             NetworkMode::Offline,
