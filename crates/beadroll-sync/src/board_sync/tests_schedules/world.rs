@@ -313,7 +313,18 @@ impl World {
     /// What `forget_board` asks before it deletes a store without `--force`.
     pub(super) fn may_forget(&self, store: &Store) -> bool {
         let free = store.transport.get().is_none() && store.ws.get().is_none();
-        free && !store.dirty && store.marker.is_none() && self.on_record(store)
+        free && !self.has_unpublished(store)
+    }
+
+    /// What a write that adds nothing asks before it answers.
+    pub(super) fn has_unpublished(&self, store: &Store) -> bool {
+        store.dirty || store.marker.is_some() || !self.on_record(store)
+    }
+
+    /// Whether the remote has held all of `log` since it had the tip at `began` in `tips`.
+    pub(super) fn reached(&self, log: &Log, began: usize) -> bool {
+        let mut since = self.tips[began..].iter().flatten();
+        since.any(|tip| holds(&self.commits[*tip].log, log))
     }
 
     fn on_record(&self, store: &Store) -> bool {
