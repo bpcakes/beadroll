@@ -10,8 +10,8 @@ pub(super) use effects::{Effects, LockBudget, RoundTip, SeedStanding, TipSource}
 
 use super::merge::BoardMergeResult;
 use super::pull::{BoardPublication, ReconciledUncertain, SeededTip, UncertainResolution};
+use super::remote::{BoardBuiltTree, BoardPushResult};
 use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult};
 use crate::synchronise::{ROUNDS, Rebuild};
 
 pub(super) struct ReadyPush {

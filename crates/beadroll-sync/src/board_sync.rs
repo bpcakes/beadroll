@@ -1,15 +1,15 @@
 pub(crate) mod ack;
 mod exchange;
-mod init;
+pub(crate) mod init;
 mod join;
 pub(crate) mod local;
 pub(crate) mod merge;
 mod on_store;
-pub(crate) mod probe;
 mod protocol;
 pub(crate) mod pull;
 mod rebind;
 pub(crate) mod remote;
+pub(crate) mod transport;
 
 pub(crate) use exchange::exchange_board_observed;
 pub use exchange::{BoardExchangeFailure, BoardExchangeOutcome, exchange_board};

@@ -1,6 +1,6 @@
 mod batch;
 mod inbox;
-mod rekey;
+pub(crate) mod rekey;
 mod write;
 
 #[cfg(test)]

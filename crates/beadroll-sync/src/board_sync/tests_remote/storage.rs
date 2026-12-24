@@ -161,6 +161,24 @@ fn an_older_copy_does_not_answer_for_the_server() {
 }
 
 #[test]
+fn a_copy_that_lags_behind_does_not_speak_for_another_board() {
+    let mut board = over_a_server();
+    let before = board.server().published.clone();
+    board.replace_by_another();
+    let answered = board.rejoin(0);
+    assert!(matches!(answered[..], [Answered::Joined { .. }]));
+    // From the board that was there before, and from before there was any.
+    for copied in [before, None] {
+        board.append(0);
+        board.server().answer_from_a_copy_of(copied.clone());
+        assert_eq!(attempts(&board.exchange_once(0)), Some(1), "{copied:?}");
+        board.server().answer_from_a_copy_of(copied);
+        board.pull(&board.stores[0]).unwrap();
+    }
+    assert!(!board.left().stores[0].recorded.as_ref().unwrap().is_empty());
+}
+
+#[test]
 fn a_replacement_delivered_twice_to_a_deleted_board_is_not_published() {
     let mut board = over_a_server();
     board.append(0);

@@ -11,15 +11,14 @@ use beadroll_store::{
     StagedBoardDir, Workspace,
 };
 
-use super::init::{alias_choice, preflight_board_args};
+use super::init::{alias_choice, mint_board_replica, preflight_board_args};
 use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
-use super::probe::{mint_board_replica, probe_staged_remote, reset_bare_repo};
-use super::pull::pull_board;
+use super::on_store::LockWait;
+use super::pull::pull_board_by;
+use super::transport::{Address, BoardManifestPolicy, Found, Sought, StagedBoard, Transport};
 use crate::board_tx::BoardStateValidator;
 use crate::error::Error;
-use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, verify_or_rebuild_board_sync_git,
-};
+use crate::link::{Git, SyncDirection};
 
 const MAX_REATTACH_RETRIES: usize = 4;
 const REATTACH_VERIFY_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,76 +54,55 @@ struct StagedJoinFetch {
     binding: BoardBinding,
     meta: BoardMeta,
     pulled: i64,
-    detected_format: ObjectFormat,
-    verified_remote: String,
-    verified_endpoint: String,
+    found: Found,
 }
 
 fn fetch_and_merge_staged(
+    by: &dyn Transport,
     settings: &Arc<Settings>,
     staged: &StagedBoardDir,
     req: &BoardJoinRequest,
     expected_kind: String,
 ) -> Result<StagedJoinFetch, Error> {
-    let probe = probe_staged_remote(
-        settings,
-        staged,
-        ObjectFormat::Sha1,
-        &req.remote,
-        Some(&req.ref_name),
-        &req.caller_cwd,
-        req.ssh_command.as_deref(),
-    )?;
-    let detected_format = probe.existing_format(&req.ref_name)?;
-    let (verified_remote, verified_endpoint) = probe.finish();
-    if detected_format != ObjectFormat::Sha1 {
-        reset_bare_repo(&settings.git, &staged.sync_git_dir(), detected_format)?;
-    }
+    let address = Address {
+        remote: &req.remote,
+        ref_name: &req.ref_name,
+        caller_cwd: &req.caller_cwd,
+        ssh_command: req.ssh_command.as_deref(),
+    };
+    let found = by.find(settings, staged, &address, Sought::Board)?;
 
     let ws = Workspace::open_board(
         Arc::clone(settings),
         "board-probe",
         staged.path().to_path_buf(),
     )?;
-    let mut link = Link::new_board_staged(StagedBoardLinkSpec {
+    let mut remote = by.open_staged(StagedBoard {
         ws: &ws,
         staged,
         ref_name: &req.ref_name,
-        remote_raw: &verified_remote,
-        expected_endpoint: &verified_endpoint,
+        remote_raw: &found.remote,
+        expected_endpoint: &found.endpoint,
         ssh_command: req.ssh_command.as_deref(),
-        object_format: detected_format,
+        object_format: found.object_format,
         direction: SyncDirection::PullOnly,
         policy: BoardManifestPolicy::Discover { expected_kind },
     })?;
-    let Some(tip) = link.fetch()? else {
+    remote.ready()?;
+    let Some(tip) = remote.current()? else {
         return Err(Error::ManifestMissing(format!(
             "{} disappeared from {}",
             req.ref_name,
-            link.url_text()
+            remote.shown()
         )));
     };
-    let manifest = link.board_manifest().cloned().ok_or_else(|| {
-        Error::ManifestMissing(format!(
-            "{} on {} has no readable board manifest",
-            req.ref_name,
-            link.url_text()
-        ))
-    })?;
-    let listing = link.listing(&tip)?;
-    let replica = mint_board_replica(&link.listed_board_replicas())?;
-    let binding = build_joined_binding(
-        req,
-        &manifest,
-        staged.generation(),
-        replica,
-        detected_format,
-        &verified_remote,
-        &verified_endpoint,
-    );
+    let manifest = remote.manifest()?;
+    let listing = remote.listing(&tip)?;
+    let replica = mint_board_replica(&remote.replicas())?;
+    let binding = build_joined_binding(req, &manifest, staged.generation(), replica, &found);
     let mut merge_acc = BoardMergeAcc::default();
     let merge = merge_board_segments(
-        &mut link,
+        &mut *remote,
         &ws,
         &tip,
         &binding,
@@ -132,6 +110,7 @@ fn fetch_and_merge_staged(
         BoardMergeScope::AllReplicas,
         &mut merge_acc,
     )?;
+    drop(remote);
     let meta = BoardMeta {
         last_sync: Some(settings.clock.real_utc_stamp()),
         published_state: Some(merge.published_state),
@@ -142,9 +121,7 @@ fn fetch_and_merge_staged(
         binding,
         meta,
         pulled: merge_acc.pulled,
-        detected_format,
-        verified_remote,
-        verified_endpoint,
+        found,
     })
 }
 
@@ -153,9 +130,7 @@ fn build_joined_binding(
     manifest: &BoardManifest,
     generation: &str,
     replica: beadroll_core::id::ReplicaId,
-    object_format: ObjectFormat,
-    verified_remote: &str,
-    verified_endpoint: &str,
+    found: &Found,
 ) -> BoardBinding {
     BoardBinding {
         format: BOARD_FORMAT,
@@ -166,19 +141,20 @@ fn build_joined_binding(
         replica,
         workspace: manifest.workspace.clone(),
         prefix: manifest.prefix.clone(),
-        object_format,
+        object_format: found.object_format,
         ref_name: req.ref_name.clone(),
-        remote: verified_remote.to_owned(),
-        endpoint: verified_endpoint.to_owned(),
+        remote: found.remote.clone(),
+        endpoint: found.endpoint.clone(),
         ssh_command: req.ssh_command.clone(),
     }
 }
 
 fn verify_endpoint_in_retained_store(
+    by: &dyn Transport,
     settings: &Arc<Settings>,
     dir: &str,
     expected: &BoardBinding,
-    fetched: &StagedJoinFetch,
+    found: &Found,
     ssh_command: Option<&str>,
     effective_deadline: Deadline,
 ) -> Result<Option<Box<BoardBinding>>, Error> {
@@ -189,19 +165,12 @@ fn verify_endpoint_in_retained_store(
     if transport_lock.binding() != expected {
         return Ok(Some(Box::new(transport_lock.binding().clone())));
     }
-    let sync_git = store.sync_git_dir();
-    verify_or_rebuild_board_sync_git(
-        settings,
-        &sync_git,
-        expected.object_format,
-        &fetched.verified_remote,
-        &fetched.verified_endpoint,
-        ssh_command,
-    )?;
+    by.adopt(&store, found, ssh_command)?;
     Ok(None)
 }
 
 fn reattach_on_join(
+    by: &dyn Transport,
     settings: &Arc<Settings>,
     dir: &str,
     mut retained: Box<BoardBinding>,
@@ -215,13 +184,14 @@ fn reattach_on_join(
             &retained,
             &fetched.manifest,
             &req.ref_name,
-            fetched.detected_format,
+            fetched.found.object_format,
         )?;
         if let Some(updated) = verify_endpoint_in_retained_store(
+            by,
             settings,
             dir,
             &retained,
-            fetched,
+            &fetched.found,
             req.ssh_command.as_deref(),
             effective_deadline,
         )? {
@@ -233,7 +203,7 @@ fn reattach_on_join(
         // populates confirmed digests under transport.lock -> ws.lock.
         let empty_published = PublishedState {
             pin: PublishedPin {
-                endpoint: fetched.verified_endpoint.clone(),
+                endpoint: fetched.found.endpoint.clone(),
                 ssh_command: req.ssh_command.clone(),
                 ref_name: retained.ref_name.clone(),
                 workspace: retained.workspace.clone(),
@@ -241,8 +211,8 @@ fn reattach_on_join(
             segments: BTreeMap::new(),
         };
         let rebind = Some(ReattachRebind {
-            remote: &fetched.verified_remote,
-            endpoint: &fetched.verified_endpoint,
+            remote: &fetched.found.remote,
+            endpoint: &fetched.found.endpoint,
             ssh_command: req.ssh_command.as_deref(),
             published_state: Some(empty_published),
             force_uncertain: req.force,
@@ -253,7 +223,7 @@ fn reattach_on_join(
                 dir_name: dir,
                 expected_binding: &retained,
                 rebind,
-                alias: alias_choice(req.alias.as_deref(), &fetched.verified_remote),
+                alias: alias_choice(req.alias.as_deref(), &fetched.found.remote),
                 alias_handle: req.alias_handle.clone(),
                 set_default: req.set_default,
                 deadline: effective_deadline,
@@ -261,8 +231,9 @@ fn reattach_on_join(
             },
         )? {
             ReattachOutcome::Attached { store, alias } => {
-                return match pull_board(&store, &mut BoardStateValidator::new(), req.lock_deadline)
-                {
+                let validator = &mut BoardStateValidator::new();
+                let waits = LockWait::Until(req.lock_deadline);
+                return match pull_board_by(by, &store, validator, waits) {
                     Ok(pulled) => Ok(BoardJoinOutcome {
                         store,
                         alias,
@@ -304,6 +275,14 @@ pub fn join_board(
     settings: Arc<Settings>,
     req: BoardJoinRequest,
 ) -> Result<BoardJoinOutcome, Error> {
+    join_board_by(&Git, settings, req)
+}
+
+pub(super) fn join_board_by(
+    by: &dyn Transport,
+    settings: Arc<Settings>,
+    req: BoardJoinRequest,
+) -> Result<BoardJoinOutcome, Error> {
     let expected_kind = if req.expected_kind.is_empty() {
         BOARD_KIND_CURRENT.to_owned()
     } else {
@@ -320,13 +299,13 @@ pub fn join_board(
     let effective_deadline = req.lock_deadline.min(settings.git.deadline());
     let cancel = settings.git.cancellation().map(Arc::as_ref);
     let staged = StagedBoardDir::begin(&settings, effective_deadline, cancel)?;
-    let fetched = fetch_and_merge_staged(&settings, &staged, &req, expected_kind)?;
+    let fetched = fetch_and_merge_staged(by, &settings, &staged, &req, expected_kind)?;
     let install = staged.install(
         Arc::clone(&settings),
         InstallRequest {
             binding: &fetched.binding,
             meta: &fetched.meta,
-            alias: alias_choice(req.alias.as_deref(), &fetched.verified_remote),
+            alias: alias_choice(req.alias.as_deref(), &fetched.found.remote),
             alias_handle: req.alias_handle.clone(),
             set_default: req.set_default,
             deadline: effective_deadline,
@@ -343,9 +322,15 @@ pub fn join_board(
             tip: fetched.tip,
             warnings: Vec::new(),
         }),
-        InstallOutcome::RetainedStoreExists { dir, binding } => {
-            reattach_on_join(&settings, &dir, binding, &fetched, &req, effective_deadline)
-        }
+        InstallOutcome::RetainedStoreExists { dir, binding } => reattach_on_join(
+            by,
+            &settings,
+            &dir,
+            binding,
+            &fetched,
+            &req,
+            effective_deadline,
+        ),
     }
 }
 

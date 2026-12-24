@@ -1,16 +1,15 @@
 use std::ffi::OsStr;
 
-use beadroll_core::board::{BoardManifest, BoardManifestError};
-use beadroll_core::json::Value;
+use beadroll_core::board::BoardManifest;
 use beadroll_core::published::MANIFEST;
 use beadroll_git::{
     MAX_TAG_DEPTH, Object, ObjectKind, Oid, ReadError, TreeListing, VerifiedObject, WalkError,
     root_tree, walk_tree_with_subtrees,
 };
 
-use super::board::BoardManifestPolicy;
 use super::read::{BoundedBlob, allow_fallback};
 use super::{Link, LinkKind};
+use crate::board_sync::transport::map_board_manifest_error;
 use crate::error::Error;
 
 const MAX_BOARD_MANIFEST_BYTES: usize = 256 * 1024;
@@ -29,18 +28,7 @@ impl Link<'_> {
             )));
         };
         let validated = BoardManifest::parse(&bytes).and_then(|manifest| {
-            match &policy {
-                BoardManifestPolicy::Discover { expected_kind } => {
-                    manifest.validate_against(expected_kind, None, None)?;
-                }
-                BoardManifestPolicy::Pinned {
-                    kind,
-                    workspace,
-                    prefix,
-                } => {
-                    manifest.validate_against(kind, Some(workspace), Some(prefix))?;
-                }
-            }
+            policy.check(&manifest)?;
             Ok(manifest)
         });
         let manifest = match validated {
@@ -285,34 +273,4 @@ fn walk_board_tree<E>(
         }
         result
     })
-}
-
-fn map_board_manifest_error(error: BoardManifestError, shown_ref: &str, url: &str) -> Error {
-    match error {
-        BoardManifestError::UnsupportedFormat(version) => Error::FormatUnsupported(format!(
-            "{shown_ref} on {url} uses unsupported board format {version}"
-        )),
-        BoardManifestError::KindMismatch { found, expected } => Error::FormatUnsupported(format!(
-            "{shown_ref} on {url} has board kind {found:?}, expected {expected:?}"
-        )),
-        BoardManifestError::WorkspaceMismatch { found, expected } => Error::WorkspaceMismatch {
-            message: format!(
-                "{shown_ref} on {url} belongs to board workspace {found:?}, expected {expected:?}"
-            ),
-            found: Value::from(found),
-            adopt_eligible: false,
-        },
-        BoardManifestError::PrefixMismatch { found, expected } => Error::WorkspaceMismatch {
-            message: format!(
-                "{shown_ref} on {url} uses board prefix {found:?}, expected {expected:?}"
-            ),
-            found: Value::from(found),
-            adopt_eligible: false,
-        },
-        BoardManifestError::Unreadable
-        | BoardManifestError::InvalidWorkspace(_)
-        | BoardManifestError::InvalidPrefix(_) => Error::ManifestMissing(format!(
-            "{shown_ref} on {url} has an unreadable or invalid board manifest: {error}"
-        )),
-    }
 }

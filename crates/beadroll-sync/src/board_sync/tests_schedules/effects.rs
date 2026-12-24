@@ -17,8 +17,8 @@ use super::world::{
 };
 use checks::{Due, End};
 
+use crate::board_sync::remote::{BoardBuiltTree, BoardPushResult};
 use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Task {

@@ -4,8 +4,8 @@ use super::super::super::protocol::{Effects, Ended, LockBudget, Pulled};
 use super::super::super::pull::{BoardPublication, ReconciledUncertain};
 use super::super::world::{Flying, Log, Property, Undone, World, commit_oid, holds, number_of};
 use super::Simulated;
+use crate::board_sync::remote::BoardPushResult;
 use crate::error::Error;
-use crate::link::BoardPushResult;
 use crate::synchronise::ROUNDS;
 
 /// What an exchange has to do next, by what its effects have shown it.

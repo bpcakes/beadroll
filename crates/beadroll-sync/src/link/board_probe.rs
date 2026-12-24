@@ -1,10 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use beadroll_core::id::ReplicaId;
 use beadroll_core::text::strip;
 use beadroll_git::{
     EndpointCheck, Env, IoError, ObjectFormat, Oid, VerifiedEndpoint, display_remote_text,
@@ -12,8 +11,10 @@ use beadroll_git::{
 };
 use beadroll_store::{Settings, StagedBoardDir, hex_token};
 
+use super::board_cache::map_endpoint_error;
+use super::board_publish::init_bare_repo;
+use crate::board_sync::transport::Address;
 use crate::error::Error;
-use crate::link::{init_bare_repo, map_endpoint_error};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RemoteProbe {
@@ -74,10 +75,8 @@ pub(super) fn probe_staged_remote(
     settings: &Settings,
     staged: &StagedBoardDir,
     initial_format: ObjectFormat,
-    remote: &str,
+    address: &Address<'_>,
     target_ref: Option<&str>,
-    caller_cwd: &Path,
-    ssh_command: Option<&str>,
 ) -> Result<StagedProbe, Error> {
     let dir = staged.sync_git_dir();
     init_bare_repo(&settings.git, &dir, initial_format)?;
@@ -85,9 +84,11 @@ pub(super) fn probe_staged_remote(
         &settings.git,
         &hex_token(16),
         &dir,
-        OsStr::new(remote),
-        EndpointCheck::Initial { caller_cwd },
-        ssh_command.map(OsStr::new),
+        OsStr::new(address.remote),
+        EndpointCheck::Initial {
+            caller_cwd: address.caller_cwd,
+        },
+        address.ssh_command.map(OsStr::new),
     )
     .map_err(map_endpoint_error)?;
     let advertised = probe_ls_remote(&verified, target_ref, settings.net_timeout)?;
@@ -172,20 +173,6 @@ fn parse_ls_remote(stdout: &[u8]) -> Result<RemoteProbe, Error> {
         detected_format,
         refs,
     })
-}
-
-pub(crate) fn mint_board_replica(avoid: &BTreeSet<ReplicaId>) -> Result<ReplicaId, Error> {
-    for _ in 0..1024 {
-        let candidate = hex_token(8);
-        if let Some(id) = ReplicaId::parse(&candidate)
-            && !avoid.contains(&id)
-        {
-            return Ok(id);
-        }
-    }
-    Err(Error::Validation(
-        "could not mint a distinct board replica identifier".to_owned(),
-    ))
 }
 
 #[cfg(test)]

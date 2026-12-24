@@ -8,11 +8,9 @@ use beadroll_store::{
     StagedBoardDir, Workspace, validate_board_ssh_command,
 };
 
-use super::probe::probe_staged_remote;
+use super::transport::{Address, BoardManifestPolicy, Found, Sought, StagedBoard, Transport};
 use crate::error::Error;
-use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, verify_or_rebuild_board_sync_git,
-};
+use crate::link::{Git, SyncDirection};
 
 const MAX_REBIND_RETRIES: usize = 4;
 const REBIND_STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -41,13 +39,13 @@ pub struct BoardRebindOutcome {
 }
 
 struct RebindProbe {
-    verified_remote: String,
-    verified_endpoint: String,
+    found: Found,
     target_ssh: Option<String>,
     tip: Oid,
 }
 
 fn probe_rebind_target(
+    by: &dyn Transport,
     settings: &Arc<Settings>,
     observed: &BoardBinding,
     new_remote: &str,
@@ -57,57 +55,50 @@ fn probe_rebind_target(
 ) -> Result<RebindProbe, Error> {
     let cancel = settings.git.cancellation().map(Arc::as_ref);
     let staged = StagedBoardDir::begin(settings, effective_deadline, cancel)?;
-    let probe = probe_staged_remote(
-        settings,
-        &staged,
-        observed.object_format,
-        new_remote,
-        Some(&observed.ref_name),
+    let address = Address {
+        remote: new_remote,
+        ref_name: &observed.ref_name,
         caller_cwd,
-        target_ssh.as_deref(),
-    )?;
-    let detected_format = probe.existing_format(&observed.ref_name)?;
-    if detected_format != observed.object_format {
+        ssh_command: target_ssh.as_deref(),
+    };
+    let sought = Sought::BoundBoard(observed.object_format);
+    let found = by.find(settings, &staged, &address, sought)?;
+    if found.object_format != observed.object_format {
         return Err(Error::Store(beadroll_store::Error::Config(format!(
             "new board remote uses {} object format, but this board is bound to {}",
-            detected_format, observed.object_format
+            found.object_format, observed.object_format
         ))));
     }
-    let (verified_remote, verified_endpoint) = probe.finish();
 
     let ws = Workspace::open_board(
         Arc::clone(settings),
         &observed.workspace,
         staged.path().to_path_buf(),
     )?;
-    let mut link = Link::new_board_staged(StagedBoardLinkSpec {
+    let mut remote = by.open_staged(StagedBoard {
         ws: &ws,
         staged: &staged,
         ref_name: &observed.ref_name,
-        remote_raw: &verified_remote,
-        expected_endpoint: &verified_endpoint,
+        remote_raw: &found.remote,
+        expected_endpoint: &found.endpoint,
         ssh_command: target_ssh.as_deref(),
         object_format: observed.object_format,
         direction: SyncDirection::PullOnly,
-        policy: BoardManifestPolicy::Pinned {
-            kind: observed.kind.clone(),
-            workspace: observed.workspace.clone(),
-            prefix: observed.prefix.clone(),
-        },
+        policy: BoardManifestPolicy::of(observed),
     })?;
-    let Some(tip) = link.fetch()? else {
+    remote.ready()?;
+    let Some(tip) = remote.current()? else {
         return Err(Error::ManifestMissing(format!(
             "{} disappeared from {}",
             observed.ref_name,
-            link.url_text()
+            remote.shown()
         )));
     };
-    let _ = link.listing(&tip)?;
-    drop(link);
+    let _ = remote.listing(&tip)?;
+    drop(remote);
     drop(staged);
     Ok(RebindProbe {
-        verified_remote,
-        verified_endpoint,
+        found,
         target_ssh,
         tip,
     })
@@ -119,6 +110,7 @@ enum RebindStep {
 }
 
 fn verify_and_commit_rebind(
+    by: &dyn Transport,
     settings: &Arc<Settings>,
     req: &BoardRebindRequest,
     store: &BoardStore,
@@ -152,15 +144,7 @@ fn verify_and_commit_rebind(
 
     // Verify inside the store's actual sync.git under transport.lock BEFORE acquiring ws.lock,
     // rebuilding sync.git once if the local cache is damaged or stranded.
-    let sync_git = store.sync_git_dir();
-    verify_or_rebuild_board_sync_git(
-        settings,
-        &sync_git,
-        current.object_format,
-        &probe.verified_remote,
-        &probe.verified_endpoint,
-        probe.target_ssh.as_deref(),
-    )?;
+    by.adopt(store, &probe.found, probe.target_ssh.as_deref())?;
 
     let mut ws_lock = store.lock_ws(store_deadline, cancel)?;
     let ws_current = ws_lock.binding().clone();
@@ -175,8 +159,8 @@ fn verify_and_commit_rebind(
     })?;
     let mut next_binding = ws_current;
     next_binding.binding_epoch = next_epoch;
-    next_binding.remote = probe.verified_remote;
-    next_binding.endpoint = probe.verified_endpoint;
+    next_binding.remote = probe.found.remote;
+    next_binding.endpoint = probe.found.endpoint;
     next_binding.ssh_command = probe.target_ssh;
     next_binding.validate_serialized()?;
     // The staged probe never merged the new tip. Only a serialized pull or exchange can
@@ -202,6 +186,14 @@ pub fn rebind_board(
     settings: Arc<Settings>,
     req: BoardRebindRequest,
 ) -> Result<BoardRebindOutcome, Error> {
+    rebind_board_by(&Git, settings, req)
+}
+
+pub(super) fn rebind_board_by(
+    by: &dyn Transport,
+    settings: Arc<Settings>,
+    req: BoardRebindRequest,
+) -> Result<BoardRebindOutcome, Error> {
     if let SshCommandUpdate::Set(cmd) = &req.ssh_command {
         validate_board_ssh_command(cmd)?;
     }
@@ -216,6 +208,7 @@ pub fn rebind_board(
             SshCommandUpdate::Clear => None,
         };
         let probe = probe_rebind_target(
+            by,
             &settings,
             &observed,
             &req.new_remote,
@@ -224,6 +217,7 @@ pub fn rebind_board(
             effective_deadline,
         )?;
         match verify_and_commit_rebind(
+            by,
             &settings,
             &req,
             &store,

@@ -11,8 +11,8 @@ use beadroll_store::{PublishedState, SegmentDigest, UncertainPush};
 
 use super::super::merge::BoardMergeResult;
 use super::super::pull::{ReconciledUncertain, SeededTip};
+use super::super::remote::{BoardBuiltTree, BoardPushResult};
 use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum TipSource {

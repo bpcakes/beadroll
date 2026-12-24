@@ -12,8 +12,9 @@ use beadroll_store::{
 };
 
 use crate::board_sync::pull::{ReconciledUncertain, fetch_published, reconcile_uncertain_push};
+use crate::board_sync::transport::Transport;
 use crate::error::Error;
-use crate::link::{Link, SyncDirection};
+use crate::link::SyncDirection;
 
 pub(super) struct FetchedForRekey {
     pub(super) tip: Oid,
@@ -24,14 +25,15 @@ pub(super) struct FetchedForRekey {
 }
 
 pub(super) fn fetch_remote_for_rekey(
+    by: &dyn Transport,
     store: &BoardStore,
     transport_lock: &BoardTransportLock<'_>,
     binding: &BoardBinding,
     force: ForceMode,
 ) -> Result<FetchedForRekey, Error> {
-    let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-    let (tip, listing) = fetch_published(transport_lock, &mut link)?;
-    let reconciled = reconcile_uncertain_push(&mut link, binding, &tip, store.dir())?;
+    let mut remote = by.open(transport_lock, SyncDirection::PullOnly)?;
+    let (tip, listing) = fetch_published(transport_lock, &mut *remote)?;
+    let reconciled = reconcile_uncertain_push(&mut *remote, binding, &tip, store.dir())?;
     let clear_uncertain = match reconciled {
         ReconciledUncertain::None => RekeyClearUncertain::Keep,
         ReconciledUncertain::AcceptedClear(_) | ReconciledUncertain::DisplacedClear(_) => {
@@ -68,7 +70,7 @@ pub(super) fn fetch_remote_for_rekey(
         if parsed.kind != JournalOrder::Sequenced || parsed.replica != binding.replica {
             continue;
         }
-        let blob = link.blob(&tip, &entry.oid)?;
+        let blob = remote.segment(&tip, &entry.oid)?;
         remote_old.push(SegmentData {
             file: parsed.file.to_owned(),
             bytes: complete_board_prefix(&blob),
@@ -79,7 +81,7 @@ pub(super) fn fetch_remote_for_rekey(
         tip,
         listing,
         remote_old,
-        remote_replicas: link.listed_board_replicas(),
+        remote_replicas: remote.replicas(),
         clear_uncertain,
     })
 }
@@ -172,6 +174,7 @@ mod tests {
     use crate::board_sync::tests_support::{
         TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout,
     };
+    use crate::link::Git;
 
     fn git_remote(remote: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> String {
         plumbing_in(remote, args, stdin_bytes).trim().to_owned()
@@ -258,7 +261,8 @@ mod tests {
 
         let tlock = init.store.lock_transport(Deadline::Never, None).unwrap();
         let fetched =
-            fetch_remote_for_rekey(&init.store, &tlock, tlock.binding(), ForceMode::Safe).unwrap();
+            fetch_remote_for_rekey(&Git, &init.store, &tlock, tlock.binding(), ForceMode::Safe)
+                .unwrap();
         assert_eq!(
             fetched.remote_replicas,
             BTreeSet::from([empty_rep, own, foreign])
@@ -270,7 +274,8 @@ mod tests {
         let cache = init.store.sync_git_dir();
         unpack_objects(&cache);
         replace_loose_object(&cache, &foreign_oid, &own_oid);
-        fetch_remote_for_rekey(&init.store, &tlock, tlock.binding(), ForceMode::Safe).unwrap();
+        fetch_remote_for_rekey(&Git, &init.store, &tlock, tlock.binding(), ForceMode::Safe)
+            .unwrap();
         drop(tlock);
         let failing = BoardStore::open(
             detached_settings(&home, &checkout, Some("dir-flush:000001.jsonl=errno(EIO)")),

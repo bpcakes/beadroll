@@ -1,10 +1,36 @@
 //! What a board needs from the place it is published on, whatever carries it there.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use beadroll_core::board::BoardManifest;
+use beadroll_core::id::ReplicaId;
 use beadroll_git::{Oid, TreeEntry};
-use beadroll_store::Memo;
+use beadroll_store::{Memo, SegmentDigest};
 
 use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult};
+
+#[derive(Debug)]
+pub(crate) enum BoardBuiltTree {
+    Unchanged,
+    Changed {
+        tree: Oid,
+        digests: BTreeMap<String, SegmentDigest>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum BoardPushResult {
+    Ok,
+    Rejected,
+    Refused {
+        message: String,
+    },
+    Uncertain {
+        message: String,
+        error: Option<Error>,
+    },
+    FailedBeforeStart(Error),
+}
 
 /// A published board, as one command sees it.
 ///
@@ -32,15 +58,25 @@ pub(crate) trait BoardRemote {
     /// Whether `version` is `earlier`, or was made from it.
     fn includes(&mut self, version: &Oid, earlier: &Oid) -> Result<bool, Error>;
 
+    /// What the board says it is, in the version that `current` returned.
+    fn manifest(&mut self) -> Result<BoardManifest, Error>;
+
+    /// The replicas that the version listed last has a place for, even one without segments.
+    fn replicas(&mut self) -> BTreeSet<ReplicaId>;
+
+    /// Sets a board without any segments aside, to be the first version.
+    fn stage_empty(&mut self, manifest: &BoardManifest) -> Result<Oid, Error>;
+
     /// Sets the store's segments aside to be published in place of those of `version`. What the
     /// store appends later is not among them.
     fn stage(&mut self, version: &Oid) -> Result<BoardBuiltTree, Error>;
 
-    /// Names the version that `publish` is to send, which has to be on record by then.
-    fn commit(&mut self, parent: &Oid, staged: &Oid) -> Result<Oid, Error>;
+    /// Names the version that `publish` is to send, which has to be on record by then. Only the
+    /// first one has no parent.
+    fn commit(&mut self, parent: Option<&Oid>, staged: &Oid) -> Result<Oid, Error>;
 
-    /// Publishes `version` if `replaces` is still the current one. The answer claims only what is
-    /// certain:
+    /// Publishes `version` if `replaces` is still the current one, or if there still is none. The
+    /// answer claims only what is certain:
     /// - `Ok`: it is stored so that a crash does not lose it, even if by an earlier delivery of
     ///   the same request.
     /// - `Rejected`: it was not published, and another round may help.
@@ -96,6 +132,11 @@ pub(crate) trait BoardRemote {
     /// Whether the last fetch failed because what is published cannot be this board.
     fn found_another_board(&mut self) -> bool {
         false
+    }
+
+    /// What to do about a refusal, if that is known.
+    fn refusal_hint(&self) -> Option<String> {
+        None
     }
 
     /// What the remote said when it last turned a push down, to end a message with.

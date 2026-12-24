@@ -1,37 +1,31 @@
-//! A board server in memory that fails as one with storage does, and a store's side of it, which
-//! keeps nothing on the store's machine.
+//! A board server in memory that fails as one with storage does.
 
-use std::cell::{RefCell, RefMut};
 use std::collections::BTreeMap;
 
-use beadroll_git::{Deadline, ObjectFormat, ObjectKind, Oid, REGULAR_BLOB, TreeEntry, object_id};
-use beadroll_store::{
-    BoardStore, Memo, SegmentDigest, board_segment_files, hex_token, read, repair_board_tail,
-};
-
-use super::super::local::local_segments;
-use super::super::remote::BoardRemote;
-use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult};
+use beadroll_core::board::BoardManifest;
+use beadroll_git::{ObjectFormat, ObjectKind, Oid, object_id};
+use beadroll_store::hex_token;
 
 pub(super) type Segments = BTreeMap<String, Oid>;
-type Contents = BTreeMap<Oid, Vec<u8>>;
+pub(super) type Contents = BTreeMap<Oid, Vec<u8>>;
 
+#[derive(Clone)]
 struct Version {
     made_from: Option<Oid>,
+    manifest: BoardManifest,
     segments: Segments,
 }
 
-fn name_of_segments(segments: &Segments, format: ObjectFormat) -> Oid {
+pub(super) fn name_of_segments(segments: &Segments, format: ObjectFormat) -> Oid {
     let lines: String = (segments.iter())
         .map(|(path, id)| format!("{id} {path}\n"))
         .collect();
     object_id(ObjectKind::Tree, lines.as_bytes(), format)
 }
 
-fn name_of_version(segments: &Oid, made_from: &Oid, attempt: &str) -> Oid {
-    let line = format!("{segments} made from {made_from} by {attempt}");
-    object_id(ObjectKind::Commit, line.as_bytes(), made_from.format())
+pub(super) fn name_of_version(segments: &Oid, made_from: Option<&Oid>, attempt: &str) -> Oid {
+    let line = format!("{segments} made from {made_from:?} by {attempt}");
+    object_id(ObjectKind::Commit, line.as_bytes(), segments.format())
 }
 
 /// What becomes of the next replacement that a store sends.
@@ -70,51 +64,51 @@ pub(super) enum Answer {
 
 #[derive(Clone)]
 pub(super) struct Replacement {
-    version: Oid,
+    pub(super) version: Oid,
     /// The same whenever this replacement is delivered, and in no other.
-    attempt: String,
-    segments: Segments,
+    pub(super) attempt: String,
+    /// Only of a first version, which makes the board. Later ones keep that of the replaced one.
+    pub(super) manifest: Option<BoardManifest>,
+    pub(super) segments: Segments,
     /// Only what the replaced version does not hold.
-    contents: Contents,
+    pub(super) contents: Contents,
 }
 
 pub(super) struct Server {
-    format: ObjectFormat,
-    published: Option<Oid>,
+    pub(super) format: ObjectFormat,
+    pub(super) published: Option<Oid>,
     versions: BTreeMap<Oid, Version>,
     /// What the published version holds. Older content is cleaned up.
     contents: Contents,
     backups: Contents,
-    /// The version that the next answer about the board is read from, though a later one is
-    /// published.
-    older_copy: Option<Oid>,
+    /// What the next answer about the board is read from, though something else is published. A
+    /// copy from before the board was made holds none.
+    older_copy: Option<Option<Oid>>,
     garbles: bool,
     /// What the stores have named. A server only learns that with a replacement, but tests ask.
-    named: BTreeMap<Oid, (Oid, Segments)>,
+    pub(super) named: BTreeMap<Oid, (Option<Oid>, Segments)>,
     /// A replacement that its store has given up on.
-    held_up: Option<(Oid, Replacement)>,
+    pub(super) held_up: Option<(Option<Oid>, Replacement)>,
     pub(super) fate: Fate,
     /// How many more requests it answers, if it is about to become unreachable.
-    requests_left: Option<usize>,
+    pub(super) requests_left: Option<usize>,
 }
 
 /// The requests that a store makes. Each is one transaction, and no two share one.
 impl Server {
-    fn board(&mut self) -> Result<Option<(Oid, Segments)>, Damaged> {
-        let Some(version) = self.older_copy.take().or(self.published.clone()) else {
-            return Ok(None);
-        };
-        self.check_contents()?;
-        let segments = self.versions[&version].segments.clone();
-        Ok(Some((version, segments)))
+    /// May come from a copy that lags behind.
+    pub(super) fn board(&mut self) -> Option<(Oid, BoardManifest, Segments)> {
+        let version = (self.older_copy.take()).unwrap_or(self.published.clone())?;
+        let held = self.versions[&version].clone();
+        Some((version, held.manifest, held.segments))
     }
 
     /// Unlike the others, never answered by a copy.
-    fn is_published(&self, version: &Oid) -> bool {
-        self.published.as_ref() == Some(version)
+    pub(super) fn is_published(&self, version: Option<&Oid>) -> bool {
+        self.published.as_ref() == version
     }
 
-    fn content(&self, id: &Oid) -> Option<Vec<u8>> {
+    pub(super) fn content(&self, id: &Oid) -> Option<Vec<u8>> {
         let mut content = self.contents.get(id).cloned()?;
         if self.garbles {
             content.reverse();
@@ -122,11 +116,11 @@ impl Server {
         Some(content)
     }
 
-    fn includes(&self, version: &Oid, earlier: &Oid) -> bool {
+    pub(super) fn includes(&self, version: &Oid, earlier: &Oid) -> bool {
         self.versions_up_to(Some(version)).any(|at| at == *earlier)
     }
 
-    fn replace(&mut self, replaced: &Oid, with: Replacement) -> Answer {
+    pub(super) fn replace(&mut self, replaced: Option<&Oid>, with: Replacement) -> Answer {
         if self.fate == Fate::Refused {
             return Answer::Refused;
         }
@@ -136,7 +130,7 @@ impl Server {
         if self.still_includes(&with.version) {
             return Answer::Published;
         }
-        if self.published.as_ref() != Some(replaced) {
+        if self.published.as_ref() != replaced {
             return Answer::Moved;
         }
         let segments = name_of_segments(&with.segments, self.format);
@@ -147,8 +141,13 @@ impl Server {
             self.backups.insert(id.clone(), content.clone());
             self.contents.insert(id, content);
         }
+        let manifest = match replaced {
+            Some(replaced) => self.versions[replaced].manifest.clone(),
+            None => with.manifest.expect("a first version makes the board"),
+        };
         let version = Version {
-            made_from: Some(replaced.clone()),
+            made_from: replaced.cloned(),
+            manifest,
             segments: with.segments,
         };
         self.versions.insert(with.version.clone(), version);
@@ -157,6 +156,7 @@ impl Server {
     }
 
     fn publish(&mut self, version: Oid) {
+        assert_eq!(version.format(), self.format);
         let segments = &self.versions[&version].segments;
         let held = |id: &Oid| self.contents.contains_key(id);
         assert!(segments.values().all(held), "a segment was not sent");
@@ -178,7 +178,7 @@ impl Server {
     }
 
     /// Whatever a store has itself, what the server has lost is not published any more.
-    fn check_contents(&self) -> Result<(), Damaged> {
+    pub(super) fn check_contents(&self) -> Result<(), Damaged> {
         let Some(segments) = self.segments() else {
             return Ok(());
         };
@@ -206,15 +206,11 @@ impl Server {
 
 /// What happens to a server apart from the requests it answers.
 impl Server {
-    pub(super) fn with_empty_board(version: Oid) -> Self {
-        let empty = Version {
-            made_from: None,
-            segments: Segments::new(),
-        };
+    pub(super) fn without_a_board(format: ObjectFormat) -> Self {
         Self {
-            format: version.format(),
-            published: Some(version.clone()),
-            versions: BTreeMap::from([(version, empty)]),
+            format,
+            published: None,
+            versions: BTreeMap::new(),
             contents: Contents::new(),
             backups: Contents::new(),
             older_copy: None,
@@ -227,7 +223,7 @@ impl Server {
     }
 
     /// Which version a store meant to replace with the one it named, and by what.
-    pub(super) fn named(&self, version: &Oid) -> &(Oid, Segments) {
+    pub(super) fn named(&self, version: &Oid) -> &(Option<Oid>, Segments) {
         &self.named[version]
     }
 
@@ -259,7 +255,26 @@ impl Server {
     }
 
     pub(super) fn answer_from_an_older_copy(&mut self) {
-        self.older_copy = self.made_from();
+        self.answer_from_a_copy_of(self.made_from());
+    }
+
+    pub(super) fn answer_from_a_copy_of(&mut self, version: Option<Oid>) {
+        self.older_copy = Some(version);
+    }
+
+    pub(super) fn start_over_in(&mut self, format: ObjectFormat) {
+        self.format = format;
+        let segments = Segments::new();
+        let version = name_of_version(&name_of_segments(&segments, format), None, &hex_token(12));
+        let first = Version {
+            made_from: None,
+            manifest: self.versions[self.published.as_ref().unwrap()]
+                .manifest
+                .clone(),
+            segments,
+        };
+        self.versions.insert(version.clone(), first);
+        self.publish(version);
     }
 
     pub(super) fn damage(&mut self, damage: Damage) {
@@ -277,207 +292,16 @@ impl Server {
 
     pub(super) fn let_the_held_up_arrive(&mut self) {
         let (replaced, with) = self.held_up.take().unwrap();
-        self.replace(&replaced, with);
+        self.replace(replaced.as_ref(), with);
     }
 
-    fn publish_on_top(&mut self) {
+    pub(super) fn publish_on_top(&mut self) {
         let below = self.published.clone().unwrap();
-        let segments = self.versions[&below].segments.clone();
-        let holding = name_of_segments(&segments, self.format);
-        let version = name_of_version(&holding, &below, &hex_token(12));
-        let on_top = Version {
-            made_from: Some(below),
-            segments,
-        };
+        let mut on_top = self.versions[&below].clone();
+        let holding = name_of_segments(&on_top.segments, self.format);
+        let version = name_of_version(&holding, Some(&below), &hex_token(12));
+        on_top.made_from = Some(below);
         self.versions.insert(version.clone(), on_top);
         self.publish(version);
-    }
-}
-
-pub(super) struct ServerRemote<'a> {
-    server: &'a RefCell<Server>,
-    store: &'a BoardStore,
-    format: ObjectFormat,
-    listed: BTreeMap<Oid, Segments>,
-    brought: Contents,
-    staged: Segments,
-    to_send: Contents,
-    attempt: String,
-    memo: Memo,
-}
-
-impl<'a> ServerRemote<'a> {
-    pub(super) fn new(server: &'a RefCell<Server>, store: &'a BoardStore) -> Self {
-        Self {
-            server,
-            store,
-            format: server.borrow().format,
-            listed: BTreeMap::new(),
-            brought: Contents::new(),
-            staged: Segments::new(),
-            to_send: Contents::new(),
-            attempt: String::new(),
-            memo: Memo::default(),
-        }
-    }
-
-    /// Every request goes through here, and none may be made under ws.lock.
-    fn request(&self) -> Result<RefMut<'_, Server>, Error> {
-        let unlocked = self.store.lock_ws(Deadline::Never, None).is_ok();
-        assert!(unlocked, "a request was made under ws.lock");
-        let mut server = self.server.borrow_mut();
-        match &mut server.requests_left {
-            Some(0) => return Err(self.unreachable()),
-            Some(left) => *left -= 1,
-            None => {}
-        }
-        Ok(server)
-    }
-
-    fn unreachable(&self) -> Error {
-        Error::RemoteUnreachable(format!("cannot reach {}", self.shown()))
-    }
-
-    fn damaged(&self) -> Error {
-        Error::RemoteDamaged(format!("{} has lost some content", self.shown()))
-    }
-
-    fn has_id(&self, content: &[u8], id: &Oid) -> bool {
-        object_id(ObjectKind::Blob, content, self.format) == *id
-    }
-
-    /// Also what the store has itself, since it may have appended by the time that is asked for.
-    fn bring(&mut self, segments: &Segments) -> Result<(), Error> {
-        for (path, id) in segments {
-            let own = read(&self.store.workspace().dir.join(path)).ok();
-            let content = match own.filter(|content| self.has_id(content, id)) {
-                Some(content) => Some(content),
-                None => self.request()?.content(id),
-            };
-            let checked = content.filter(|content| self.has_id(content, id));
-            let content = checked.ok_or_else(|| self.damaged())?;
-            self.brought.insert(id.clone(), content);
-        }
-        Ok(())
-    }
-}
-
-impl BoardRemote for ServerRemote<'_> {
-    fn current(&mut self) -> Result<Option<Oid>, Error> {
-        loop {
-            let answered = self.request()?.board();
-            let Some((version, segments)) = answered.map_err(|Damaged| self.damaged())? else {
-                return Ok(None);
-            };
-            let brought = self.bring(&segments);
-            // An older version came from a copy, or was replaced since. Its content may be gone.
-            if self.request()?.is_published(&version) {
-                brought?;
-                self.listed.insert(version.clone(), segments);
-                return Ok(Some(version));
-            }
-        }
-    }
-
-    fn listing(&mut self, version: &Oid) -> Result<Vec<TreeEntry>, Error> {
-        let entry = |(path, oid): (&String, &Oid)| TreeEntry {
-            mode: REGULAR_BLOB,
-            path: path.clone().into_bytes(),
-            oid: oid.clone(),
-        };
-        Ok(self.listed[version].iter().map(entry).collect())
-    }
-
-    fn segment(&mut self, _version: &Oid, content: &Oid) -> Result<Vec<u8>, Error> {
-        Ok(self.brought[content].clone())
-    }
-
-    fn includes(&mut self, version: &Oid, earlier: &Oid) -> Result<bool, Error> {
-        Ok(self.request()?.includes(version, earlier))
-    }
-
-    fn stage(&mut self, version: &Oid) -> Result<BoardBuiltTree, Error> {
-        let ws = self.store.workspace();
-        for path in board_segment_files(ws)? {
-            repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints)?;
-        }
-        let local = local_segments(ws, &mut self.memo, self.format)?;
-        let published = &self.listed[version];
-        self.staged.clear();
-        self.to_send.clear();
-        for (path, (id, _)) in &local {
-            if published.get(path) != Some(id) {
-                self.to_send.insert(id.clone(), read(&ws.dir.join(path))?);
-            }
-            self.staged.insert(path.clone(), id.clone());
-        }
-        if self.staged == *published {
-            return Ok(BoardBuiltTree::Unchanged);
-        }
-        let digest = |(path, (oid, len))| (path, SegmentDigest { len, oid });
-        Ok(BoardBuiltTree::Changed {
-            tree: name_of_segments(&self.staged, self.format),
-            digests: local.into_iter().map(digest).collect(),
-        })
-    }
-
-    fn commit(&mut self, parent: &Oid, staged: &Oid) -> Result<Oid, Error> {
-        self.attempt = hex_token(12);
-        let version = name_of_version(staged, parent, &self.attempt);
-        let meant = (parent.clone(), self.staged.clone());
-        (self.server.borrow_mut().named).insert(version.clone(), meant);
-        Ok(version)
-    }
-
-    fn publish(&mut self, version: &Oid, replaces: Option<&Oid>) -> BoardPushResult {
-        let replaced = replaces.expect("an exchange replaces what it fetched");
-        let lost = |error| BoardPushResult::Uncertain {
-            message: "no answer".to_owned(),
-            error,
-        };
-        let mut server = match self.request() {
-            Ok(server) => server,
-            Err(error) => return lost(Some(error)),
-        };
-        let with = Replacement {
-            version: version.clone(),
-            attempt: self.attempt.clone(),
-            segments: self.staged.clone(),
-            contents: self.to_send.clone(),
-        };
-        match server.fate {
-            Fate::LostOnTheWay => {
-                server.held_up = Some((replaced.clone(), with));
-                return lost(Some(self.unreachable()));
-            }
-            Fate::NotStored => {
-                let full = Error::RemoteUnreachable("the server could not store it".to_owned());
-                return BoardPushResult::FailedBeforeStart(full);
-            }
-            Fate::DeliveredTwice => {
-                if matches!(server.replace(replaced, with.clone()), Answer::Published) {
-                    server.publish_on_top();
-                }
-            }
-            Fate::Judged | Fate::Refused | Fate::AnswerLost => {}
-        }
-        match server.replace(replaced, with) {
-            _ if server.fate == Fate::AnswerLost => lost(None),
-            Answer::Published => BoardPushResult::Ok,
-            Answer::Moved => BoardPushResult::Rejected,
-            Answer::Refused => BoardPushResult::Refused {
-                message: "not allowed".to_owned(),
-            },
-            // It may have been stored by an earlier delivery.
-            Answer::Damaged => lost(Some(self.damaged())),
-        }
-    }
-
-    fn memo(&mut self) -> &mut Memo {
-        &mut self.memo
-    }
-
-    fn shown(&self) -> String {
-        "the board server".to_owned()
     }
 }

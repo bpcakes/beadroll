@@ -11,8 +11,9 @@ use super::BoardRekeyCompletion;
 use super::prep::{FetchedForRekey, group_quarantined_files};
 use crate::board_sync::ack::prune_contradicted_published_state;
 use crate::board_sync::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
+use crate::board_sync::transport::Transport;
 use crate::error::Error;
-use crate::link::{Link, SyncDirection};
+use crate::link::SyncDirection;
 use crate::tx::Deferred;
 
 pub(super) struct PlannedRekey {
@@ -34,23 +35,25 @@ pub(super) struct CommittedRekey {
 }
 
 pub(super) struct CommitInputs<'a> {
+    pub(super) by: &'a dyn Transport,
     pub(super) store: &'a BoardStore,
     pub(super) fetched: &'a FetchedForRekey,
     pub(super) planned: PlannedRekey,
 }
 
 pub(super) fn merge_foreign_before_commit(
-    store: &BoardStore,
+    by: &dyn Transport,
     fetched: &FetchedForRekey,
     old_replica: ReplicaId,
     transport_lock: &BoardTransportLock<'_>,
     ws_lock: &BoardWsLock<'_>,
     merge_acc: &mut BoardMergeAcc,
 ) -> Result<(), Error> {
-    prune_contradicted_published_state(store.dir(), ws_lock, ws_lock.binding(), &fetched.listing)?;
-    let mut pre_merge_link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
+    let store_dir = transport_lock.store().dir();
+    prune_contradicted_published_state(store_dir, ws_lock, ws_lock.binding(), &fetched.listing)?;
+    let mut remote = by.open(transport_lock, SyncDirection::PullOnly)?;
     let _ = merge_board_segments(
-        &mut pre_merge_link,
+        &mut *remote,
         ws_lock.workspace(),
         &fetched.tip,
         ws_lock.binding(),
@@ -70,6 +73,7 @@ pub(super) fn commit_and_finish_rekey(
     warnings: &mut Vec<String>,
 ) -> Result<CommittedRekey, Error> {
     let CommitInputs {
+        by,
         store,
         fetched,
         planned,
@@ -146,7 +150,7 @@ pub(super) fn commit_and_finish_rekey(
     // preserve the committed outcome as PendingRecovery rather than returning Err.
     let completion = match ws_lock.replace_binding(transport_lock, next_binding.clone()) {
         Ok(()) => finish_post_commit_under_ws_lock(
-            store,
+            by,
             fetched,
             transport_lock,
             ws_lock,
@@ -179,7 +183,7 @@ pub(super) fn commit_and_finish_rekey(
 }
 
 fn finish_post_commit_under_ws_lock(
-    store: &BoardStore,
+    by: &dyn Transport,
     fetched: &FetchedForRekey,
     transport_lock: &BoardTransportLock<'_>,
     ws_lock: &BoardWsLock<'_>,
@@ -187,6 +191,7 @@ fn finish_post_commit_under_ws_lock(
     merge_acc: &mut BoardMergeAcc,
     warnings: &mut Vec<String>,
 ) -> BoardRekeyCompletion {
+    let store = transport_lock.store();
     if let Some(Fired::Error(code)) = ws_lock
         .workspace()
         .settings
@@ -212,7 +217,7 @@ fn finish_post_commit_under_ws_lock(
     }
 
     let merge_result = (|| -> Result<(), Error> {
-        let mut merge_link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
+        let mut remote = by.open(transport_lock, SyncDirection::PullOnly)?;
         prune_contradicted_published_state(
             store.dir(),
             ws_lock,
@@ -220,7 +225,7 @@ fn finish_post_commit_under_ws_lock(
             &fetched.listing,
         )?;
         let merge = merge_board_segments(
-            &mut merge_link,
+            &mut *remote,
             ws_lock.workspace(),
             &fetched.tip,
             ws_lock.binding(),
