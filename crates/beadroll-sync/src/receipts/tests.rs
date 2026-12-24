@@ -6,10 +6,10 @@ use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Sandbox, built_bead};
 
 use super::{
-    Acceptance, Judged, Receipt, RecognizedRetry, Retirement, Settlement, SignatureMatch, judge,
-    settle,
+    Acceptance, Judged, Receipt, RecognizedRetry, Settlement, SignatureMatch, judge, settle,
 };
 use crate::testing::{command_request, store};
+use crate::tx::Deferred;
 
 const REPLICA: &str = "aaaa0001";
 
@@ -25,9 +25,15 @@ fn record_receipt(ws: &Workspace, id: &str, signature: &str) -> (PathBuf, PathBu
 
 #[track_caller]
 fn recognize(ws: &Workspace, actor: &Actor, signature: &str) -> RecognizedRetry {
-    let Settlement::Accepted(retry) =
-        settle(ws, writer_id(REPLICA), actor, signature, &[]).expect("settle")
-    else {
+    let Settlement::Accepted(retry) = settle(
+        ws,
+        writer_id(REPLICA),
+        actor,
+        signature,
+        &[],
+        &Deferred::new(),
+    )
+    .expect("settle") else {
         panic!("expected Settlement::Accepted");
     };
     retry
@@ -145,7 +151,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
 }
 
 #[test]
-fn receipt_read_handles_missing_files_and_retirement_does_not_reread_disk() {
+fn a_receipt_that_is_gone_is_ignored_and_another_matches_by_its_whole_text() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "receipt-single-read");
     let (actor, signature) = command_request("single-read", "claim");
@@ -163,23 +169,11 @@ fn receipt_read_handles_missing_files_and_retirement_does_not_reread_disk() {
     assert!(matched == Receipt::Settled(SignatureMatch::Matches));
     let other = Receipt::read(&actor, &receipt, "different", &[]).expect("other signature");
     assert!(other == Receipt::Settled(SignatureMatch::Other));
-    std::fs::remove_file(&receipt).unwrap();
-    assert!(
-        matches!(
-            Acceptance::Accepted.retirement(&receipt, SignatureMatch::Matches, Some(&receipt)),
-            Retirement::Recognized
-        ),
-        "retirement must use the match result already computed instead of re-reading the file"
-    );
-    assert!(matches!(
-        Acceptance::Accepted.retirement(&receipt, SignatureMatch::Other, Some(&receipt)),
-        Retirement::AfterSuccess
-    ));
 }
 
 #[test]
-fn only_the_latest_accepted_receipt_can_answer_and_it_makes_the_earlier_ones_obsolete() {
-    use Acceptance::{Accepted, Unaccepted};
+fn an_outdated_receipt_cannot_answer_and_a_repeated_command_forgets_no_accepted_one() {
+    use Acceptance::{Accepted, Outdated, Unaccepted};
     use SignatureMatch::{Matches, Other};
     let judged = |receipts: &[(SignatureMatch, Acceptance)]| {
         let numbered = receipts.iter().zip(1..);
@@ -196,12 +190,50 @@ fn only_the_latest_accepted_receipt_can_answer_and_it_makes_the_earlier_ones_obs
         (None, vec![], vec![1, 2])
     );
     assert_eq!(
-        judged(&[(Matches, Accepted), (Other, Accepted)]),
+        judged(&[(Matches, Outdated), (Other, Accepted)]),
         (None, vec![1], vec![2]),
         "a later command has been accepted since"
     );
     assert_eq!(
-        judged(&[(Other, Accepted), (Matches, Accepted), (Other, Unaccepted)]),
+        judged(&[(Other, Outdated), (Matches, Accepted), (Other, Unaccepted)]),
         (Some(2), vec![1, 3], vec![])
     );
+    assert_eq!(
+        judged(&[(Other, Accepted), (Matches, Accepted)]),
+        (Some(2), vec![], vec![]),
+        "neither knew of the other"
+    );
+    assert_eq!(
+        judged(&[(Matches, Accepted), (Matches, Accepted)]),
+        (Some(2), vec![], vec![])
+    );
+}
+
+#[test]
+fn an_accepted_receipt_is_outdated_by_what_was_made_after_it_whatever_the_clock_said() {
+    let sandbox = Sandbox::new(built_bead());
+    let ws = store(&sandbox, "receipt-causes");
+    let (actor, claim) = command_request("causes", "claim");
+    let (_, release) = command_request("causes", "release");
+    // By their names, the release came first.
+    let (claimed, released, between) = (
+        "0190a8a2-5e9a-7000-8000-000000000009",
+        "0190a8a2-5e9a-7000-8000-000000000001",
+        "0190a8a2-5e9a-7000-8000-000000000005",
+    );
+    let issue = id(1);
+    let made = |id: &str, op: &str, deps: &[&str]| {
+        let event = Event::new(id, op).replica(REPLICA).deps(deps);
+        encode_events([event.issue(&issue).json()]).unwrap()
+    };
+    let (claim_attempt, claim_receipt) = record_receipt(&ws, claimed, &claim);
+    std::fs::write(claim_attempt, made(claimed, "claim", &[])).unwrap();
+    let journal = ws.events_dir.join(REPLICA).join("000001.jsonl");
+    std::fs::write(journal, made(between, "comment", &[claimed])).unwrap();
+    let (release_attempt, release_receipt) = record_receipt(&ws, released, &release);
+    std::fs::write(release_attempt, made(released, "release", &[between])).unwrap();
+
+    let repeated = recognize(&ws, &actor, &release).finish().unwrap();
+    assert!(!claim_receipt.exists() && release_receipt.exists());
+    repeated.retire().unwrap();
 }

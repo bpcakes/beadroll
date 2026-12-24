@@ -5,7 +5,8 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::projection::Projection;
 use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
-    Actor, PublicationState, Sourced, Workspace, WorkspaceLock, remove, sweep_pending,
+    Actor, PublicationState, Sourced, Workspace, WorkspaceLock, pending_files, remove,
+    sweep_pending,
 };
 
 use super::attempt::{AttemptFiles, confirm};
@@ -68,10 +69,6 @@ where
         attempt.confirmed()
     }
 
-    fn may_be_undone(&self, retry: &RecognizedRetry) -> bool {
-        retry.beside_pending
-    }
-
     fn is_empty(&self, swept: &SweptPending) -> bool {
         !swept.any
     }
@@ -117,12 +114,17 @@ where
 
     async fn settle_receipts(
         &mut self,
-        _lock: &Held<'w>,
+        lock: &Held<'w>,
         merged: &Self::Merged<'_>,
     ) -> Result<Settlement<Self>, Error> {
-        let accepted = &merged.facts.confirmed_pending;
-        let settled =
-            receipts::settle(self.ws, self.replica, self.actor, self.signature, accepted)?;
+        let settled = receipts::settle(
+            self.ws,
+            self.replica,
+            self.actor,
+            self.signature,
+            &merged.facts.confirmed_pending,
+            &lock.deferred,
+        )?;
         Ok(match settled {
             receipts::Settlement::Accepted(retry) => Settlement::Accepted(retry),
             receipts::Settlement::New {
@@ -152,6 +154,10 @@ where
             self.ws,
             sweep_pending(&lock.lock)?,
         ))
+    }
+
+    async fn has_pending(&mut self, _lock: &Held<'w>) -> Result<bool, Error> {
+        Ok(!pending_files(self.ws)?.is_empty())
     }
 
     async fn fence_off(&mut self, _lock: &Held<'w>, tip: &Oid) -> Result<PushOutcome, Error> {

@@ -2,6 +2,8 @@ mod checks;
 mod faults;
 mod steps;
 
+use std::collections::BTreeSet;
+
 use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
 use beadroll_git::{Oid, PushOutcome};
@@ -10,7 +12,7 @@ use super::super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::world::{ACTORS, Attempt, Lock, Property, Request, Shared, Tree, Undone, Verb, World};
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
-use crate::receipts::{Acceptance, Judged, SignatureMatch, judge};
+use crate::receipts::{Acceptance, Judged, SignatureMatch, judge, outdated};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -40,7 +42,6 @@ pub(super) struct Merged {
 }
 
 pub(super) struct Retry {
-    beside_pending: bool,
     accepted: EventId,
     obsolete: Vec<EventId>,
 }
@@ -49,6 +50,14 @@ pub(super) struct Retry {
 struct Push {
     mode: PublishMode,
     outcome: PushOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    Nothing,
+    Pending,
+    /// Both pending attempts and writes that were never published.
+    Unpublished,
 }
 
 /// One command's effects on its store and the remote. Each waits for its turn, which is where
@@ -74,10 +83,10 @@ pub(super) struct Simulated {
     pushed: Option<Push>,
     /// The error that the protocol was last given and may not swallow.
     failed: Option<Error>,
-    /// Whether the remote took more from this command than a version it already had.
-    added: bool,
-    /// In which case it was recognized.
-    recognized: &'static str,
+    /// How many versions had been sent by the time of that fetch, by anyone.
+    sent_before: usize,
+    /// What there was in the store when it made sure that its answer stands.
+    beside: Beside,
     /// Whether what was published could not be noted.
     unnoted: bool,
 }
@@ -100,8 +109,8 @@ impl Simulated {
             rebuilt: false,
             pushed: None,
             failed: None,
-            added: false,
-            recognized: "recognized",
+            sent_before: 0,
+            beside: Beside::Nothing,
             unnoted: false,
         }
     }
@@ -133,6 +142,7 @@ impl Simulated {
         };
         let (id, event) = world.event(self.actor, op, data);
         let attempt = Attempt {
+            made: world.attempts.len(),
             event,
             actor: self.actor,
             request: self.request,
@@ -165,10 +175,6 @@ impl Effects for Simulated {
     fn is_accepted(&self, attempt: &EventId) -> bool {
         let world = self.shared.borrow();
         world.stores[self.store].tree.attempts.contains(attempt)
-    }
-
-    fn may_be_undone(&self, retry: &Retry) -> bool {
-        retry.beside_pending
     }
 
     fn is_empty(&self, swept: &Vec<EventId>) -> bool {
@@ -222,17 +228,23 @@ impl Effects for Simulated {
         self.read("read receipts").await?;
         let world = self.shared.borrow();
         let store = &world.stores[self.store];
-        let own = store.receipts.iter();
-        let own = own.filter(|receipt| world.attempts[receipt].actor == self.actor);
-        let (unsettled, settled): (Vec<_>, Vec<_>) = own.partition(|receipt| {
-            store.pending.contains(receipt) && !merged.accepted.contains(receipt)
+        let settled = store.receipts.iter().filter(|receipt| {
+            let unsettled = store.pending.contains(receipt) && !merged.accepted.contains(receipt);
+            world.attempts[receipt].actor == self.actor && !unsettled
         });
+        let settled: Vec<&EventId> = settled.collect();
+        let accepted = settled
+            .iter()
+            .filter(|receipt| store.tree.attempts.contains(receipt));
+        let accepted: BTreeSet<EventId> = accepted.map(|receipt| **receipt).collect();
+        let outdated = outdated(world.journal(&store.tree).settled_view(), &accepted);
         let read = settled.into_iter().map(|receipt| {
             let matched = match world.attempts[receipt].request == self.request {
                 true => SignatureMatch::Matches,
                 false => SignatureMatch::Other,
             };
-            let acceptance = match store.tree.attempts.contains(receipt) {
+            let acceptance = match accepted.contains(receipt) {
+                true if outdated.contains(receipt) => Acceptance::Outdated,
                 true => Acceptance::Accepted,
                 false => Acceptance::Unaccepted,
             };
@@ -244,11 +256,7 @@ impl Effects for Simulated {
             superseded,
         } = judge(read.collect());
         Ok(match recognized {
-            Some(accepted) => Settlement::Accepted(Retry {
-                beside_pending: !unsettled.is_empty(),
-                accepted,
-                obsolete,
-            }),
+            Some(accepted) => Settlement::Accepted(Retry { accepted, obsolete }),
             None => Settlement::New {
                 obsolete,
                 superseded,
@@ -278,14 +286,18 @@ impl Effects for Simulated {
         self.pending_attempts().await
     }
 
+    async fn has_pending(&mut self, _lock: &Lock) -> Result<bool, Error> {
+        Ok(!self.pending_attempts().await?.is_empty())
+    }
+
     async fn fence_off(&mut self, _lock: &Lock, tip: &Oid) -> Result<PushOutcome, Error> {
         self.check_lease(Some(tip));
         let published = {
             let world = self.shared.borrow();
             let published = world.tree_at(self.fetched.flatten());
-            self.recognized = match published.holds(&world.stores[self.store].tree) {
-                true => "recognized-beside-pending",
-                false => "recognized-beside-unpublished",
+            self.beside = match published.holds(&world.stores[self.store].tree) {
+                true => Beside::Pending,
+                false => Beside::Unpublished,
             };
             published
         };
@@ -353,7 +365,7 @@ impl Effects for Simulated {
         let (receipt, pending) = (!self.undone(Undone::Receipt), !self.undone(Undone::Pending));
         let actor = self.actor;
         self.made.push(attempt);
-        self.shared.borrow_mut().unanswered[actor].insert(attempt);
+        self.shared.borrow_mut().unanswered[actor].push(attempt);
         self.write("write a receipt", |store| {
             if receipt {
                 store.receipts.insert(attempt);
@@ -434,9 +446,7 @@ impl Effects for Simulated {
     async fn read_retry(&mut self, retry: Retry) -> Result<ReadRetry<Self>, Error> {
         self.check_unlocked("read a recognized attempt");
         self.read("read a recognized attempt").await?;
-        let Retry {
-            accepted, obsolete, ..
-        } = retry;
+        let Retry { accepted, obsolete } = retry;
         Ok(ReadRetry { accepted, obsolete })
     }
 

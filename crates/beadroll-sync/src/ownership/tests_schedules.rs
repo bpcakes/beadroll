@@ -43,9 +43,10 @@ const FAULTS: [&str; 20] = [
     "unreachable",
 ];
 
-const ANSWERS: [&str; 7] = [
+const ANSWERS: [&str; 8] = [
     "built",
     "confirmed",
+    "confirmed-beside-pending",
     "declined",
     "failed",
     "recognized",
@@ -125,5 +126,5 @@ fn a_failing_schedule_shrinks_to_a_shorter_one_that_fails_alike() {
     let whole = breaking(Property::GivenUpNeverLands, Undone::Fence);
     let shrunk = shrunk(&whole, Some(Undone::Fence));
     assert_eq!(shrunk.property(), whole.property());
-    assert!(shrunk.trace.len() < whole.trace.len());
+    assert!(shrunk.choices.len() < whole.choices.len());
 }

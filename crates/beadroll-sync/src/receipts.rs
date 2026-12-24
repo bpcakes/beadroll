@@ -1,16 +1,20 @@
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::event::BLOCKS;
 use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::journal::{Journal, SettledJournal};
 use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_git::IoError;
 use beadroll_store::{
-    Actor, Workspace, ensure_pending_writable, json_text, layout, receipt_files, remove,
+    Actor, Workspace, ensure_pending_writable, json_text, layout, load_journal, receipt_files,
+    remove,
 };
 
 use crate::error::Error;
+use crate::tx::Deferred;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SignatureMatch {
@@ -60,8 +64,10 @@ impl Receipt {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Acceptance {
-    Accepted,
     Unaccepted,
+    Accepted,
+    /// Accepted, and so was an attempt that its actor made later.
+    Outdated,
 }
 
 impl Acceptance {
@@ -73,27 +79,35 @@ impl Acceptance {
             Self::Unaccepted
         }
     }
-
-    fn retirement<N: Ord>(
-        self,
-        receipt: &N,
-        matched: SignatureMatch,
-        latest: Option<&N>,
-    ) -> Retirement {
-        if latest.is_some_and(|latest| receipt < latest) {
-            Retirement::Now
-        } else if self == Self::Accepted && matched == SignatureMatch::Matches {
-            Retirement::Recognized
-        } else {
-            Retirement::AfterSuccess
-        }
-    }
 }
 
-enum Retirement {
-    Now,
-    Recognized,
-    AfterSuccess,
+fn attempt_id(receipt: &Path) -> Option<EventId> {
+    EventId::parse(receipt.file_stem()?.to_str()?)
+}
+
+/// Those of the accepted attempts of an actor that it made before another of them. Their names do
+/// not tell, since a clock may go back, but each one's causes hold all that its store knew.
+pub(crate) fn outdated(
+    journal: SettledJournal<'_>,
+    accepted: &BTreeSet<EventId>,
+) -> BTreeSet<EventId> {
+    let causes = |id: &EventId| {
+        journal
+            .event(*id)
+            .map_or(Vec::new(), |event| event.deps().to_vec())
+    };
+    let mut waiting: Vec<EventId> = accepted.iter().flat_map(causes).collect();
+    let mut seen = HashSet::new();
+    while let Some(id) = waiting.pop() {
+        if seen.insert(id) {
+            waiting.extend(causes(&id));
+        }
+    }
+    accepted
+        .iter()
+        .filter(|id| seen.contains(id))
+        .copied()
+        .collect()
 }
 
 #[derive(Default)]
@@ -236,8 +250,6 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
 }
 
 pub(crate) struct RecognizedRetry {
-    /// Whether the actor has another attempt that nothing has settled yet.
-    pub(crate) beside_pending: bool,
     accepted: PathBuf,
     attempt: PathBuf,
     obsolete: ReceiptFiles,
@@ -272,27 +284,35 @@ pub(crate) fn settle(
     actor: &Actor,
     signature: &str,
     confirmed_pending: &[PathBuf],
+    deferred: &Deferred,
 ) -> Result<Settlement, Error> {
     let mut obsolete = ReceiptFiles::default();
+    let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
     let mut settled = Vec::new();
-    let mut beside_pending = false;
+    let mut accepted = BTreeSet::new();
     for path in receipt_files(ws)? {
-        let receipt = Receipt::read(actor, &path, signature, confirmed_pending)?;
-        match receipt {
+        match Receipt::read(actor, &path, signature, confirmed_pending)? {
             Receipt::Malformed => obsolete.0.push(path),
-            Receipt::Gone | Receipt::Foreign => {}
-            Receipt::Pending => beside_pending = true,
-            Receipt::Settled(matched) => settled.push((path, matched)),
+            Receipt::Gone | Receipt::Foreign | Receipt::Pending => {}
+            Receipt::Settled(matched) => {
+                let acceptance = Acceptance::read(&claims, &path);
+                if acceptance == Acceptance::Accepted {
+                    accepted.extend(attempt_id(&path));
+                }
+                settled.push((path, matched, acceptance));
+            }
         }
     }
-    let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
-    let settled: Vec<_> = settled
-        .into_iter()
-        .map(|(path, matched)| {
-            let acceptance = Acceptance::read(&claims, &path);
-            (path, matched, acceptance)
-        })
-        .collect();
+    if accepted.len() > 1 {
+        let mut journal = deferred.hold_any(Journal::new());
+        *journal = load_journal(ws)?;
+        let outdated = outdated(journal.settled_view(), &accepted);
+        for (path, _, acceptance) in &mut settled {
+            if attempt_id(path).is_some_and(|id| outdated.contains(&id)) {
+                *acceptance = Acceptance::Outdated;
+            }
+        }
+    }
     let judged = judge(settled);
     obsolete.0.extend(judged.obsolete);
     Ok(match judged.recognized {
@@ -300,7 +320,6 @@ pub(crate) fn settle(
             let name = accepted.with_extension("json");
             let attempt = claims.join(name.file_name().unwrap_or_default());
             Settlement::Accepted(RecognizedRetry {
-                beside_pending,
                 accepted,
                 attempt,
                 obsolete,
@@ -321,27 +340,29 @@ pub(crate) struct Judged<N> {
     pub(crate) superseded: Vec<N>,
 }
 
-/// Judges receipts, oldest first, none of which has a pending attempt any more.
-pub(crate) fn judge<N: Ord + Clone>(settled: Vec<(N, SignatureMatch, Acceptance)>) -> Judged<N> {
-    let latest = settled
-        .iter()
-        .rev()
-        .find(|(_, _, acceptance)| *acceptance == Acceptance::Accepted)
-        .map(|(receipt, _, _)| receipt.clone());
+/// Judges receipts that have no pending attempt any more, given in the order of their names.
+pub(crate) fn judge<N>(settled: Vec<(N, SignatureMatch, Acceptance)>) -> Judged<N> {
     let mut judged = Judged {
         recognized: None,
         obsolete: Vec::new(),
         superseded: Vec::new(),
     };
+    let mut unaccepted = Vec::new();
     for (receipt, matched, acceptance) in settled {
-        match acceptance.retirement(&receipt, matched, latest.as_ref()) {
-            Retirement::Now => judged.obsolete.push(receipt),
-            Retirement::Recognized => judged.recognized = Some(receipt),
-            Retirement::AfterSuccess => judged.superseded.push(receipt),
+        match (acceptance, matched) {
+            (Acceptance::Unaccepted, _) => unaccepted.push(receipt),
+            (Acceptance::Outdated, _) => judged.obsolete.push(receipt),
+            // If several match, and none was made after another, the last name decides.
+            (Acceptance::Accepted, SignatureMatch::Matches) => judged.recognized = Some(receipt),
+            (Acceptance::Accepted, SignatureMatch::Other) => judged.superseded.push(receipt),
         }
     }
     if judged.recognized.is_some() {
-        judged.obsolete.append(&mut judged.superseded);
+        // It only repeats an answer. Another that was accepted beside it is still owed its own.
+        judged.superseded.clear();
+        judged.obsolete.append(&mut unaccepted);
+    } else {
+        judged.superseded.append(&mut unaccepted);
     }
     judged
 }

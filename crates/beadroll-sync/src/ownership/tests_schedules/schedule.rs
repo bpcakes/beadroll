@@ -146,30 +146,35 @@ fn next(world: &mut World, actor: usize) -> Kind {
     again.unwrap_or_else(|| KINDS[world.tape.below(KINDS.len())])
 }
 
-/// Leaves an actor with an accepted attempt that it was not told of, and with a later one whose
-/// push is still on its way. Whoever shares its store then writes offline. Chance seldom gets
-/// there.
-fn die_twice(shared: &Shared) {
-    let actor = {
-        let mut world = shared.borrow_mut();
-        world.faults = false;
-        world.tape.below(ACTORS.len())
-    };
-    for (id, verb, pushes) in [
-        (COMMANDS, Verb::Claim, Pushes::Judged),
-        (COMMANDS + 1, Verb::Release, Pushes::Held),
-    ] {
-        shared.borrow_mut().pushes = pushes;
-        let wording = Wording::ByName;
-        let kind = Kind::Ownership(Request { verb, wording });
-        let mut dying: Command = Box::pin(command(Rc::clone(shared), actor, id, kind));
-        let mut waits = Context::from_waker(Waker::noop());
-        while !shared.borrow().exposed[actor] && dying.as_mut().poll(&mut waits).is_pending() {}
-        drop(dying);
-        let mut world = shared.borrow_mut();
-        world.exposed[actor] = false;
-        world.say(format!("#{id} for t{actor} is gone: {kind:?}"));
+/// Runs a command until it has sent an attempt, and then leaves it there.
+fn sent(shared: &Shared, actor: usize, id: usize, verb: Verb, pushes: Pushes) -> Command {
+    shared.borrow_mut().pushes = pushes;
+    let wording = Wording::ByName;
+    let kind = Kind::Ownership(Request { verb, wording });
+    let mut sending: Command = Box::pin(command(Rc::clone(shared), actor, id, kind));
+    let mut waits = Context::from_waker(Waker::noop());
+    let mut turns = 0..TURNS;
+    while !shared.borrow().exposed[actor] && sending.as_mut().poll(&mut waits).is_pending() {
+        if turns.next().is_none() {
+            let why = format!("#{id} neither sends anything nor ends");
+            shared.borrow_mut().breaks(Property::CommandsFinish, why);
+            break;
+        }
     }
+    let mut world = shared.borrow_mut();
+    world.exposed[actor] = false;
+    world.pushes = Pushes::Judged;
+    world.say(format!("#{id} for t{actor} has sent its attempt: {kind:?}"));
+    sending
+}
+
+/// Leaves an actor with an accepted attempt that it was not told of, and with a later one whose
+/// push is still on its way. Whoever shares its store then writes offline.
+fn die_twice(shared: &Shared) {
+    let actor = shared.borrow_mut().tape.below(ACTORS.len());
+    drop(sent(shared, actor, COMMANDS, Verb::Claim, Pushes::Judged));
+    let (id, on_its_way) = (COMMANDS + 1, Pushes::Held);
+    drop(sent(shared, actor, id, Verb::Release, on_its_way));
     let shares = |other: &usize| *other != actor && ACTORS[*other] == ACTORS[actor];
     if let Some(neighbour) = (0..ACTORS.len()).find(shares) {
         let writing = command(Rc::clone(shared), neighbour, COMMANDS + 2, Kind::Offline);
@@ -178,22 +183,40 @@ fn die_twice(shared: &Shared) {
             BTreeMap::from([(neighbour, Box::pin(writing) as Command)]),
         );
     }
-    let mut world = shared.borrow_mut();
-    world.pushes = Pushes::Judged;
-    world.faults = true;
+}
+
+/// A command waits, not having heard that its attempt was accepted, while another of the same
+/// store dies with its push still on its way.
+fn overlap(shared: &Shared, running: &mut BTreeMap<usize, Command>) {
+    let waiting = sent(shared, 0, COMMANDS, Verb::Claim, Pushes::Unheard);
+    running.insert(0, waiting);
+    let (id, on_its_way) = (COMMANDS + 1, Pushes::Held);
+    drop(sent(shared, 1, id, Verb::Takeover, on_its_way));
+}
+
+/// Starts some schedules where chance seldom gets.
+fn begin(shared: &Shared, running: &mut BTreeMap<usize, Command>) {
+    let start = shared.borrow_mut().tape.below(24);
+    shared.borrow_mut().faults = false;
+    match start {
+        20..=22 => die_twice(shared),
+        23 => overlap(shared, running),
+        _ => {}
+    }
+    shared.borrow_mut().faults = true;
 }
 
 fn explore(shared: &Shared) {
+    // An actor runs one command at a time.
+    let mut running: BTreeMap<usize, Command> = BTreeMap::new();
     if shared.borrow_mut().tape.once_in(50) {
         let mut world = shared.borrow_mut();
         world.pushes = Pushes::Rejected;
         world.faults = false;
         world.say("the remote rejects every push".to_owned());
-    } else if shared.borrow_mut().tape.once_in(6) {
-        die_twice(shared);
+    } else {
+        begin(shared, &mut running);
     }
-    // An actor runs one command at a time.
-    let mut running: BTreeMap<usize, Command> = BTreeMap::new();
     let mut started = 0;
     for _ in 0..STEPS {
         let mut world = shared.borrow_mut();

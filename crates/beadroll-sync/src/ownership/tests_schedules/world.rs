@@ -16,6 +16,9 @@ use crate::testing::tape::Tape;
 
 pub(super) const MACHINES: usize = 3;
 
+/// Where ids start, with room for earlier ones.
+const NOON: u64 = 1_000_000;
+
 /// The machine of each actor. Two of them share a store and its lock.
 pub(super) const ACTORS: [usize; 4] = [0, 0, 1, 2];
 
@@ -53,7 +56,10 @@ impl Property {
     fn is_means(self) -> bool {
         matches!(
             self,
-            Self::PushIsOnRecord | Self::DecidesOnceSettled | Self::UnansweredIsOnRecord
+            Self::PushIsOnRecord
+                | Self::DecidesOnceSettled
+                | Self::UnansweredIsOnRecord
+                | Self::RepeatPublishesNothing
         )
     }
 }
@@ -97,6 +103,8 @@ pub(super) struct Request {
 }
 
 pub(super) struct Attempt {
+    /// Its place among all attempts. Its id does not tell, since a clock may go back.
+    pub(super) made: usize,
     pub(super) event: Value,
     pub(super) actor: usize,
     pub(super) request: Request,
@@ -133,6 +141,8 @@ pub(super) struct Commit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pushes {
     Judged,
+    /// Accepted, but the reply is lost.
+    Unheard,
     Rejected,
     Held,
 }
@@ -196,7 +206,8 @@ pub(super) struct World {
     /// The attempts of each actor that it is owed an answer about, whatever became of their files.
     /// A debt ends with the answer, with a later command of the actor that succeeds, or once the
     /// attempt can never land.
-    pub(super) unanswered: [BTreeSet<EventId>; ACTORS.len()],
+    /// In the order in which they were made.
+    pub(super) unanswered: [Vec<EventId>; ACTORS.len()],
     /// Those before a later command that succeeded. Their receipts may be there still, and then
     /// they may answer.
     pub(super) outdated: [BTreeSet<EventId>; ACTORS.len()],
@@ -319,6 +330,13 @@ impl World {
         if let Some(known) = self.replayed.get(tree) {
             return Rc::clone(known);
         }
+        let journal = self.journal(tree);
+        let projection = Rc::new(project(journal).expect("simulated events replay"));
+        self.replayed.insert(tree.clone(), Rc::clone(&projection));
+        projection
+    }
+
+    pub(super) fn journal(&self, tree: &Tree) -> Journal {
         let mut journal = Journal::new();
         for (machine, held) in tree.journals.iter().enumerate() {
             for event in &self.journals[machine][..*held] {
@@ -332,9 +350,7 @@ impl World {
             let event = attempt.event.clone();
             journal.add(event, writer.as_str(), "", JournalOrder::Attempt);
         }
-        let projection = Rc::new(project(journal).expect("simulated events replay"));
-        self.replayed.insert(tree.clone(), Rc::clone(&projection));
-        projection
+        journal
     }
 
     /// An event by `actor` on all that its store holds.
@@ -345,7 +361,11 @@ impl World {
         let causes = self.replay(&tree).causes_for(&writer).ids;
         let deps: Vec<String> = causes.iter().map(ToString::to_string).collect();
         self.minted += 1;
-        let id = ordered_id(self.minted);
+        // The clock of a machine may go back.
+        let id = match self.tape.once_in(4) {
+            true => ordered_id(NOON - self.minted),
+            false => ordered_id(NOON + self.minted),
+        };
         let event = Event::new(&id, op)
             .replica(&writer)
             .actor(self.actor(actor))
@@ -421,7 +441,7 @@ impl World {
             let why = format!("{attempt} repeats {known}, which nobody was told of");
             self.breaks(Property::AcceptedOnce, why);
         }
-        self.unanswered[actor].retain(|earlier| *earlier >= attempt);
+        self.end_before(actor, attempt);
         let standing = self.claim_in(after).map(|(claim, _)| claim);
         let expected = (request.verb != Verb::Release).then_some(attempt);
         let projection = self.replay(after);
@@ -439,8 +459,15 @@ impl World {
     }
 
     pub(super) fn tell(&mut self, actor: usize, attempt: EventId) {
-        self.unanswered[actor].retain(|other| *other > attempt);
-        self.outdated[actor].retain(|other| *other > attempt);
+        self.end_before(actor, attempt);
+        self.unanswered[actor].retain(|other| *other != attempt);
+        self.outdated[actor].clear();
+    }
+
+    fn end_before(&mut self, actor: usize, attempt: EventId) {
+        let made = |id: &EventId| self.attempts[id].made;
+        let ended = self.unanswered[actor].partition_point(|other| made(other) < made(&attempt));
+        self.unanswered[actor].drain(..ended);
     }
 
     pub(super) fn give_up(&mut self, attempt: EventId) {
@@ -449,7 +476,8 @@ impl World {
             self.breaks(Property::AcceptedIsNotGivenUp, why);
         }
         self.given_up.insert(attempt);
-        self.unanswered[self.attempts[&attempt].actor].remove(&attempt);
+        let actor = self.attempts[&attempt].actor;
+        self.unanswered[actor].retain(|other| *other != attempt);
     }
 
     pub(super) fn check(&mut self) {

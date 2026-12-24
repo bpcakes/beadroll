@@ -69,8 +69,6 @@ pub(super) trait Effects {
     type Accepted;
 
     fn is_accepted(&self, attempt: &Self::Attempt) -> bool;
-    /// Whether another attempt of the same actor is pending, which could undo what it is told.
-    fn may_be_undone(&self, retry: &Self::Retry) -> bool;
     fn is_empty(&self, swept: &Self::Swept) -> bool;
     fn changes_ownership(&self, change: &Self::Change<'_>) -> bool;
 
@@ -102,6 +100,8 @@ pub(super) trait Effects {
     /// The attempts still pending, which may or may not have been accepted since. Removes what it
     /// cannot read.
     async fn sweep(&mut self, lock: &Self::Lock) -> Result<Self::Swept, Error>;
+    /// Whether any attempt is still pending in the store, even one that cannot be read.
+    async fn has_pending(&mut self, lock: &Self::Lock) -> Result<bool, Error>;
     /// Publishes the fetched version anew, just as it is, so that no earlier push can land.
     async fn fence_off(&mut self, lock: &Self::Lock, tip: &Oid) -> Result<PushOutcome, Error>;
     /// Publishes what the store has, even without a change, so that no earlier push can land.
@@ -297,22 +297,20 @@ async fn settle<E: Effects>(
     merged: &E::Merged<'_>,
     uncertain: &mut Option<Attempted<E>>,
 ) -> Result<Settled<E>, Error> {
-    if let Some(landed) = uncertain.take_if(|uncertain| on.is_accepted(&uncertain.attempt)) {
+    if (uncertain.as_ref()).is_some_and(|uncertain| on.is_accepted(&uncertain.attempt)) {
         on.note_accepted(lock, merged).await;
         on.drop_accepted_pending(lock, merged).await?;
-        return Ok(Settled::Ended(Round::Landed(landed)));
+        let stands = stands(on, lock, tip).await?.is_continue();
+        return Ok(Settled::Ended(match uncertain.take_if(|_| stands) {
+            Some(landed) => Round::Landed(landed),
+            None => Round::Again,
+        }));
     }
     let superseded = match on.settle_receipts(lock, merged).await {
         Ok(Settlement::Accepted(retry)) => {
             on.note_accepted(lock, merged).await;
             on.drop_accepted_pending(lock, merged).await?;
-            // It only repeats an answer, so it leaves alone what others may still ask for, and
-            // publishes nothing of this store.
-            let outcome = match tip {
-                Some(tip) if on.may_be_undone(&retry) => on.fence_off(lock, tip).await?,
-                _ => PushOutcome::Ok,
-            };
-            return Ok(Settled::Ended(match fenced(on, outcome)? {
+            return Ok(Settled::Ended(match stands(on, lock, tip).await? {
                 ControlFlow::Continue(()) => Round::Recognized(retry),
                 ControlFlow::Break(()) => Round::Again,
             }));
@@ -343,6 +341,21 @@ async fn settle<E: Effects>(
     }
     *uncertain = None;
     Ok(Settled::Clear { superseded })
+}
+
+/// Makes sure that what was accepted cannot be undone any more by a push that this store sent
+/// earlier, for whomever. It answers for the past, so it leaves alone what others may still ask
+/// for, and publishes nothing of the store.
+async fn stands<E: Effects>(
+    on: &mut E,
+    lock: &E::Lock,
+    tip: Option<&Oid>,
+) -> Result<ControlFlow<()>, Error> {
+    let outcome = match tip {
+        Some(tip) if on.has_pending(lock).await? => on.fence_off(lock, tip).await?,
+        _ => PushOutcome::Ok,
+    };
+    fenced(on, outcome)
 }
 
 /// Whether the round goes on after a fence, or another one is needed.

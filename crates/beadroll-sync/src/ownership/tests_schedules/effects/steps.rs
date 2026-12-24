@@ -29,6 +29,7 @@ impl Simulated {
         }
         let tip = self.shared.borrow().tip;
         self.fetched = Some(tip);
+        self.sent_before = self.shared.borrow().commits.len();
         self.learned = tip;
         Ok(tip)
     }

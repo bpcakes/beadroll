@@ -95,20 +95,21 @@ fn crash_after_accepted_release_can_be_retried_idempotently() {
     );
 }
 
-#[test]
-fn a_claim_that_is_repeated_and_recognized_outlives_a_release_still_on_its_way() {
+/// The release is by the thread of the claim, or by another one for the same owner.
+fn check_repeated_claim_outlives_a_release_on_its_way(owner: &[&str], releases: Option<&str>) {
     let names = ["late-release-a", "late-release-b"];
     let PublishedPair { sandbox, a, b, key } =
         PublishedPair::with_machines(crate::sandbox(), names, "claim target", crate::this_build);
-    crash_after_confirm(a.cmd(["claim", &key]));
+    let named = |command: &'static str| [&[command, key.as_str()], owner].concat();
+    crash_after_confirm(a.cmd(named("claim")));
     let held = sandbox.hold_first_push();
-    let release = a.cmd(["release", &key]);
+    let release = by_thread(a.cmd(named("release")), releases);
     let release = release.env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH);
     let stopped = release.env("BEAD_FAILPOINTS", "backoff=exit(97)").run();
     stopped.assert_exit(97);
     assert!(held.stalled(), "the release is still on its way");
 
-    a.bead(["claim", &key]);
+    a.bead(named("claim"));
     held.release();
     wait_until("the release to arrive", REMOTE_SETTLES, || {
         held.finished.exists()
@@ -119,6 +120,38 @@ fn a_claim_that_is_repeated_and_recognized_outlives_a_release_still_on_its_way()
     assert!(a.show(&key).get("claim").is_some(), "it said Claimed");
     assert!(b.show(&key).get("claim").is_some());
     assert_eq!(pending(&a), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_claim_that_is_repeated_and_recognized_outlives_a_release_still_on_its_way() {
+    check_repeated_claim_outlives_a_release_on_its_way(&[], None);
+}
+
+#[test]
+fn a_repeated_claim_outlives_a_release_that_another_thread_sent_for_its_owner() {
+    check_repeated_claim_outlives_a_release_on_its_way(&["--actor", "alice"], Some("t-2"));
+}
+
+#[test]
+fn an_accepted_release_is_known_again_though_the_clock_went_back_since_the_claim() {
+    let pair = claimed_target("clock", crate::this_build);
+    let PublishedPair { a, b, key, .. } = pair;
+    a.bead(["release", &key]);
+    // It dies once it is accepted, and so does the release after it.
+    let claim = a.cmd(["claim", &key]);
+    claim
+        .failpoints("atomic-write:meta.json=exit(97)")
+        .run()
+        .assert_exit(97);
+    let release = a.cmd(["release", &key]);
+    release
+        .failpoints("clock=offset(-1d);ownership.after-confirm=exit(97)")
+        .run()
+        .assert_exit(97);
+
+    a.run_json(["release", &key]).assert_ok();
+    assert_released(&a, &b, &key);
+    assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -145,12 +178,15 @@ enum PendingFile {
     Truncated,
 }
 
-fn claim_by<'m>(a: &'m Machine, key: &str, thread: Option<&str>) -> Invocation<'m> {
-    let claim = a.cmd(["claim", key]);
+fn by_thread<'m>(command: Invocation<'m>, thread: Option<&str>) -> Invocation<'m> {
     match thread {
-        Some(thread) => claim.thread(thread),
-        None => claim,
+        Some(thread) => command.thread(thread),
+        None => command,
     }
+}
+
+fn claim_by<'m>(a: &'m Machine, key: &str, thread: Option<&str>) -> Invocation<'m> {
+    by_thread(a.cmd(["claim", key]), thread)
 }
 
 #[test]
@@ -189,7 +225,7 @@ fn a_repeated_claim_leaves_what_was_sent_to_another_remote_to_be_answered_for() 
 
 #[test]
 fn a_repeated_release_publishes_no_offline_write_whatever_is_still_pending() {
-    for (thread, fences) in [(Some("t-2"), 0), (None, 1)] {
+    for thread in [Some("t-2"), None] {
         let pair = claimed_target("offline", crate::this_build);
         let PublishedPair { sandbox, a, b, key } = &pair;
         let other = a.create("claimed, but never published");
@@ -199,8 +235,7 @@ fn a_repeated_release_publishes_no_offline_write_whatever_is_still_pending() {
         let before = remote_kinds(sandbox);
 
         a.run_json(["release", key]).assert_ok();
-        // Only an attempt of its own could still undo what the thread is told.
-        let fence = vec!["fence".to_owned(); fences];
+        let fence = vec!["fence".to_owned()];
         assert_eq!(
             remote_kinds(sandbox),
             [before, fence].concat(),

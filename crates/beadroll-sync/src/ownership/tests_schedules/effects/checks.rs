@@ -6,8 +6,8 @@ use beadroll_core::id::EventId;
 use beadroll_git::{Oid, PushOutcome};
 
 use super::super::super::protocol::{Done, Stopped};
-use super::super::world::{Property, Tree, World};
-use super::{Answer, Push, Refusal, Simulated, faults};
+use super::super::world::{Flying, Property, Tree, World};
+use super::{Answer, Beside, Push, Refusal, Simulated, faults};
 use crate::error::Error;
 use crate::link::PublishMode;
 use crate::synchronise::ROUNDS;
@@ -21,12 +21,15 @@ impl Simulated {
     }
 
     pub(in super::super) fn how(&self, ended: &Ended) -> &'static str {
-        match ended {
-            Ok(Done::Built(_)) => "built",
-            Ok(Done::Confirmed { .. }) => "confirmed",
-            Ok(Done::Recognized(_)) => self.recognized,
-            Err(Stopped::Declined(_)) => "declined",
-            Err(Stopped::Failed(_)) => "failed",
+        match (ended, self.beside) {
+            (Ok(Done::Built(_)), _) => "built",
+            (Ok(Done::Confirmed { .. }), Beside::Nothing) => "confirmed",
+            (Ok(Done::Confirmed { .. }), _) => "confirmed-beside-pending",
+            (Ok(Done::Recognized(_)), Beside::Nothing) => "recognized",
+            (Ok(Done::Recognized(_)), Beside::Pending) => "recognized-beside-pending",
+            (Ok(Done::Recognized(_)), Beside::Unpublished) => "recognized-beside-unpublished",
+            (Err(Stopped::Declined(_)), _) => "declined",
+            (Err(Stopped::Failed(_)), _) => "failed",
         }
     }
 
@@ -89,7 +92,7 @@ impl Simulated {
     }
 
     /// The accepted attempt that this command, asked again, has to answer with.
-    fn owed(&self, world: &World, accepted: &BTreeSet<EventId>) -> Option<EventId> {
+    pub(super) fn owed(&self, world: &World, accepted: &BTreeSet<EventId>) -> Option<EventId> {
         let latest = self.latest(world, accepted);
         latest.filter(|id| world.attempts[id].request == self.request)
     }
@@ -140,17 +143,11 @@ impl Simulated {
             self.breaks(Property::AnswersWithWhatWasAccepted, &why);
         }
         match ended {
-            Ok(Done::Recognized(_)) if self.added => {
-                self.breaks(
-                    Property::RepeatPublishesNothing,
-                    "adds to what is published",
-                );
-            }
             Ok(Done::Recognized(attempt)) if self.made.contains(attempt) => {
                 let why = "takes its own attempt for an earlier command's";
                 self.breaks(Property::AnswersWithWhatWasAccepted, why);
             }
-            _ => self.check_final(named),
+            _ => self.check_final(),
         }
         if !noted && !self.unnoted {
             self.breaks(Property::NotesWhatItLearned, "leaves out what is published");
@@ -178,17 +175,13 @@ impl Simulated {
         }
     }
 
-    /// An attempt that landed later would change what this command has just found, or undo what
-    /// its actor was granted.
-    fn check_final(&self, named: Option<EventId>) {
+    /// An attempt that its store sent before could undo what the command answers.
+    fn check_final(&self) {
         let world = self.shared.borrow();
-        let landing = world
-            .flying
-            .iter()
-            .filter(|push| world.may_land(push.commit));
-        let late = (landing.filter(|push| push.store == self.store))
-            .filter_map(|push| push.attempt)
-            .find(|attempt| named.is_none() || world.attempts[attempt].actor == self.actor);
+        let before = |push: &&Flying| push.store == self.store && push.commit < self.sent_before;
+        let landing = world.flying.iter().filter(before);
+        let mut landing = landing.filter(|push| world.may_land(push.commit));
+        let late = landing.find_map(|push| push.attempt);
         drop(world);
         if let Some(attempt) = late {
             let why = format!("answers while {attempt} may still land");

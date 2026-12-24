@@ -118,6 +118,11 @@ impl Simulated {
         if mode == PublishMode::IfChanged && unchanged {
             return Some(Ok(PushOutcome::Ok));
         }
+        let owed = self.owed(&world, &world.stores[self.store].tree.attempts);
+        if let Some(owed) = owed.filter(|_| !unchanged) {
+            let why = format!("#{} is owed {owed}, but adds to what is published", self.id);
+            world.breaks(Property::RepeatPublishesNothing, why);
+        }
         if tree.journals == [0; MACHINES] {
             let why = format!("#{} publishes a version without a tracker", self.id);
             world.breaks(Property::PublishesATracker, why);
@@ -137,6 +142,7 @@ impl Simulated {
             true => world.tape.below(9),
             false => match world.pushes {
                 Pushes::Judged => 0,
+                Pushes::Unheard => 1,
                 Pushes::Held => 2,
                 Pushes::Rejected => 8,
             },
@@ -144,6 +150,7 @@ impl Simulated {
         let outcome = match fault {
             1 => {
                 world.note("lost-reply");
+                world.exposed[self.actor] = attempt.is_some();
                 world.land(commit);
                 uncertain
             }
@@ -190,7 +197,6 @@ impl Simulated {
             }
             _ if world.land(commit) => {
                 self.learned = Some(commit);
-                self.added |= !unchanged;
                 world.exposed[self.actor] = attempt.is_some();
                 PushOutcome::Ok
             }
