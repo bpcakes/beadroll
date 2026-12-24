@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
@@ -55,18 +53,6 @@ impl LockWait {
         let (deadline, cancel) = self.limits(store);
         Ok(store.lock_transport(deadline, cancel)?)
     }
-}
-
-/// No effect on a store suspends, so the first poll completes a command.
-pub(super) fn completed<T>(command: impl Future<Output = T>) -> Option<T> {
-    match pin!(command).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(ended) => Some(ended),
-        Poll::Pending => None,
-    }
-}
-
-pub(super) fn suspended() -> Error {
-    Error::Validation("a board command was suspended".to_owned())
 }
 
 /// What a command does to its store and the remote, under the store's transport.lock.

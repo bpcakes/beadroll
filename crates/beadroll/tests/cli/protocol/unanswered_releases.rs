@@ -1,9 +1,14 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_test_support::{Gate, Machine, PublishedPair, Run, Sandbox, beside, within};
+use beadroll_test_support::{
+    Gate, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, sync_in_order, wait_until,
+    within,
+};
 
-use crate::fixtures::{crash_after_push, pending_attempts as pending, remote_kinds};
+use crate::fixtures::{
+    crash_after_confirm, crash_after_push, pending_attempts as pending, remote_kinds,
+};
 
 fn claimed_target(name: &str, make: fn(&Sandbox, &str) -> Machine) -> PublishedPair {
     let names: [&str; 2] = [&format!("{name}-a"), &format!("{name}-b")];
@@ -87,4 +92,30 @@ fn crash_after_accepted_release_can_be_retried_idempotently() {
         "accepted release was confirmed, but a command retry reports: {}",
         retry.stderr
     );
+}
+
+#[test]
+fn a_claim_that_is_repeated_and_recognized_outlives_a_release_still_on_its_way() {
+    let names = ["late-release-a", "late-release-b"];
+    let PublishedPair { sandbox, a, b, key } =
+        PublishedPair::with_machines(crate::sandbox(), names, "claim target", crate::this_build);
+    crash_after_confirm(a.cmd(["claim", &key]));
+    let held = sandbox.hold_first_push();
+    let release = a.cmd(["release", &key]);
+    let release = release.env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH);
+    let stopped = release.env("BEAD_FAILPOINTS", "backoff=exit(97)").run();
+    stopped.assert_exit(97);
+    assert!(held.stalled(), "the release is still on its way");
+
+    a.bead(["claim", &key]);
+    held.release();
+    wait_until("the release to arrive", REMOTE_SETTLES, || {
+        held.finished.exists()
+    });
+    sandbox.await_remote_settled();
+
+    sync_in_order(&[&b, &a, &b]);
+    assert!(a.show(&key).get("claim").is_some(), "it said Claimed");
+    assert!(b.show(&key).get("claim").is_some());
+    assert_eq!(pending(&a), Vec::<PathBuf>::new());
 }

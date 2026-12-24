@@ -5,7 +5,10 @@ use beadroll_store::{Actor, Workspace, encode_events, layout, pending_dir};
 use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Sandbox, built_bead};
 
-use super::{Acceptance, Receipt, RecognizedRetry, Retirement, Settlement, SignatureMatch, settle};
+use super::{
+    Acceptance, Judged, Receipt, RecognizedRetry, Retirement, Settlement, SignatureMatch, judge,
+    settle,
+};
 use crate::testing::{command_request, store};
 
 const REPLICA: &str = "aaaa0001";
@@ -172,4 +175,33 @@ fn receipt_read_handles_missing_files_and_retirement_does_not_reread_disk() {
         Acceptance::Accepted.retirement(&receipt, SignatureMatch::Other, Some(&receipt)),
         Retirement::AfterSuccess
     ));
+}
+
+#[test]
+fn only_the_latest_accepted_receipt_can_answer_and_it_makes_the_earlier_ones_obsolete() {
+    use Acceptance::{Accepted, Unaccepted};
+    use SignatureMatch::{Matches, Other};
+    let judged = |receipts: &[(SignatureMatch, Acceptance)]| {
+        let numbered = receipts.iter().zip(1..);
+        let Judged {
+            recognized,
+            obsolete,
+            superseded,
+        } = judge(numbered.map(|(&(m, a), n)| (n, m, a)).collect());
+        (recognized, obsolete, superseded)
+    };
+    assert_eq!(judged(&[]), (None, vec![], vec![]));
+    assert_eq!(
+        judged(&[(Matches, Unaccepted), (Other, Unaccepted)]),
+        (None, vec![], vec![1, 2])
+    );
+    assert_eq!(
+        judged(&[(Matches, Accepted), (Other, Accepted)]),
+        (None, vec![1], vec![2]),
+        "a later command has been accepted since"
+    );
+    assert_eq!(
+        judged(&[(Other, Accepted), (Matches, Accepted), (Other, Unaccepted)]),
+        (Some(2), vec![1, 3], vec![])
+    );
 }

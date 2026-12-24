@@ -13,7 +13,7 @@ use beadroll_store::{
 use crate::error::Error;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SignatureMatch {
+pub(crate) enum SignatureMatch {
     Matches,
     Other,
 }
@@ -59,7 +59,7 @@ impl Receipt {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Acceptance {
+pub(crate) enum Acceptance {
     Accepted,
     Unaccepted,
 }
@@ -74,8 +74,13 @@ impl Acceptance {
         }
     }
 
-    fn retirement(self, path: &Path, matched: SignatureMatch, latest: Option<&Path>) -> Retirement {
-        if latest.is_some_and(|latest| path.file_name() < latest.file_name()) {
+    fn retirement<N: Ord>(
+        self,
+        receipt: &N,
+        matched: SignatureMatch,
+        latest: Option<&N>,
+    ) -> Retirement {
+        if latest.is_some_and(|latest| receipt < latest) {
             Retirement::Now
         } else if self == Self::Accepted && matched == SignatureMatch::Matches {
             Retirement::Recognized
@@ -92,9 +97,9 @@ enum Retirement {
 }
 
 #[derive(Default)]
-pub(crate) struct RetireAfterSuccess(Vec<PathBuf>);
+pub(crate) struct ReceiptFiles(Vec<PathBuf>);
 
-impl RetireAfterSuccess {
+impl ReceiptFiles {
     pub(crate) fn retire(self) -> Result<(), Error> {
         forget(&self.0)
     }
@@ -239,52 +244,29 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
 pub(crate) struct RecognizedRetry {
     accepted: PathBuf,
     attempt: PathBuf,
-    retire: Vec<PathBuf>,
-}
-
-pub(crate) struct ValidatedRetry {
-    accepted: PathBuf,
-    events: Vec<AttemptEvent>,
-    retire: Vec<PathBuf>,
+    obsolete: ReceiptFiles,
 }
 
 impl RecognizedRetry {
-    pub(crate) fn validate(self) -> Result<ValidatedRetry, Error> {
+    pub(crate) fn read(self) -> Result<(Accepted, ReceiptFiles), Error> {
         let events = read_validated_attempt(&self.attempt)?;
-        Ok(ValidatedRetry {
-            accepted: self.accepted,
-            events,
-            retire: self.retire,
-        })
+        Ok((Accepted::new(events, self.accepted), self.obsolete))
     }
 
     #[cfg(test)]
     pub(crate) fn finish(self) -> Result<Accepted, Error> {
-        self.validate()?.retire()
-    }
-}
-
-impl ValidatedRetry {
-    pub(crate) fn retire(self) -> Result<Accepted, Error> {
-        forget(&self.retire)?;
-        Ok(Accepted::new(self.events, self.accepted))
-    }
-}
-
-pub(crate) struct NewCommandReceipts {
-    retire_now: Vec<PathBuf>,
-    retire_after: RetireAfterSuccess,
-}
-
-impl NewCommandReceipts {
-    pub(crate) fn retire_stale(self) -> Result<RetireAfterSuccess, Error> {
-        forget(&self.retire_now)?;
-        Ok(self.retire_after)
+        let (accepted, obsolete) = self.read()?;
+        obsolete.retire()?;
+        Ok(accepted)
     }
 }
 
 pub(crate) enum Settlement {
-    New(NewCommandReceipts),
+    New {
+        obsolete: ReceiptFiles,
+        /// Obsolete once the command that asked has succeeded.
+        superseded: ReceiptFiles,
+    },
     Accepted(RecognizedRetry),
 }
 
@@ -295,12 +277,12 @@ pub(crate) fn settle(
     signature: &str,
     confirmed_pending: &[PathBuf],
 ) -> Result<Settlement, Error> {
-    let mut retire_now = Vec::new();
+    let mut obsolete = ReceiptFiles::default();
     let mut settled = Vec::new();
     for path in receipt_files(ws)? {
         let receipt = Receipt::read(actor, &path, signature, confirmed_pending)?;
         match receipt {
-            Receipt::Malformed => retire_now.push(path),
+            Receipt::Malformed => obsolete.0.push(path),
             Receipt::Gone | Receipt::Foreign | Receipt::Pending => {}
             Receipt::Settled(matched) => settled.push((path, matched)),
         }
@@ -313,36 +295,56 @@ pub(crate) fn settle(
             (path, matched, acceptance)
         })
         .collect();
-    let latest = settled
-        .iter()
-        .rev()
-        .find(|(_, _, receipt)| *receipt == Acceptance::Accepted)
-        .map(|(path, _, _)| path.as_path());
-    let mut recognized = None;
-    let mut retire_after = RetireAfterSuccess::default();
-    for (path, matched, receipt) in &settled {
-        match receipt.retirement(path, *matched, latest) {
-            Retirement::Now => retire_now.push(path.clone()),
-            Retirement::Recognized => recognized = Some(path.clone()),
-            Retirement::AfterSuccess => retire_after.0.push(path.clone()),
-        }
-    }
-    Ok(match recognized {
+    let judged = judge(settled);
+    obsolete.0.extend(judged.obsolete);
+    Ok(match judged.recognized {
         Some(accepted) => {
-            retire_now.extend(retire_after.0);
             let name = accepted.with_extension("json");
             let attempt = claims.join(name.file_name().unwrap_or_default());
             Settlement::Accepted(RecognizedRetry {
                 accepted,
                 attempt,
-                retire: retire_now,
+                obsolete,
             })
         }
-        None => Settlement::New(NewCommandReceipts {
-            retire_now,
-            retire_after,
-        }),
+        None => Settlement::New {
+            obsolete,
+            superseded: ReceiptFiles(judged.superseded),
+        },
     })
+}
+
+/// What an actor's earlier receipts mean to its next command.
+pub(crate) struct Judged<N> {
+    pub(crate) recognized: Option<N>,
+    pub(crate) obsolete: Vec<N>,
+    /// Obsolete once the command has succeeded.
+    pub(crate) superseded: Vec<N>,
+}
+
+/// Judges receipts, oldest first, none of which has a pending attempt any more.
+pub(crate) fn judge<N: Ord + Clone>(settled: Vec<(N, SignatureMatch, Acceptance)>) -> Judged<N> {
+    let latest = settled
+        .iter()
+        .rev()
+        .find(|(_, _, acceptance)| *acceptance == Acceptance::Accepted)
+        .map(|(receipt, _, _)| receipt.clone());
+    let mut judged = Judged {
+        recognized: None,
+        obsolete: Vec::new(),
+        superseded: Vec::new(),
+    };
+    for (receipt, matched, acceptance) in settled {
+        match acceptance.retirement(&receipt, matched, latest.as_ref()) {
+            Retirement::Now => judged.obsolete.push(receipt),
+            Retirement::Recognized => judged.recognized = Some(receipt),
+            Retirement::AfterSuccess => judged.superseded.push(receipt),
+        }
+    }
+    if judged.recognized.is_some() {
+        judged.obsolete.append(&mut judged.superseded);
+    }
+    judged
 }
 
 fn forget(receipts: &[PathBuf]) -> Result<(), Error> {

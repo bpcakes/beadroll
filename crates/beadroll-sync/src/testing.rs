@@ -1,3 +1,5 @@
+pub(crate) mod tape;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;

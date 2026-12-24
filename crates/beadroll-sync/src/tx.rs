@@ -36,6 +36,7 @@ use emitter::named_parent;
 use heads::Heads;
 use materialized::Materialized;
 pub use minted::Minted;
+pub(crate) use prepared::PreparedWrite;
 
 pub(crate) use writes::{SweptPending, WriteResult, confirm_ownership};
 pub use writes::{locked, writing, writing_spent, writing_state};

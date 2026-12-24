@@ -3,11 +3,12 @@ use beadroll_store::{BoardBinding, BoardStore};
 
 use super::BoardValidator;
 use super::ack::{ExchangeAccum, TipChange};
-use super::on_store::{LockWait, OnStore, completed, suspended};
+use super::on_store::{LockWait, OnStore};
 use super::protocol::{self, Ended};
 use super::pull::{BoardPublication, SeededTip, recover_pending_rekey_under_transport};
 use super::remote::BoardRemote;
 use super::transport::Transport;
+use crate::effects::{completed, suspended};
 use crate::error::Error;
 use crate::link::{Git, SyncDirection};
 

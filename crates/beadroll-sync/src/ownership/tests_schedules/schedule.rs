@@ -1,0 +1,250 @@
+//! Which commands run for which actors, and in what order.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Waker};
+
+use super::super::protocol::{Done, Stopped, coordinate};
+use super::effects::Simulated;
+use super::sync::sync;
+use super::world::{ACTORS, Property, Request, Shared, Undone, Verb, World};
+use crate::receipts::Receipts;
+use crate::synchronise::ROUNDS;
+use crate::testing::tape::Tape;
+
+const COMMANDS: usize = 9;
+const STEPS: usize = 3000;
+/// Enough for all commands to use up their rounds one after another, for a lock they share.
+const TURNS: usize = COMMANDS * ROUNDS as usize * 25;
+
+type Command = Pin<Box<dyn Future<Output = ()>>>;
+
+pub(super) struct Outcome {
+    pub(super) broken: Option<(Property, String)>,
+    pub(super) trace: Vec<String>,
+    pub(super) fired: BTreeMap<&'static str, u64>,
+    pub(super) answers: BTreeMap<&'static str, u64>,
+    pub(super) choices: Vec<u32>,
+}
+
+impl Outcome {
+    pub(super) fn property(&self) -> Option<Property> {
+        self.broken.as_ref().map(|(property, _)| *property)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Ownership(Request),
+    Sync,
+}
+
+const KINDS: [Kind; 9] = {
+    const fn ownership(verb: Verb, receipts: Receipts) -> Kind {
+        Kind::Ownership(Request { verb, receipts })
+    }
+    [
+        ownership(Verb::Claim, Receipts::KeepRecognized),
+        ownership(Verb::Claim, Receipts::UntilAnswered),
+        ownership(Verb::Takeover, Receipts::UntilAnswered),
+        ownership(Verb::Takeover, Receipts::KeepRecognized),
+        ownership(Verb::Release, Receipts::KeepRecognized),
+        ownership(Verb::Release, Receipts::UntilAnswered),
+        ownership(Verb::Comment, Receipts::KeepRecognized),
+        Kind::Sync,
+        Kind::Sync,
+    ]
+};
+
+async fn command(shared: Shared, actor: usize, id: usize, kind: Kind) {
+    let request = match kind {
+        Kind::Ownership(request) => request,
+        Kind::Sync => {
+            let ended = sync(&shared, actor, id).await;
+            let line = format!("#{id} answers {ended:?}");
+            return shared.borrow_mut().say(line);
+        }
+    };
+    let mut on = Simulated::new(Rc::clone(&shared), actor, id, request);
+    let ended = coordinate(&mut on).await;
+    on.check_ended(&ended);
+    let (answer, receipt) = match &ended {
+        Ok(Done::Built(answer)) => (format!("{answer:?}"), None),
+        Ok(Done::Confirmed { attempt, .. }) => (format!("confirmed {attempt}"), Some(*attempt)),
+        Ok(Done::Recognized(attempt)) => (format!("recognized {attempt}"), Some(*attempt)),
+        Err(stopped) => (format!("{stopped:?}"), None),
+    };
+    if receipt.is_some() {
+        on.turn("print the answer").await;
+    }
+    let mut world = shared.borrow_mut();
+    world.answered(match &ended {
+        Ok(Done::Built(_)) => "built",
+        Ok(Done::Confirmed { .. }) => "confirmed",
+        Ok(Done::Recognized(_)) => "recognized",
+        Err(Stopped::Declined(_)) => "declined",
+        Err(Stopped::Failed(_)) => "failed",
+    });
+    world.say(format!("#{id} answers {answer}"));
+    if let Some(receipt) = receipt {
+        world.stores[ACTORS[actor]].receipts.remove(&receipt);
+    }
+    if ended.is_ok() {
+        world.unanswered[actor].clear();
+    }
+}
+
+fn step(shared: &Shared, running: &mut BTreeMap<usize, Command>, actor: usize) {
+    let Some(command) = running.get_mut(&actor) else {
+        return;
+    };
+    let done = command
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready();
+    let dies = !done && {
+        let mut world = shared.borrow_mut();
+        // A crash does the most harm between an acceptance and its answer.
+        let once_in = if world.granted[actor] { 12 } else { 100 };
+        std::mem::take(&mut world.killed) || world.fault("crash", once_in)
+    };
+    if done || dies {
+        running.remove(&actor);
+        shared.borrow_mut().granted[actor] = false;
+    }
+    shared.borrow_mut().check();
+}
+
+/// The request that the actor made last and has no answer to.
+fn unanswered(world: &World, actor: usize) -> Option<Kind> {
+    let latest = world.unanswered[actor].last()?;
+    Some(Kind::Ownership(world.attempts[latest].request))
+}
+
+/// Mostly a request that has no answer yet, the latest or the earliest.
+fn next(world: &mut World, actor: usize) -> Kind {
+    let again = match world.tape.below(4) {
+        0 | 1 => unanswered(world, actor),
+        2 => {
+            let earliest = world.unanswered[actor].first();
+            earliest.map(|earliest| Kind::Ownership(world.attempts[earliest].request))
+        }
+        _ => None,
+    };
+    again.unwrap_or_else(|| KINDS[world.tape.below(KINDS.len())])
+}
+
+fn explore(shared: &Shared) {
+    if shared.borrow_mut().tape.once_in(50) {
+        let mut world = shared.borrow_mut();
+        world.rejects_all = true;
+        world.faults = false;
+        world.say("the remote rejects every push".to_owned());
+    }
+    // An actor runs one command at a time.
+    let mut running: BTreeMap<usize, Command> = BTreeMap::new();
+    let mut started = 0;
+    for _ in 0..STEPS {
+        let mut world = shared.borrow_mut();
+        if world.broken.is_some() || (started == COMMANDS && running.is_empty()) {
+            return;
+        }
+        if world.tape.is_over() {
+            break;
+        }
+        world.weather();
+        if started < COMMANDS && world.tape.below(8) == 7 {
+            let actor = world.tape.below(ACTORS.len());
+            if let Entry::Vacant(idle) = running.entry(actor) {
+                let kind = next(&mut world, actor);
+                world.say(format!("#{started} starts for t{actor}: {kind:?}"));
+                let command = command(Rc::clone(shared), actor, started, kind);
+                idle.insert(Box::pin(command));
+                started += 1;
+            }
+        }
+        let actors: Vec<usize> = running.keys().copied().collect();
+        if actors.is_empty() {
+            continue;
+        }
+        let actor = actors[world.tape.below(actors.len())];
+        drop(world);
+        step(shared, &mut running, actor);
+    }
+    finish(shared, running);
+}
+
+/// Every command by turns, since one may wait for a lock that another holds.
+fn finish(shared: &Shared, mut running: BTreeMap<usize, Command>) {
+    for _ in 0..TURNS {
+        if running.is_empty() || shared.borrow().broken.is_some() {
+            return;
+        }
+        for actor in running.keys().copied().collect::<Vec<_>>() {
+            step(shared, &mut running, actor);
+        }
+    }
+    let why = format!("those of {:?} never finish", running.keys());
+    shared.borrow_mut().breaks(Property::CommandsFinish, why);
+}
+
+/// Without further faults, every push on its way arrives, whoever has no answer asks again, and
+/// two syncs of each store settle all.
+fn settle(shared: &Shared) {
+    {
+        let mut world = shared.borrow_mut();
+        world.faults = false;
+        world.rejects_all = false;
+        for push in std::mem::take(&mut world.flying) {
+            world.land(push.commit);
+        }
+        world.say("settling".to_owned());
+    }
+    let mut id = COMMANDS;
+    let mut alone = |actor: usize, kind: Kind| {
+        let command = command(Rc::clone(shared), actor, id, kind);
+        finish(
+            shared,
+            BTreeMap::from([(actor, Box::pin(command) as Command)]),
+        );
+        id += 1;
+    };
+    for actor in 0..ACTORS.len() {
+        let again = unanswered(&shared.borrow(), actor);
+        if let Some(kind) = again {
+            alone(actor, kind);
+        }
+    }
+    for actor in (0..ACTORS.len()).chain(0..ACTORS.len()) {
+        alone(actor, Kind::Sync);
+    }
+    let mut world = shared.borrow_mut();
+    let remote = world.tree_at(world.tip);
+    let apart =
+        (world.stores.iter()).position(|store| store.tree != remote || !store.pending.is_empty());
+    if let Some(at) = apart {
+        let store = &world.stores[at];
+        let why = format!("store {at} holds {:?} and {:?}", store.tree, store.pending);
+        world.breaks(Property::StoresConverge, why);
+    }
+}
+
+pub(super) fn run(tape: Tape, undone: Option<Undone>) -> Outcome {
+    let shared = Rc::new(RefCell::new(World::new(tape, undone)));
+    explore(&shared);
+    if shared.borrow().broken.is_none() {
+        settle(&shared);
+    }
+    let world = Rc::into_inner(shared).expect("no command outlives its schedule");
+    let world = world.into_inner();
+    Outcome {
+        broken: world.broken,
+        trace: world.trace,
+        fired: world.fired,
+        answers: world.answers,
+        choices: world.tape.into_choices(),
+    }
+}
