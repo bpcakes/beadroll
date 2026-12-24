@@ -5,19 +5,17 @@ use std::time::Duration;
 use beadroll_core::code::Code;
 use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, UncertainPush,
-    is_board_last_sync_fresh, is_board_pull_fresh, record_hook_pull_attempt,
+    BoardBinding, BoardStore, BoardTransportLock, UncertainPush, is_board_last_sync_fresh,
+    is_board_pull_fresh, record_hook_pull_attempt,
 };
 
-use super::BoardValidator;
-use super::ack::{
-    FetchMark, invalidate_after_failed_fetch, mark_before_fetch, prune_contradicted_published_state,
-};
-use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
+use super::merge::BoardMergeAcc;
+use super::on_store::{LockWait, OnStore, completed, suspended};
+use super::protocol::{self, Pulled};
 use super::remote::BoardRemote;
+use super::{BoardValidator, NoopBoardValidator};
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, SyncDirection};
-use crate::synchronise::Rebuild;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardPublication {
@@ -154,22 +152,6 @@ pub(super) enum Landing {
     Absent,
 }
 
-pub(super) fn clear_reconciled_uncertain(
-    store: &BoardStore,
-    ws_lock: &BoardWsLock<'_>,
-    reconciled: &ReconciledUncertain,
-) -> Result<(), Error> {
-    let (ReconciledUncertain::AcceptedClear(expected)
-    | ReconciledUncertain::DisplacedClear(expected)) = reconciled
-    else {
-        return Ok(());
-    };
-    if UncertainPush::read(store.dir())?.as_ref() == Some(expected) {
-        ws_lock.clear_uncertain_push()?;
-    }
-    Ok(())
-}
-
 pub(crate) fn verify_binding_unchanged(
     reloaded: &BoardBinding,
     expected: &BoardBinding,
@@ -195,37 +177,12 @@ pub(crate) fn recover_pending_rekey_under_transport(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum LockBudget {
-    Until(Deadline),
-    PerLock(Duration),
-}
-
-impl LockBudget {
-    fn limits(self, store: &BoardStore) -> (Deadline, Option<&Cancel>) {
-        let env = &store.workspace().settings.git;
-        let deadline = match self {
-            Self::Until(deadline) => deadline,
-            Self::PerLock(wait) => Deadline::after(wait),
-        };
-        (
-            deadline.min(env.deadline()),
-            env.cancellation().map(Arc::as_ref),
-        )
-    }
-
-    fn lock_transport(self, store: &BoardStore) -> Result<BoardTransportLock<'_>, Error> {
-        let (deadline, cancel) = self.limits(store);
-        Ok(store.lock_transport(deadline, cancel)?)
-    }
-}
-
 pub fn pull_board<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
     lock_deadline: Deadline,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    pull_board_inner(store, validator, LockBudget::Until(lock_deadline))
+    pull_board_inner(store, validator, LockWait::Until(lock_deadline))
 }
 
 /// Pull remote board segments using a fresh per-lock wait budget on each lock acquisition
@@ -237,7 +194,7 @@ pub fn pull_board_with_lock_wait<V: BoardValidator>(
     validator: &mut V,
     lock_wait: Duration,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    pull_board_inner(store, validator, LockBudget::PerLock(lock_wait))
+    pull_board_inner(store, validator, LockWait::PerLock(lock_wait))
 }
 
 #[derive(Debug)]
@@ -255,13 +212,13 @@ pub fn pull_board_if_last_sync_stale<V: BoardValidator>(
     lock_wait: Duration,
     interval: Duration,
 ) -> Result<ThrottledBoardPull<V::State>, Error> {
-    let lock_budget = LockBudget::PerLock(lock_wait);
-    let transport_lock = lock_budget.lock_transport(store)?;
+    let waits = LockWait::PerLock(lock_wait);
+    let transport_lock = waits.lock_transport(store)?;
     let now_ns = store.workspace().settings.clock.real_ns();
     if is_board_last_sync_fresh(store.dir(), now_ns, interval).is_some() {
         return Ok(ThrottledBoardPull::Fresh);
     }
-    let outcome = pull_board_under_transport(store, &transport_lock, validator, lock_budget)?;
+    let outcome = pull_board_under_transport(store, &transport_lock, validator, waits)?;
     Ok(ThrottledBoardPull::Pulled(Box::new(outcome)))
 }
 
@@ -274,13 +231,13 @@ pub fn pull_board_if_stale<V: BoardValidator>(
     lock_wait: Duration,
     throttle: Duration,
 ) -> Result<ThrottledBoardPull<V::State>, Error> {
-    let lock_budget = LockBudget::PerLock(lock_wait);
-    let transport_lock = lock_budget.lock_transport(store)?;
+    let waits = LockWait::PerLock(lock_wait);
+    let transport_lock = waits.lock_transport(store)?;
     let now_ns = store.workspace().settings.clock.real_ns();
     if is_board_pull_fresh(store.dir(), now_ns, throttle) {
         return Ok(ThrottledBoardPull::Fresh);
     }
-    match pull_board_under_transport(store, &transport_lock, validator, lock_budget) {
+    match pull_board_under_transport(store, &transport_lock, validator, waits) {
         Ok(outcome) => Ok(ThrottledBoardPull::Pulled(Box::new(outcome))),
         Err(err) => {
             // Only back off on transient network/timeout failures; never throttle hard binding or
@@ -296,73 +253,98 @@ pub fn pull_board_if_stale<V: BoardValidator>(
 fn pull_board_inner<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
-    lock_budget: LockBudget,
+    waits: LockWait,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    let transport_lock = lock_budget.lock_transport(store)?;
-    pull_board_under_transport(store, &transport_lock, validator, lock_budget)
+    let transport_lock = waits.lock_transport(store)?;
+    pull_board_under_transport(store, &transport_lock, validator, waits)
 }
 
 fn pull_board_under_transport<V: BoardValidator>(
     store: &BoardStore,
     transport_lock: &BoardTransportLock<'_>,
     validator: &mut V,
-    lock_budget: LockBudget,
+    waits: LockWait,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    let (deadline, cancel) = lock_budget.limits(store);
+    let (deadline, cancel) = waits.limits(store);
     recover_pending_rekey_under_transport(store, transport_lock, deadline, cancel)?;
     let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-    pull_board_from(&mut link, transport_lock, validator, lock_budget)
+    pull_board_from(&mut link, transport_lock, validator, waits)
 }
 
 pub(super) fn pull_board_from<V: BoardValidator>(
     remote: &mut dyn BoardRemote,
     transport_lock: &BoardTransportLock<'_>,
     validator: &mut V,
-    lock_budget: LockBudget,
+    waits: LockWait,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    let store = transport_lock.store();
-    let binding = transport_lock.binding().clone();
-    let mut rebuild = Rebuild::Available;
-    let mut acc = BoardMergeAcc::default();
-    let prior_tip = remote.last_seen();
-    loop {
-        match pull_board_once(
-            transport_lock,
-            remote,
-            &binding,
-            validator,
-            lock_budget,
-            &mut acc,
-        ) {
-            Ok((tip, uncertain, state)) => {
-                // Keep packfiles bounded on read-only machines once ws.lock is released.
-                let tip_changed = prior_tip.as_ref() != Some(&tip);
-                if (acc.progress == MergeProgress::Merged || tip_changed)
-                    && let Err(err) = remote.maintain()
-                    && err.interrupted()
-                {
-                    return Err(err);
-                }
-                store.workspace().settings.git.check()?;
-                let seeded = SeededTip::from_binding(&binding, tip.clone());
-                return Ok(BoardPullOutcome {
-                    tip,
-                    pulled: acc.pulled,
-                    progress: acc.progress,
-                    forks: acc.forks,
-                    uncertain,
-                    rebuilt: remote.rebuilt(),
-                    binding,
-                    state,
-                    seeded,
-                });
-            }
-            Err(error) if rebuild.consume_for_damage(&error) => {
-                remote.rebuild()?;
-            }
-            Err(error) => return Err(error),
+    let on = OnStore::new(
+        transport_lock,
+        remote,
+        validator,
+        |_, _| {},
+        waits,
+        SyncDirection::PullOnly,
+    );
+    on.pull()
+}
+
+impl<V, O> OnStore<'_, V, O>
+where
+    V: BoardValidator,
+    O: FnMut(&BoardBinding, Option<&V::State>),
+{
+    fn pull(mut self) -> Result<BoardPullOutcome<V::State>, Error> {
+        let last_seen = self.remote.last_seen();
+        let Pulled {
+            tip,
+            settled,
+            state,
+        } = completed(protocol::pull(&mut self)).ok_or_else(suspended)??;
+        let git = &self.store.workspace().settings.git;
+        git.check()?;
+        let BoardMergeAcc {
+            pulled,
+            progress,
+            forks,
+        } = self.acc.merge;
+        // Keep packfiles bounded on read-only machines once ws.lock is released.
+        if (progress == MergeProgress::Merged || last_seen.as_ref() != Some(&tip))
+            && let Err(err) = self.remote.maintain()
+            && err.interrupted()
+        {
+            return Err(err);
         }
+        git.check()?;
+        Ok(BoardPullOutcome {
+            seeded: SeededTip::from_binding(&self.binding, tip.clone()),
+            tip,
+            pulled,
+            progress,
+            forks,
+            uncertain: settled,
+            rebuilt: self.remote.rebuilt(),
+            binding: self.binding,
+            state,
+        })
     }
+}
+
+/// What a rekey starts from, which merges and records it on its own.
+pub(crate) fn fetch_published(
+    transport_lock: &BoardTransportLock<'_>,
+    remote: &mut dyn BoardRemote,
+) -> Result<(Oid, Vec<TreeEntry>), Error> {
+    let validator = &mut NoopBoardValidator;
+    let mut on = OnStore::new(
+        transport_lock,
+        remote,
+        validator,
+        |_, _| {},
+        LockWait::Until(Deadline::Never),
+        SyncDirection::PullOnly,
+    );
+    let round = completed(protocol::fetched(&mut on)).ok_or_else(suspended)??;
+    Ok((round.oid, round.listing))
 }
 
 /// The last step of a fetch that `ready` and the dirty mark have begun.
@@ -379,60 +361,4 @@ pub(super) fn fetch_and_list(
     };
     let listing = remote.listing(&tip)?;
     Ok((tip, listing))
-}
-
-pub(crate) fn fetch_and_list_round(
-    transport: &BoardTransportLock<'_>,
-    remote: &mut dyn BoardRemote,
-    binding: &BoardBinding,
-) -> Result<(Oid, Vec<TreeEntry>), Error> {
-    let mut mark = FetchMark::Untouched;
-    let fetched = remote
-        .ready()
-        .and_then(|()| mark_before_fetch(transport, &mut mark))
-        .and_then(|()| fetch_and_list(remote, binding));
-    fetched.map_err(|error| invalidate_after_failed_fetch(transport, remote, binding, mark, error))
-}
-
-fn pull_board_once<V: BoardValidator>(
-    transport: &BoardTransportLock<'_>,
-    remote: &mut dyn BoardRemote,
-    binding: &BoardBinding,
-    validator: &mut V,
-    lock_budget: LockBudget,
-    acc: &mut BoardMergeAcc,
-) -> Result<(Oid, UncertainResolution, V::State), Error> {
-    let store = transport.store();
-    let (tip, listing) = fetch_and_list_round(transport, remote, binding)?;
-    let reconciled = reconcile_uncertain_push(remote, binding, &tip, store.dir())?;
-    let uncertain = reconciled.summary();
-    let (ws_deadline, cancel) = lock_budget.limits(store);
-
-    // Declare validated state OUTSIDE ws_lock so ws_lock always drops first.
-    let validated_result: Result<V::State, Error> = (|| {
-        let ws_lock = store.lock_ws(ws_deadline, cancel)?;
-        verify_binding_unchanged(ws_lock.binding(), binding)?;
-        prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
-        let merge = merge_board_segments(
-            remote,
-            ws_lock.workspace(),
-            &tip,
-            ws_lock.binding(),
-            &listing,
-            BoardMergeScope::AllReplicas,
-            acc,
-        )?;
-        clear_reconciled_uncertain(store, &ws_lock, &reconciled)?;
-        let meta = BoardMeta {
-            last_sync: Some(store.workspace().settings.clock.real_utc_stamp()),
-            published_state: Some(merge.published_state),
-        };
-        ws_lock.write_meta(&meta)?;
-        let _ = transport.clear_publication_dirty();
-        validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)
-    })();
-    validator.after_unlock();
-    let validated_state = validated_result?;
-    store.workspace().settings.git.check()?;
-    Ok((tip, uncertain, validated_state))
 }

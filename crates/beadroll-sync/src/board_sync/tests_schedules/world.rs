@@ -12,7 +12,7 @@ use beadroll_store::{
 };
 
 use super::super::protocol::LockBudget;
-use super::super::pull::{Landing, ReconciledUncertain, SeededTip};
+use super::super::pull::{Landing, ReconciledUncertain};
 use super::tape::Tape;
 use crate::error::Error;
 
@@ -308,35 +308,6 @@ impl World {
             None => Landing::Absent,
         };
         ReconciledUncertain::judge(marker.clone(), tip, landing)
-    }
-
-    /// A pull that ended before the command began, as a write makes one to seed its exchange.
-    pub(super) fn pull(&mut self, store: usize) -> Option<SeededTip> {
-        let tip = self.tip()?;
-        let pulling = &self.stores[store];
-        let busy = pulling.transport.get().is_some() || pulling.ws.get().is_some();
-        if busy || pulling.damaged {
-            return None;
-        }
-        let theirs = self.commits[tip].log;
-        let oid = commit_oid(tip);
-        let settled = (pulling.marker.as_ref()).is_some_and(|marker| {
-            let judged = self.reconciled(marker, &oid);
-            !matches!(judged, ReconciledUncertain::StillInFlight(_))
-        });
-        let published = self.published(&theirs);
-        let pulling = &mut self.stores[store];
-        for (ours, theirs) in pulling.log.iter_mut().zip(theirs) {
-            *ours = theirs.max(*ours);
-        }
-        if settled {
-            pulling.marker = None;
-        }
-        pulling.meta.published_state = Some(published);
-        pulling.dirty = false;
-        pulling.cached = Some(tip);
-        self.show(store, Some(tip));
-        Some(SeededTip::from_binding(&self.binding, oid))
     }
 
     /// What `forget_board` asks before it deletes a store without `--force`.

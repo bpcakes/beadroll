@@ -4,15 +4,15 @@ use std::time::Duration;
 
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
-use beadroll_git::{Deadline, Env, Oid, TreeEntry};
+use beadroll_git::{Env, Oid, TreeEntry};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, PublishedPin,
-    PublishedState, SegmentDigest,
+    BoardBinding, BoardMeta, BoardTransportLock, BoardWsLock, PublishedPin, PublishedState,
+    SegmentDigest,
 };
 
 use super::merge::BoardMergeAcc;
 use super::protocol::SeedStanding;
-use super::pull::{BoardPublication, verify_binding_unchanged};
+use super::pull::BoardPublication;
 use super::remote::BoardRemote;
 use crate::error::Error;
 use crate::link::MergeProgress;
@@ -248,7 +248,7 @@ pub(super) fn prune_unlisted(
     }
 }
 
-fn should_invalidate_published_state(err: &Error) -> bool {
+pub(super) fn shows_the_board_gone(err: &Error) -> bool {
     matches!(
         err,
         Error::ManifestMissing(_)
@@ -256,95 +256,4 @@ fn should_invalidate_published_state(err: &Error) -> bool {
             | Error::FormatUnsupported(_)
             | Error::RemoteDamaged(_)
     )
-}
-
-/// Whether the publication could be marked dirty before the last fetch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum FetchMark {
-    #[default]
-    Untouched,
-    Marked,
-    Failed,
-}
-
-/// Only a record of what was fetched, written to meta.json under ws.lock, clears the mark again.
-pub(super) fn mark_before_fetch(
-    transport: &BoardTransportLock<'_>,
-    mark: &mut FetchMark,
-) -> Result<(), Error> {
-    let marked = match transport.is_publication_dirty() {
-        Ok(true) => transport.flush_publication_dirty_dir(),
-        Ok(false) => transport.mark_publication_dirty(),
-        Err(err) => Err(err),
-    };
-    *mark = match marked {
-        Ok(()) => FetchMark::Marked,
-        Err(_) => FetchMark::Failed,
-    };
-    Ok(marked?)
-}
-
-/// Drops the published digests when the fetch shows the bound board gone, or when it could not
-/// be marked dirty beforehand.
-pub(super) fn invalidate_after_failed_fetch(
-    transport: &BoardTransportLock<'_>,
-    remote: &mut dyn BoardRemote,
-    binding: &BoardBinding,
-    mark: FetchMark,
-    error: Error,
-) -> Error {
-    if remote.found_another_board()
-        || mark == FetchMark::Failed
-        || should_invalidate_published_state(&error)
-    {
-        return invalidate_published_state_or_annotate(transport, binding, mark, error);
-    }
-    error
-}
-
-fn invalidate_published_state_or_annotate(
-    transport: &BoardTransportLock<'_>,
-    binding: &BoardBinding,
-    mark: FetchMark,
-    primary: Error,
-) -> Error {
-    let store = transport.store();
-    let dirty_marked = match mark {
-        FetchMark::Marked => true,
-        FetchMark::Failed => false,
-        FetchMark::Untouched => transport.mark_publication_dirty().is_ok(),
-    };
-    let cleared = invalidate_published_state(store, binding).is_ok();
-    if cleared {
-        if dirty_marked {
-            let _ = transport.clear_publication_dirty();
-        }
-        return primary;
-    }
-    if dirty_marked {
-        return primary;
-    }
-    Error::WithHint {
-        source: Box::new(primary),
-        hint: format!(
-            "local publication state could not be invalidated; run `{}` \
-               successfully before `bead board leave --forget` (forced deletion may lose \
-               unpublished data)",
-            store.sync_command()
-        ),
-    }
-}
-
-fn invalidate_published_state(store: &BoardStore, binding: &BoardBinding) -> Result<(), Error> {
-    let cleanup_deadline =
-        Deadline::after(CLEANUP_LOCK_TIMEOUT).min(store.workspace().settings.git.deadline());
-    let ws_lock = store.lock_ws(cleanup_deadline, None)?;
-    verify_binding_unchanged(ws_lock.binding(), binding)?;
-    let last_sync = BoardMeta::read(store.dir()).ok().and_then(|m| m.last_sync);
-    let meta = BoardMeta {
-        last_sync,
-        published_state: Some(PublishedState::empty_for(ws_lock.binding())),
-    };
-    ws_lock.write_meta(&meta)?;
-    Ok(())
 }

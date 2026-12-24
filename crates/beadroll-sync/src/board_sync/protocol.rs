@@ -1,8 +1,9 @@
-//! What a board exchange does and in which order, over effects that a store and its remote perform.
+//! What a board exchange and a pull do and in which order, over effects that a store and its
+//! remote perform.
 //!
 //! An `Effects` method makes at most one durable write, so that the simulator can suspend or kill
-//! an exchange between any two. `merge` and `fetch_failed` make several, and the simulator
-//! suspends within them too. In production no effect suspends.
+//! a command between any two. `merge` makes several, and the simulator suspends within it too. In
+//! production no effect suspends.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ use beadroll_git::{Oid, TreeEntry};
 use beadroll_store::{PublishedState, SegmentDigest, UncertainPush};
 
 use super::merge::BoardMergeResult;
-use super::pull::{BoardPublication, ReconciledUncertain, SeededTip};
+use super::pull::{BoardPublication, ReconciledUncertain, SeededTip, UncertainResolution};
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult};
 use crate::synchronise::{ROUNDS, Rebuild};
@@ -44,6 +45,17 @@ pub(super) enum LockBudget {
     Round,
     /// Bounded on its own and never cancelled, so an interrupted command still cleans up.
     Cleanup,
+    /// As `Cleanup`, but not beyond the deadline of the command: the dirty mark, or a hint, does
+    /// for an invalidation that has to be given up.
+    Invalidation,
+}
+
+/// Whether the publication could be marked dirty before a fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirtyMark {
+    Untouched,
+    Made,
+    Failed,
 }
 
 pub(super) trait Effects {
@@ -53,13 +65,16 @@ pub(super) trait Effects {
     fn observe(&mut self, state: Option<&Self::State>);
     fn after_unlock(&mut self);
     fn warn(&mut self, message: String);
+    /// Whether a fetch that failed so shows that the publication on record is gone.
+    fn contradicts_record(&mut self, error: &Error) -> bool;
+    /// Tells with the error that a store could be forgotten by an obsolete record.
+    fn still_on_record(&self, error: Error) -> Error;
 
     async fn marker(&mut self) -> Result<Option<UncertainPush>, Error>;
     async fn reuse(&mut self, seed: SeededTip) -> Result<Option<RoundTip>, Error>;
     async fn ready_fetch(&mut self) -> Result<(), Error>;
     async fn mark_dirty(&mut self) -> Result<(), Error>;
     async fn fetch(&mut self) -> Result<RoundTip, Error>;
-    async fn fetch_failed(&mut self, error: Error) -> Error;
     async fn reconcile(&mut self, tip: &Oid) -> Result<ReconciledUncertain, Error>;
     async fn push(&mut self, attempt: &UncertainPush) -> BoardPushResult;
     async fn keep_pushed(&mut self, attempt: &UncertainPush) -> Result<(), Error>;
@@ -83,6 +98,7 @@ pub(super) trait Effects {
         lock: &Self::WsLock,
         published: &PublishedState,
     ) -> Result<(), Error>;
+    async fn record_nothing(&mut self, lock: &Self::WsLock) -> Result<(), Error>;
     async fn clear_dirty(&mut self, lock: &Self::WsLock);
     async fn build(&mut self, lock: &Self::WsLock, tip: &Oid) -> Result<BoardBuiltTree, Error>;
     async fn validate(&mut self, lock: &Self::WsLock) -> Result<Self::State, Error>;
@@ -278,17 +294,99 @@ async fn obtain_tip<E: Effects>(on: &mut E, seeded: Option<SeededTip>) -> Result
     {
         return Ok(round);
     }
-    match fetch(on).await {
-        Ok(round) => Ok(round),
-        Err(error) => Err(on.fetch_failed(error).await),
+    fetched(on).await
+}
+
+/// The published version. A fetch that shows the board gone, or that could not mark the
+/// publication dirty, takes the publication off the record.
+pub(super) async fn fetched<E: Effects>(on: &mut E) -> Result<RoundTip, Error> {
+    let mut mark = DirtyMark::Untouched;
+    let error = match fetch(on, &mut mark).await {
+        Ok(round) => return Ok(round),
+        Err(error) => error,
+    };
+    if on.contradicts_record(&error) || mark == DirtyMark::Failed {
+        return Err(invalidate(on, mark, error).await);
+    }
+    Err(error)
+}
+
+async fn fetch<E: Effects>(on: &mut E, mark: &mut DirtyMark) -> Result<RoundTip, Error> {
+    on.ready_fetch().await?;
+    // Marked before git may move the local ref, and cleared only once meta.json records the tip.
+    let marked = on.mark_dirty().await;
+    *mark = match marked {
+        Ok(()) => DirtyMark::Made,
+        Err(_) => DirtyMark::Failed,
+    };
+    marked?;
+    on.fetch().await
+}
+
+async fn invalidate<E: Effects>(on: &mut E, mark: DirtyMark, error: Error) -> Error {
+    let marked = match mark {
+        DirtyMark::Made => true,
+        DirtyMark::Failed => false,
+        DirtyMark::Untouched => on.mark_dirty().await.is_ok(),
+    };
+    let recorded = async {
+        let lock = on.lock(LockBudget::Invalidation).await?;
+        on.record_nothing(&lock).await?;
+        if marked {
+            on.clear_dirty(&lock).await;
+        }
+        Ok::<(), Error>(())
+    }
+    .await;
+    match recorded {
+        // Either one keeps the store from being forgotten.
+        Ok(()) => error,
+        Err(_) if marked => error,
+        Err(_) => on.still_on_record(error),
     }
 }
 
-async fn fetch<E: Effects>(on: &mut E) -> Result<RoundTip, Error> {
-    on.ready_fetch().await?;
-    // Marked before git may move the local ref, and cleared only once meta.json records the tip.
-    on.mark_dirty().await?;
-    on.fetch().await
+pub(super) struct Pulled<S> {
+    pub(super) tip: Oid,
+    pub(super) settled: UncertainResolution,
+    pub(super) state: S,
+}
+
+/// Runs under transport.lock, which the caller holds throughout.
+pub(super) async fn pull<E: Effects>(on: &mut E) -> Result<Pulled<E::State>, Error> {
+    let mut rebuild = Rebuild::Available;
+    loop {
+        match pull_once(on).await {
+            Err(error) => rebuild_once(on, &mut rebuild, error).await?,
+            pulled => return pulled,
+        }
+    }
+}
+
+async fn pull_once<E: Effects>(on: &mut E) -> Result<Pulled<E::State>, Error> {
+    let round = fetched(on).await?;
+    let earlier = on.reconcile(&round.oid).await?;
+    let state = pull_under_ws_lock(on, &round, &earlier).await;
+    on.after_unlock();
+    Ok(Pulled {
+        state: state?,
+        tip: round.oid,
+        settled: earlier.summary(),
+    })
+}
+
+async fn pull_under_ws_lock<E: Effects>(
+    on: &mut E,
+    round: &RoundTip,
+    earlier: &ReconciledUncertain,
+) -> Result<E::State, Error> {
+    let lock = on.lock(LockBudget::Round).await?;
+    on.prune(&lock, &round.listing).await?;
+    let merged = on.merge(&lock, round).await?;
+    clear_settled(on, &lock, earlier).await?;
+    on.record(&lock, &merged.published_state).await?;
+    on.clear_dirty(&lock).await;
+    on.validate(&lock).await
 }
 
 async fn prepare_under_ws_lock<E: Effects>(

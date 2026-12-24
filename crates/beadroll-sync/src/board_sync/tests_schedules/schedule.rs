@@ -6,13 +6,17 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Waker};
 
-use super::super::protocol::{LockBudget, exchange};
-use super::effects::Simulated;
+use super::super::protocol::{LockBudget, exchange, pull};
+use super::super::pull::SeededTip;
+use super::effects::{Simulated, Task};
 use super::tape::Tape;
 use super::world::{Property, STORES, Shared, Undone, World, take};
+use crate::synchronise::ROUNDS;
 
-const COMMANDS: usize = 7;
+const COMMANDS: usize = 9;
 const STEPS: usize = 3000;
+/// Enough for all commands to use up their rounds one after another, for a lock they share.
+const TURNS: usize = COMMANDS * ROUNDS as usize * 25;
 
 type Command = Pin<Box<dyn Future<Output = ()>>>;
 
@@ -32,17 +36,36 @@ impl Outcome {
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Post,
+    /// After a pull, as a write makes one to seed its exchange.
     SeededPost,
     Sync,
     SeededSync,
+    Pull,
+}
+
+async fn pulled(shared: &Shared, store: usize, id: usize) -> Option<SeededTip> {
+    let mut on = Simulated::new(Rc::clone(shared), store, id, Task::Pull);
+    on.turn("take transport.lock").await;
+    let transport = Rc::clone(&shared.borrow().stores[store].transport);
+    let _transport_lock = take(transport, id, LockBudget::Round).await;
+    let pulled = pull(&mut on).await;
+    on.check_handed_on("answer");
+    on.check_pulled(&pulled);
+    let tip = pulled.ok()?.tip;
+    Some(SeededTip::from_binding(&shared.borrow().binding, tip))
 }
 
 async fn command(shared: Shared, store: usize, id: usize, kind: Kind) {
-    let mut on = Simulated::new(Rc::clone(&shared), store, id);
     let seeded = match kind {
-        Kind::SeededPost | Kind::SeededSync => shared.borrow_mut().pull(store),
         Kind::Post | Kind::Sync => None,
+        Kind::SeededPost | Kind::SeededSync => pulled(&shared, store, id).await,
+        Kind::Pull => {
+            pulled(&shared, store, id).await;
+            let line = format!("#{id} answers its pull");
+            return shared.borrow_mut().say(line);
+        }
     };
+    let mut on = Simulated::new(Rc::clone(&shared), store, id, Task::Exchange);
     let posts = matches!(kind, Kind::Post | Kind::SeededPost);
     if posts {
         let ws = Rc::clone(&shared.borrow().stores[store].ws);
@@ -74,7 +97,7 @@ fn step(shared: &Shared, running: &mut BTreeMap<usize, Command>, id: usize) {
         .is_ready();
     let dies = !done && {
         let mut world = shared.borrow_mut();
-        std::mem::take(&mut world.killed) || world.fault("crash", 40)
+        std::mem::take(&mut world.killed) || world.fault("crash", 150)
     };
     if done || dies {
         running.remove(&id);
@@ -105,7 +128,13 @@ fn explore(shared: &Shared) {
         }
         if started < COMMANDS && world.tape.below(8) == 7 {
             let store = world.tape.below(STORES);
-            let kinds = [Kind::Post, Kind::SeededPost, Kind::Sync, Kind::SeededSync];
+            let kinds = [
+                Kind::Post,
+                Kind::SeededPost,
+                Kind::Sync,
+                Kind::SeededSync,
+                Kind::Pull,
+            ];
             let kind = kinds[world.tape.below(kinds.len())];
             world.say(format!("#{started} starts on store {store}: {kind:?}"));
             let command = command(Rc::clone(shared), store, started, kind);
@@ -125,7 +154,7 @@ fn explore(shared: &Shared) {
 
 /// Every command by turns, since one may wait for a lock that another holds.
 fn finish(shared: &Shared, mut running: BTreeMap<usize, Command>) {
-    for _ in 0..STEPS {
+    for _ in 0..TURNS {
         if running.is_empty() || shared.borrow().broken.is_some() {
             return;
         }
