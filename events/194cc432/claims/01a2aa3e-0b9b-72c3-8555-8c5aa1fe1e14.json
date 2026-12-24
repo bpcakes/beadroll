@@ -1,0 +1,1 @@
+{"v":1,"id":"01a2aa3e-0b9b-72c3-8555-8c5aa1fe1e14","replica":"194cc432","deps":["01a2aa3d-9a6e-745c-856c-98ce8cdf18bd"],"actor":{"agent":"antigravity","thread":"b6ce5f1b-da06-40a0-8ed6-77a0ebcb6726"},"op":"claim","issue":"01a2aa3d-9a6d-7414-96e1-fb8dcb5b4069","data":{"mode":"online","generation":1},"where":{"branch":"main","commit":"c96ef94590116bc897d0c4c8b8d5354755133c82"}}
