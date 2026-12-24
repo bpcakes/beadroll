@@ -242,6 +242,8 @@ fn a_board_that_starts_over_with_other_ids_is_not_taken_for_this_one() {
 fn a_push_to_a_board_that_started_over_with_other_ids_stays_on_record() {
     let answers = |mut board: Published| {
         board.append(0);
+        board.exchange_once(0);
+        board.append(0);
         let mut started_over = false;
         let pushed = board.exchange(&board.stores[0], None, || {
             if !std::mem::replace(&mut started_over, true) {
@@ -260,8 +262,27 @@ fn a_push_to_a_board_that_started_over_with_other_ids_stays_on_record() {
         };
         assert_eq!(*publication, Some(expected));
     }
-    assert!(left.stores[0].marker.is_some());
-    assert_eq!(left_again.stores[0].marker, left.stores[0].marker);
+    let marker = left.stores[0].marker.as_ref().unwrap();
+    assert!(!marker.replaces.is_empty());
+    assert_eq!(left_again.stores[0].marker.as_ref(), Some(marker));
+}
+
+#[test]
+fn a_board_that_started_over_with_other_ids_can_be_joined() {
+    let answers = |mut board: Published| {
+        board.start_over_in(ObjectFormat::Sha256);
+        let mut answers = Vec::new();
+        for store in 0..STORES {
+            answers.extend(board.rejoin(store));
+            board.append(store);
+            answers.push(board.exchange_once(store));
+        }
+        answers.extend([0, 1].map(|store| board.exchange_once(store)));
+        (answers, board.left())
+    };
+    let over_git = answers(over_git());
+    assert_eq!(answers(over_a_server()), over_git);
+    over_git.1.assert_settled();
 }
 
 #[test]

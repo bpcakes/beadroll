@@ -237,9 +237,11 @@ pub(crate) fn remote_tip(remote: &Path, ref_name: &str) -> Option<Oid> {
         .args(["rev-parse", "--verify", "--quiet", ref_name])
         .output()
         .unwrap();
-    if !out.status.success() {
+    if out.status.code() == Some(1) {
         return None;
     }
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "cannot look for {ref_name}: {said}");
     Oid::parse(String::from_utf8_lossy(&out.stdout).trim())
 }
 
