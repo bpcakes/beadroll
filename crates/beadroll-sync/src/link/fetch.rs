@@ -20,6 +20,14 @@ const FETCH_ATTEMPTS: u32 = 5;
 
 impl Link<'_> {
     pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
+        self.ready_fetch()?;
+        // Persist publication-dirty BEFORE spawning `git fetch` and never clear it on any fetch
+        // failure; only durable meta.json reconciliation under ws.lock clears the marker.
+        self.mark_board_pre_fetch_dirty()?;
+        self.fetch_readied()
+    }
+
+    pub(crate) fn ready_fetch(&mut self) -> Result<(), Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
             return Err(Error::injected(code, "fetch.result"));
         }
@@ -29,10 +37,10 @@ impl Link<'_> {
         }
         self.helpers.before_fetch();
         self.prepare_repository()?;
-        super::helpers::warm_up(self.helpers.objects.start())?;
-        // Persist publication-dirty BEFORE spawning `git fetch` and never clear it on any fetch
-        // failure; only durable meta.json reconciliation under ws.lock clears the marker.
-        self.mark_board_pre_fetch_dirty()?;
+        super::helpers::warm_up(self.helpers.objects.start())
+    }
+
+    pub(crate) fn fetch_readied(&mut self) -> Result<Option<Oid>, Error> {
         let mut attempt = 1;
         let (proc, mine) = loop {
             if attempt > 1 && self.format() == JournalFormat::Board {

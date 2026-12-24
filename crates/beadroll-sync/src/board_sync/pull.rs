@@ -10,13 +10,10 @@ use beadroll_store::{
 };
 
 use super::BoardValidator;
-use super::ack::{
-    invalidate_published_state_or_annotate, prune_contradicted_published_state,
-    should_invalidate_published_state,
-};
+use super::ack::{invalidate_after_failed_fetch, prune_contradicted_published_state};
 use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
 use crate::error::Error;
-use crate::link::{BoardFetchDirtyState, Link, MergeProgress, SyncDirection};
+use crate::link::{Link, MergeProgress, SyncDirection};
 use crate::synchronise::Rebuild;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +87,16 @@ pub(crate) enum ReconciledUncertain {
 }
 
 impl ReconciledUncertain {
+    pub(super) fn judge(existing: UncertainPush, tip: &Oid, landing: Landing) -> Self {
+        if landing == Landing::Landed {
+            Self::AcceptedClear(existing)
+        } else if existing.fetched_tip.as_ref() != Some(tip) {
+            Self::DisplacedClear(existing)
+        } else {
+            Self::StillInFlight(existing)
+        }
+    }
+
     pub(super) fn summary(&self) -> UncertainResolution {
         match self {
             Self::None => UncertainResolution::None,
@@ -130,13 +137,18 @@ pub(crate) fn reconcile_uncertain_push(
     {
         return Ok(ReconciledUncertain::Stale);
     }
-    if link.is_ancestor(&existing.commit_oid, tip)? {
-        return Ok(ReconciledUncertain::AcceptedClear(existing));
-    }
-    if existing.fetched_tip.as_ref() != Some(tip) {
-        return Ok(ReconciledUncertain::DisplacedClear(existing));
-    }
-    Ok(ReconciledUncertain::StillInFlight(existing))
+    let landing = if link.is_ancestor(&existing.commit_oid, tip)? {
+        Landing::Landed
+    } else {
+        Landing::Absent
+    };
+    Ok(ReconciledUncertain::judge(existing, tip, landing))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Landing {
+    Landed,
+    Absent,
 }
 
 pub(super) fn clear_reconciled_uncertain(
@@ -333,87 +345,48 @@ fn pull_board_under_transport<V: BoardValidator>(
     }
 }
 
-pub(crate) enum RoundTip {
-    Seeded(Oid),
-    Fetched(Oid),
+/// Lists a tip fetched earlier, unless the local ref has moved on from it.
+pub(super) fn reuse_seeded_tip(
+    link: &mut Link<'_>,
+    seed_tip: &Oid,
+) -> Result<Option<Vec<TreeEntry>>, Error> {
+    link.prepare_board_repository()?;
+    if link.remote_ref_tip()?.as_ref() != Some(seed_tip) || !link.has_commit(seed_tip)? {
+        return Ok(None);
+    }
+    match link.check_board_manifest(seed_tip) {
+        Ok(()) => Ok(Some(link.listing(seed_tip)?)),
+        Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => Err(err),
+        Err(_) => Ok(None),
+    }
 }
 
-impl RoundTip {
-    pub(super) fn oid(&self) -> &Oid {
-        match self {
-            Self::Seeded(oid) | Self::Fetched(oid) => oid,
-        }
-    }
-
-    pub(crate) fn into_oid(self) -> Oid {
-        match self {
-            Self::Seeded(oid) | Self::Fetched(oid) => oid,
-        }
-    }
+/// The last step of a fetch that `ready_fetch` and the dirty mark have begun.
+pub(super) fn fetch_and_list(
+    link: &mut Link<'_>,
+    binding: &BoardBinding,
+) -> Result<(Oid, Vec<TreeEntry>), Error> {
+    let Some(tip) = link.fetch_readied()? else {
+        return Err(Error::ManifestMissing(format!(
+            "bound board ref {} is missing on {}",
+            binding.ref_name,
+            link.url_text()
+        )));
+    };
+    let listing = link.listing(&tip)?;
+    Ok((tip, listing))
 }
 
 pub(crate) fn fetch_and_list_round(
     store: &BoardStore,
     link: &mut Link<'_>,
     binding: &BoardBinding,
-    seeded: Option<SeededTip>,
-) -> Result<(RoundTip, Vec<TreeEntry>), Error> {
-    if let Some(seed) = seeded {
-        link.prepare_board_repository()?;
-        let seed_tip = seed.tip().clone();
-        if link.remote_ref_tip()? == Some(seed_tip.clone()) && link.has_commit(&seed_tip)? {
-            match link.check_board_manifest(&seed_tip) {
-                Ok(()) => {
-                    let listing = link.listing(&seed_tip)?;
-                    return Ok((RoundTip::Seeded(seed_tip), listing));
-                }
-                Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => {
-                    return Err(err);
-                }
-                Err(_) => {}
-            }
-        }
-    }
-    let tip = match link.fetch() {
-        Ok(Some(tip)) => tip,
-        Ok(None) => {
-            let dirty = link.take_board_fetch_dirty();
-            let err = Error::ManifestMissing(format!(
-                "bound board ref {} is missing on {}",
-                binding.ref_name,
-                link.url_text()
-            ));
-            return Err(invalidate_published_state_or_annotate(
-                store, link, binding, dirty, err,
-            ));
-        }
-        Err(err) => {
-            let format_mismatch = link.take_board_format_mismatch();
-            let dirty = link.take_board_fetch_dirty();
-            if format_mismatch
-                || dirty == BoardFetchDirtyState::MarkFailed
-                || should_invalidate_published_state(&err)
-            {
-                return Err(invalidate_published_state_or_annotate(
-                    store, link, binding, dirty, err,
-                ));
-            }
-            return Err(err);
-        }
-    };
-    let dirty = link.take_board_fetch_dirty();
-    let listing = match link.listing(&tip) {
-        Ok(listing) => listing,
-        Err(err) => {
-            if should_invalidate_published_state(&err) {
-                return Err(invalidate_published_state_or_annotate(
-                    store, link, binding, dirty, err,
-                ));
-            }
-            return Err(err);
-        }
-    };
-    Ok((RoundTip::Fetched(tip), listing))
+) -> Result<(Oid, Vec<TreeEntry>), Error> {
+    let fetched = link
+        .ready_fetch()
+        .and_then(|()| link.mark_board_pre_fetch_dirty())
+        .and_then(|()| fetch_and_list(link, binding));
+    fetched.map_err(|error| invalidate_after_failed_fetch(store, link, binding, error))
 }
 
 fn pull_board_once<V: BoardValidator>(
@@ -424,8 +397,7 @@ fn pull_board_once<V: BoardValidator>(
     lock_budget: LockBudget,
     acc: &mut BoardMergeAcc,
 ) -> Result<(Oid, UncertainResolution, V::State), Error> {
-    let (round_tip, listing) = fetch_and_list_round(store, link, binding, None)?;
-    let tip = round_tip.into_oid();
+    let (tip, listing) = fetch_and_list_round(store, link, binding)?;
     let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
     let uncertain = reconciled.summary();
     let (ws_deadline, cancel) = lock_budget.limits(store);

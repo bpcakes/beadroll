@@ -1,39 +1,31 @@
+use std::collections::BTreeMap;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
-use beadroll_git::{Deadline, Oid};
-use beadroll_store::{BoardBinding, BoardMeta, BoardStore, UncertainPush};
+use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
+use beadroll_store::{
+    BoardBinding, BoardMeta, BoardStore, BoardWsLock, PublishedState, SegmentDigest, UncertainPush,
+};
 
 use super::BoardValidator;
 use super::ack::{
-    AckCtx, ExchangeAccum, ReadyPush, RoundControl, TipChange, build_published_state,
-    clear_push_uncertain, finish_push_ok, finish_unchanged, prune_contradicted_published_state,
-    seed_contradicts_published_state,
+    CLEANUP_LOCK_TIMEOUT, ExchangeAccum, TipChange, build_published_state,
+    invalidate_after_failed_fetch, prune_contradicted_published_state, seed_standing,
 };
-use super::merge::{BoardMergeScope, count_newly_pushed_lines, merge_board_segments};
+use super::merge::{
+    BoardMergeResult, BoardMergeScope, count_newly_pushed_lines, merge_board_segments,
+};
+use super::protocol::{self, Effects, Ended, LockBudget, RoundTip, SeedStanding, TipSource};
 use super::pull::{
-    BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_reconciled_uncertain,
-    fetch_and_list_round, reconcile_uncertain_push, recover_pending_rekey_under_transport,
-    verify_binding_unchanged,
+    BoardPublication, ReconciledUncertain, SeededTip, fetch_and_list, reconcile_uncertain_push,
+    recover_pending_rekey_under_transport, reuse_seeded_tip, verify_binding_unchanged,
 };
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult, Link, SyncDirection};
-use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause};
+use crate::synchronise::{conflict_detail, pause};
 
 pub use super::ack::{BoardExchangeFailure, BoardExchangeOutcome};
-
-enum RoundPlan {
-    NothingToPublish { tip: Oid },
-    InterruptedConfirmed(Error),
-    RefreshSeed,
-    ReadyToPush(Box<ReadyPush>),
-}
-
-struct PrepareRound<'a> {
-    store: &'a BoardStore,
-    binding: &'a BoardBinding,
-    seeded: Option<SeededTip>,
-    effective_deadline: Deadline,
-}
 
 fn exchange_conflict_error(link: &Link<'_>) -> Error {
     Error::SyncConflict(format!(
@@ -51,12 +43,12 @@ fn uncertain_push_error(link: &Link<'_>, message: &str) -> Error {
     ))
 }
 
-fn tip_change_since(initial: Option<&Oid>, current: &Oid) -> TipChange {
-    if initial == Some(current) {
-        TipChange::Same
-    } else {
-        TipChange::Advanced
-    }
+fn refused_push_error(binding: &BoardBinding, message: &str) -> Error {
+    Error::RemoteRefused(format!(
+        "the remote refuses bead's update of {}; nothing was lost, and retrying will not \
+         help until the remote allows it: {message}",
+        binding.ref_name
+    ))
 }
 
 pub fn exchange_board<V: BoardValidator>(
@@ -72,388 +64,283 @@ pub fn exchange_board<V: BoardValidator>(
 pub(crate) fn exchange_board_observed<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
-    mut seeded: Option<SeededTip>,
+    seeded: Option<SeededTip>,
     lock_deadline: Deadline,
-    mut observe: impl FnMut(&BoardBinding, Option<&V::State>),
+    observe: impl FnMut(&BoardBinding, Option<&V::State>),
 ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
     let mut acc = ExchangeAccum::default();
     let git_env = &store.workspace().settings.git;
-    let effective_deadline = lock_deadline.min(git_env.deadline());
+    let deadline = lock_deadline.min(git_env.deadline());
     let cancel = git_env.cancellation().map(Arc::as_ref);
-    let transport_lock = match store.lock_transport(effective_deadline, cancel) {
+    let transport_lock = match store.lock_transport(deadline, cancel) {
         Ok(lock) => lock,
         Err(err) => return Err(acc.fail(err.into(), BoardPublication::Unconfirmed, None)),
     };
     if let Err(err) =
-        recover_pending_rekey_under_transport(store, &transport_lock, effective_deadline, cancel)
+        recover_pending_rekey_under_transport(store, &transport_lock, deadline, cancel)
     {
         return Err(acc.fail(err, BoardPublication::Unconfirmed, None));
     }
     let binding = transport_lock.binding().clone();
     acc.binding = Some(binding.clone());
-    let mut link = match Link::new_board(&transport_lock, SyncDirection::Exchange) {
+    let link = match Link::new_board(&transport_lock, SyncDirection::Exchange) {
         Ok(link) => link,
         Err(err) => return Err(acc.fail(err, BoardPublication::Unconfirmed, None)),
     };
-    let mut rebuild = Rebuild::Available;
-    let mut attempt: u32 = 1;
-    let initial_remote_tip = link.remote_ref_tip().ok().flatten();
-
-    loop {
-        if attempt > ROUNDS {
-            return Err(acc.fail(
-                exchange_conflict_error(&link),
-                BoardPublication::Unconfirmed,
-                link.rebuilt.clone(),
-            ));
-        }
-        let round_seed = seeded.take().filter(|seed| seed.matches(&binding));
-        let mut round_state: Option<V::State> = None;
-        let prepared = prepare_round(
-            PrepareRound {
-                store,
-                binding: &binding,
-                seeded: round_seed,
-                effective_deadline,
-            },
-            &mut link,
-            validator,
-            &mut acc,
-            &mut round_state,
-        );
-        // A retry can install a withdrawal and then fail before validation.
-        // Invalidate the previous observation even if this round has no state.
-        observe(&binding, round_state.as_ref());
-        let plan = match prepared {
-            Ok(plan) => plan,
-            Err(error) if rebuild.consume_for_damage(&error) => {
-                drop(round_state);
-                if let Err(err) = link.rebuild() {
-                    return Err(acc.fail(err, BoardPublication::Unconfirmed, link.rebuilt.clone()));
-                }
-                continue;
-            }
-            Err(error) => {
-                drop(round_state);
-                return Err(acc.fail(error, BoardPublication::Unconfirmed, link.rebuilt.clone()));
-            }
-        };
-        let ready = match plan {
-            RoundPlan::NothingToPublish { tip } => {
-                let change = tip_change_since(initial_remote_tip.as_ref(), &tip);
-                return finish_unchanged(
-                    tip,
-                    attempt,
-                    binding,
-                    round_state,
-                    &mut link,
-                    acc,
-                    change,
-                );
-            }
-            RoundPlan::InterruptedConfirmed(err) => {
-                drop(round_state);
-                return Err(acc.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
-            }
-            RoundPlan::RefreshSeed => {
-                drop(round_state);
-                continue;
-            }
-            RoundPlan::ReadyToPush(ready) => ready,
-        };
-        let ack_ctx = AckCtx {
-            store,
-            binding: &binding,
-            ready: &ready,
-            attempt,
-        };
-        match execute_and_acknowledge(ack_ctx, &mut link, &mut rebuild, round_state, &mut acc)? {
-            RoundControl::Done(outcome) => return Ok(*outcome),
-            RoundControl::NextAttempt => attempt += 1,
-            RoundControl::RebuildAndRetry => {}
-        }
-    }
-}
-
-fn record_cleanup_failure(acc: &mut ExchangeAccum, result: Result<(), Error>, context: &str) {
-    if let Err(err) = result {
-        acc.warnings.push(format!(
-            "failed to update uncertain-push.json after {context}: {err}"
-        ));
-    }
-}
-
-fn execute_and_acknowledge<S>(
-    ctx: AckCtx<'_>,
-    link: &mut Link<'_>,
-    rebuild: &mut Rebuild,
-    round_state: Option<S>,
-    acc: &mut ExchangeAccum,
-) -> Result<RoundControl<S>, Box<BoardExchangeFailure>> {
-    let AckCtx {
+    let initial_tip = link.remote_ref_tip().ok().flatten();
+    let seeded = seeded.filter(|seed| seed.matches(&binding));
+    let mut on = OnStore {
         store,
         binding,
-        ready,
-        attempt,
-    } = ctx;
-    // Push with a lease on the tip, outside ws.lock and still under transport.lock.
-    let push_result = link.push_board_commit(&ready.commit_oid, Some(&ready.fetched_tip));
-
-    // The push has been answered: record that under ws.lock within a budget no cancellation cuts.
-    match push_result {
-        BoardPushResult::Ok => finish_push_ok(
-            AckCtx {
-                store,
-                binding,
-                ready,
-                attempt,
-            },
-            link,
-            round_state,
-            acc,
-        ),
-        BoardPushResult::Rejected => {
-            // Restore any prior in-flight push marker: a transient `[remote rejected]` (e.g.
-            // ref lock contention or unpacker error) does not prove the remote tip moved past it.
-            let cleanup = clear_push_uncertain(
-                store,
-                binding,
-                &ready.new_uncertain,
-                ready.prior_in_flight.as_ref(),
-            );
-            record_cleanup_failure(acc, cleanup, "rejected push");
-            drop(round_state);
-            if let Err(err) = link.env().check() {
-                return Err(std::mem::take(acc).fail(
-                    err.into(),
-                    BoardPublication::Unconfirmed,
-                    link.rebuilt.clone(),
-                ));
-            }
-            if let Err(err) = pause(attempt, &store.workspace().settings) {
-                return Err(std::mem::take(acc).fail(
-                    err,
-                    BoardPublication::Unconfirmed,
-                    link.rebuilt.clone(),
-                ));
-            }
-            Ok(RoundControl::NextAttempt)
-        }
-        BoardPushResult::Refused { message } => {
-            let cleanup = clear_push_uncertain(
-                store,
-                binding,
-                &ready.new_uncertain,
-                ready.prior_in_flight.as_ref(),
-            );
-            record_cleanup_failure(acc, cleanup, "refused push");
-            drop(round_state);
-            let error = Error::RemoteRefused(format!(
-                "the remote refuses bead's update of {}; nothing was lost, and retrying will not \
-                 help until the remote allows it: {message}",
-                binding.ref_name
-            ));
-            Err(std::mem::take(acc).fail(
-                error,
-                BoardPublication::Unconfirmed,
-                link.rebuilt.clone(),
-            ))
-        }
-        BoardPushResult::Uncertain { message, error } => {
-            drop(round_state);
-            let err = error.unwrap_or_else(|| uncertain_push_error(link, &message));
-            Err(std::mem::take(acc).fail(err, BoardPublication::Unknown, link.rebuilt.clone()))
-        }
-        BoardPushResult::FailedBeforeStart(error) => {
-            let cleanup = clear_push_uncertain(
-                store,
-                binding,
-                &ready.new_uncertain,
-                ready.prior_in_flight.as_ref(),
-            );
-            record_cleanup_failure(acc, cleanup, "failed push pre-start");
-            drop(round_state);
-            if rebuild.consume_for_damage(&error) {
-                if let Err(err) = link.rebuild() {
-                    return Err(std::mem::take(acc).fail(
-                        err,
-                        BoardPublication::Unconfirmed,
-                        link.rebuilt.clone(),
-                    ));
-                }
-                return Ok(RoundControl::RebuildAndRetry);
-            }
-            Err(std::mem::take(acc).fail(
-                error,
-                BoardPublication::Unconfirmed,
-                link.rebuilt.clone(),
-            ))
-        }
-    }
-}
-
-fn prepare_round<V: BoardValidator>(
-    ctx: PrepareRound<'_>,
-    link: &mut Link<'_>,
-    validator: &mut V,
-    acc: &mut ExchangeAccum,
-    state_out: &mut Option<V::State>,
-) -> Result<RoundPlan, Error> {
-    let PrepareRound {
-        store,
-        binding,
-        seeded,
-        effective_deadline,
-    } = ctx;
-    // Never reconcile an active uncertain-push.json against an unrefetched seed: force a fresh
-    // fetch whenever any uncertain marker exists or cannot be read as absent.
-    let usable_seed = match UncertainPush::read(store.dir()) {
-        Ok(None) => seeded,
-        Ok(Some(_)) | Err(_) => None,
-    };
-    let (round_tip, listing) = fetch_and_list_round(store, link, binding, usable_seed)?;
-    let tip = round_tip.oid().clone();
-    let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
-    if matches!(reconciled, ReconciledUncertain::Stale) {
-        return Err(Error::Store(beadroll_store::Error::Config(
-            "board store has a stale or corrupt uncertain-push.json from a prior binding; run \
-             `bead board rebind --force` to clear it"
-                .to_owned(),
-        )));
-    }
-    let prior_in_flight = match &reconciled {
-        ReconciledUncertain::StillInFlight(up) => Some(up.clone()),
-        _ => None,
-    };
-    let cancel = store
-        .workspace()
-        .settings
-        .git
-        .cancellation()
-        .map(Arc::as_ref);
-
-    let ws_ctx = PrepareWsCtx {
-        store,
-        binding,
-        round_tip,
-        listing,
-        reconciled,
-        prior_in_flight,
-        effective_deadline,
-        cancel,
-    };
-    let plan = prepare_under_ws_lock(ws_ctx, link, validator, acc, state_out);
-    validator.after_unlock();
-    plan
-}
-
-struct PrepareWsCtx<'a> {
-    store: &'a BoardStore,
-    binding: &'a BoardBinding,
-    round_tip: RoundTip,
-    listing: Vec<beadroll_git::TreeEntry>,
-    reconciled: ReconciledUncertain,
-    prior_in_flight: Option<UncertainPush>,
-    effective_deadline: Deadline,
-    cancel: Option<&'a beadroll_git::Cancel>,
-}
-
-fn prepare_under_ws_lock<V: BoardValidator>(
-    ctx: PrepareWsCtx<'_>,
-    link: &mut Link<'_>,
-    validator: &mut V,
-    acc: &mut ExchangeAccum,
-    state_out: &mut Option<V::State>,
-) -> Result<RoundPlan, Error> {
-    let PrepareWsCtx {
-        store,
-        binding,
-        round_tip,
-        listing,
-        reconciled,
-        prior_in_flight,
-        effective_deadline,
-        cancel,
-    } = ctx;
-    let tip = round_tip.oid().clone();
-    let ws_lock = store.lock_ws(effective_deadline, cancel)?;
-    verify_binding_unchanged(ws_lock.binding(), binding)?;
-    if matches!(round_tip, RoundTip::Seeded(_))
-        && seed_contradicts_published_state(store.dir(), link, ws_lock.binding(), &listing)?
-    {
-        return Ok(RoundPlan::RefreshSeed);
-    }
-    if matches!(round_tip, RoundTip::Fetched(_)) {
-        prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
-    }
-    let merge = merge_board_segments(
         link,
-        &tip,
-        ws_lock.binding(),
-        &listing,
-        BoardMergeScope::AllReplicas,
-        &mut acc.merge,
-    )?;
-    if matches!(round_tip, RoundTip::Fetched(_)) {
-        // Persist fetched publication digests BEFORE validation or push so a refused/failed push
-        // after a remote backup rollback never leaves obsolete digests authorizing safe forget.
-        let meta = BoardMeta {
-            last_sync: Some(store.workspace().settings.clock.real_utc_stamp()),
-            published_state: Some(merge.published_state.clone()),
+        validator,
+        observe,
+        acc,
+        deadline,
+        cancel,
+    };
+    let ended = completed(protocol::exchange(&mut on, seeded));
+    on.finish(ended, initial_tip.as_ref())
+}
+
+/// No effect on a store suspends, so the first poll completes the exchange.
+fn completed<T>(exchange: impl Future<Output = T>) -> Option<T> {
+    match pin!(exchange).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(ended) => Some(ended),
+        Poll::Pending => None,
+    }
+}
+
+struct OnStore<'a, V, O> {
+    store: &'a BoardStore,
+    binding: BoardBinding,
+    link: Link<'a>,
+    validator: &'a mut V,
+    observe: O,
+    acc: ExchangeAccum,
+    deadline: Deadline,
+    cancel: Option<&'a Cancel>,
+}
+
+impl<V: BoardValidator, O> OnStore<'_, V, O> {
+    fn finish(
+        mut self,
+        ended: Option<Ended<V::State>>,
+        initial_tip: Option<&Oid>,
+    ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
+        let Some(ended) = ended else {
+            let error = Error::Validation("a board exchange was suspended".to_owned());
+            return Err((self.acc).fail(
+                error,
+                BoardPublication::Unknown,
+                self.link.rebuilt.clone(),
+            ));
         };
-        ws_lock.write_meta(&meta)?;
-        if let Some(lock) = link.board_transport_lock() {
-            let _ = lock.clear_publication_dirty();
+        let publication = ended.publication();
+        let error = match ended {
+            Ended::Unchanged {
+                tip,
+                state,
+                attempts,
+            } => {
+                let change = if initial_tip == Some(&tip) {
+                    TipChange::Same
+                } else {
+                    TipChange::Advanced
+                };
+                let link = &mut self.link;
+                return (self.acc).finish(link, attempts, change, state, (tip, self.binding));
+            }
+            Ended::Pushed {
+                ready,
+                state,
+                attempts,
+            } => {
+                let change = TipChange::Pushed(ready.pushed);
+                let accepted = (ready.attempt.commit_oid, self.binding);
+                return (self.acc).finish(&mut self.link, attempts, change, state, accepted);
+            }
+            Ended::Failed { error, .. } => error,
+            Ended::Refused(message) => refused_push_error(&self.binding, &message),
+            Ended::Uncertain(message) => uncertain_push_error(&self.link, &message),
+            Ended::Contended => exchange_conflict_error(&self.link),
+        };
+        Err(self.acc.fail(error, publication, self.link.rebuilt.clone()))
+    }
+}
+
+impl<'a, V, O> Effects for OnStore<'a, V, O>
+where
+    V: BoardValidator,
+    O: FnMut(&BoardBinding, Option<&V::State>),
+{
+    type WsLock = BoardWsLock<'a>;
+    type State = V::State;
+
+    fn observe(&mut self, state: Option<&V::State>) {
+        (self.observe)(&self.binding, state);
+    }
+
+    fn after_unlock(&mut self) {
+        self.validator.after_unlock();
+    }
+
+    fn warn(&mut self, message: String) {
+        self.acc.warnings.push(message);
+    }
+
+    async fn marker(&mut self) -> Result<Option<UncertainPush>, Error> {
+        Ok(UncertainPush::read(self.store.dir())?)
+    }
+
+    async fn reuse(&mut self, seed: SeededTip) -> Result<Option<RoundTip>, Error> {
+        let listing = reuse_seeded_tip(&mut self.link, seed.tip())?;
+        Ok(listing.map(|listing| RoundTip {
+            source: TipSource::Seeded,
+            oid: seed.tip().clone(),
+            listing,
+        }))
+    }
+
+    async fn ready_fetch(&mut self) -> Result<(), Error> {
+        self.link.ready_fetch()
+    }
+
+    async fn mark_dirty(&mut self) -> Result<(), Error> {
+        self.link.mark_board_pre_fetch_dirty()
+    }
+
+    async fn fetch(&mut self) -> Result<RoundTip, Error> {
+        let (oid, listing) = fetch_and_list(&mut self.link, &self.binding)?;
+        Ok(RoundTip {
+            source: TipSource::Fetched,
+            oid,
+            listing,
+        })
+    }
+
+    async fn fetch_failed(&mut self, error: Error) -> Error {
+        invalidate_after_failed_fetch(self.store, &mut self.link, &self.binding, error)
+    }
+
+    async fn reconcile(&mut self, tip: &Oid) -> Result<ReconciledUncertain, Error> {
+        reconcile_uncertain_push(&mut self.link, &self.binding, tip, self.store.dir())
+    }
+
+    async fn push(&mut self, attempt: &UncertainPush) -> BoardPushResult {
+        self.link
+            .push_board_commit(&attempt.commit_oid, attempt.fetched_tip.as_ref())
+    }
+
+    async fn keep_pushed(&mut self, attempt: &UncertainPush) -> Result<(), Error> {
+        if self.link.env().check().is_err() {
+            return Ok(());
+        }
+        self.link.keep_published_board(&attempt.commit_oid)
+    }
+
+    async fn pause(&mut self, attempt: u32) -> Result<(), Error> {
+        self.link.env().check()?;
+        pause(attempt, &self.store.workspace().settings)
+    }
+
+    async fn rebuild(&mut self) -> Result<(), Error> {
+        self.link.rebuild()
+    }
+
+    async fn lock(&mut self, budget: LockBudget) -> Result<BoardWsLock<'a>, Error> {
+        let (deadline, cancel) = match budget {
+            LockBudget::Round => (self.deadline, self.cancel),
+            LockBudget::Cleanup => (Deadline::after(CLEANUP_LOCK_TIMEOUT), None),
+        };
+        let lock = self.store.lock_ws(deadline, cancel)?;
+        verify_binding_unchanged(lock.binding(), &self.binding)?;
+        Ok(lock)
+    }
+
+    async fn seed_standing(
+        &mut self,
+        lock: &BoardWsLock<'a>,
+        listing: &[TreeEntry],
+    ) -> Result<SeedStanding, Error> {
+        seed_standing(self.store.dir(), &self.link, lock.binding(), listing)
+    }
+
+    async fn prune(&mut self, lock: &BoardWsLock<'a>, listing: &[TreeEntry]) -> Result<(), Error> {
+        prune_contradicted_published_state(self.store.dir(), lock, lock.binding(), listing)
+    }
+
+    async fn merge(
+        &mut self,
+        lock: &BoardWsLock<'a>,
+        round: &RoundTip,
+    ) -> Result<BoardMergeResult, Error> {
+        merge_board_segments(
+            &mut self.link,
+            &round.oid,
+            lock.binding(),
+            &round.listing,
+            BoardMergeScope::AllReplicas,
+            &mut self.acc.merge,
+        )
+    }
+
+    async fn record(
+        &mut self,
+        lock: &BoardWsLock<'a>,
+        published: &PublishedState,
+    ) -> Result<(), Error> {
+        let meta = BoardMeta {
+            last_sync: Some(self.store.workspace().settings.clock.real_utc_stamp()),
+            published_state: Some(published.clone()),
+        };
+        Ok(lock.write_meta(&meta)?)
+    }
+
+    async fn clear_dirty(&mut self, _lock: &BoardWsLock<'a>) {
+        if let Some(transport_lock) = self.link.board_transport_lock() {
+            let _ = transport_lock.clear_publication_dirty();
         }
     }
-    let built = link.build_board_tree(&tip)?;
-    let validated =
-        match validator.validate_after_merge(&ws_lock, SyncDirection::Exchange, acc.merge.progress)
-        {
-            Ok(state) => state,
-            Err(err)
-                if err.interrupted()
-                    && matches!(round_tip, RoundTip::Fetched(_))
-                    && matches!(built, BoardBuiltTree::Unchanged) =>
-            {
-                let _ = clear_reconciled_uncertain(store, &ws_lock, &reconciled);
-                return Ok(RoundPlan::InterruptedConfirmed(err));
-            }
-            Err(err) => return Err(err),
+
+    async fn build(&mut self, _lock: &BoardWsLock<'a>, tip: &Oid) -> Result<BoardBuiltTree, Error> {
+        self.link.build_board_tree(tip)
+    }
+
+    async fn validate(&mut self, lock: &BoardWsLock<'a>) -> Result<V::State, Error> {
+        let progress = self.acc.merge.progress;
+        self.validator
+            .validate_after_merge(lock, SyncDirection::Exchange, progress)
+    }
+
+    async fn commit(
+        &mut self,
+        lock: &BoardWsLock<'a>,
+        tip: &Oid,
+        tree: &Oid,
+        digests: BTreeMap<String, SegmentDigest>,
+        merged: &BoardMergeResult,
+    ) -> Result<(UncertainPush, i64), Error> {
+        let pushed = count_newly_pushed_lines(&mut self.link, &digests, &merged.remote_lines)?;
+        let attempt = UncertainPush {
+            binding_epoch: self.binding.binding_epoch,
+            endpoint: self.binding.endpoint.clone(),
+            fetched_tip: Some(tip.clone()),
+            commit_oid: self.link.build_board_commit(Some(tip), tree, "sync")?,
+            commit_published: build_published_state(lock.binding(), digests),
         };
-    *state_out = Some(validated);
-    clear_reconciled_uncertain(store, &ws_lock, &reconciled)?;
-    match built {
-        BoardBuiltTree::Unchanged => {
-            // A seeded no-op cannot prove the remote tip did not advance or get deleted since
-            // PullOnly; force a fresh fetch before returning Confirmed.
-            if matches!(round_tip, RoundTip::Seeded(_)) {
-                return Ok(RoundPlan::RefreshSeed);
-            }
-            Ok(RoundPlan::NothingToPublish {
-                tip: round_tip.into_oid(),
-            })
-        }
-        BoardBuiltTree::Changed { tree, digests } => {
-            let pushed = count_newly_pushed_lines(link, &digests, &merge.remote_lines)?;
-            let commit_oid = link.build_board_commit(Some(&tip), &tree, "sync")?;
-            let commit_published = build_published_state(ws_lock.binding(), digests);
-            let new_uncertain = UncertainPush {
-                binding_epoch: binding.binding_epoch,
-                endpoint: binding.endpoint.clone(),
-                fetched_tip: Some(tip.clone()),
-                commit_oid: commit_oid.clone(),
-                commit_published: commit_published.clone(),
-            };
-            ws_lock.write_uncertain_push(&new_uncertain)?;
-            Ok(RoundPlan::ReadyToPush(Box::new(ReadyPush {
-                fetched_tip: tip,
-                commit_oid,
-                commit_published,
-                new_uncertain,
-                prior_in_flight,
-                pushed,
-            })))
-        }
+        Ok((attempt, pushed))
+    }
+
+    async fn write_marker(
+        &mut self,
+        lock: &BoardWsLock<'a>,
+        push: &UncertainPush,
+    ) -> Result<(), Error> {
+        Ok(lock.write_uncertain_push(push)?)
+    }
+
+    async fn clear_marker(&mut self, lock: &BoardWsLock<'a>) -> Result<(), Error> {
+        Ok(lock.clear_uncertain_push()?)
     }
 }
