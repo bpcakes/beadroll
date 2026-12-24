@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::future::pending;
 
 use beadroll_git::{Oid, TreeEntry};
-use beadroll_store::{PublishedState, SegmentDigest, UncertainPush};
+use beadroll_store::{PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 
 use super::super::ack::{Pruning, prune_unlisted, standing_against};
 use super::super::merge::BoardMergeResult;
@@ -323,11 +323,11 @@ impl Effects for Simulated {
         })
     }
 
-    async fn record(&mut self, lock: &Lock, published: &PublishedState) -> Result<(), Error> {
+    async fn record(&mut self, lock: &Lock, published: PublishedState) -> Result<(), Error> {
         let records = lock.budget == LockBudget::Cleanup || !self.undone(Undone::DigestsBeforePush);
         self.write_under(lock, "record publication", |store| {
             if records {
-                store.meta.published_state = Some(published.clone());
+                store.meta.published_state = Some(published);
             }
         })
         .await?;
@@ -419,7 +419,7 @@ impl Effects for Simulated {
         tip: &Oid,
         tree: &Oid,
         digests: BTreeMap<String, SegmentDigest>,
-        merged: &BoardMergeResult,
+        _remote_lines: &BTreeMap<String, usize>,
     ) -> Result<(UncertainPush, i64), Error> {
         self.git("commit").await?;
         let mut world = self.shared.borrow_mut();
@@ -434,7 +434,7 @@ impl Effects for Simulated {
             fetched_tip: Some(tip.clone()),
             commit_oid: commit_oid(world.commits.len() - 1),
             commit_published: PublishedState {
-                pin: merged.published_state.pin.clone(),
+                pin: PublishedPin::from_binding(&world.binding),
                 segments: digests,
             },
         };

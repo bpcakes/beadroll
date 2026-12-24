@@ -126,12 +126,13 @@ impl<V: BoardValidator, O> OnStore<'_, V, O> {
                 return (self.acc).finish(self.remote, env, attempts, change, state, seen);
             }
             Ended::Pushed {
-                ready,
+                tip,
+                pushed,
                 state,
                 attempts,
             } => {
-                let change = TipChange::Pushed(ready.pushed);
-                let accepted = (ready.attempt.commit_oid, self.binding);
+                let change = TipChange::Pushed(pushed);
+                let accepted = (tip, self.binding);
                 return (self.acc).finish(self.remote, env, attempts, change, state, accepted);
             }
             Ended::Failed { error, .. } => error,

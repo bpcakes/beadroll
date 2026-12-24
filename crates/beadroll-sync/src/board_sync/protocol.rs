@@ -93,11 +93,8 @@ pub(super) trait Effects {
         lock: &Self::WsLock,
         round: &RoundTip,
     ) -> Result<BoardMergeResult, Error>;
-    async fn record(
-        &mut self,
-        lock: &Self::WsLock,
-        published: &PublishedState,
-    ) -> Result<(), Error>;
+    async fn record(&mut self, lock: &Self::WsLock, published: PublishedState)
+    -> Result<(), Error>;
     async fn record_nothing(&mut self, lock: &Self::WsLock) -> Result<(), Error>;
     async fn clear_dirty(&mut self, lock: &Self::WsLock);
     async fn build(&mut self, lock: &Self::WsLock, tip: &Oid) -> Result<BoardBuiltTree, Error>;
@@ -108,7 +105,7 @@ pub(super) trait Effects {
         tip: &Oid,
         tree: &Oid,
         digests: BTreeMap<String, SegmentDigest>,
-        merged: &BoardMergeResult,
+        remote_lines: &BTreeMap<String, usize>,
     ) -> Result<(UncertainPush, i64), Error>;
     async fn write_marker(
         &mut self,
@@ -125,7 +122,8 @@ pub(super) enum Ended<S> {
         attempts: u32,
     },
     Pushed {
-        ready: Box<ReadyPush>,
+        tip: Oid,
+        pushed: i64,
         state: S,
         attempts: u32,
     },
@@ -216,9 +214,14 @@ pub(super) async fn exchange<E: Effects>(
         // Outside ws.lock, so local writers append while the push is on its way.
         match on.push(&ready.attempt).await {
             BoardPushResult::Ok => {
-                acknowledge(on, &ready).await;
+                let ReadyPush {
+                    attempt, pushed, ..
+                } = *ready;
+                let tip = attempt.commit_oid.clone();
+                acknowledge(on, attempt).await;
                 return Ended::Pushed {
-                    ready,
+                    tip,
+                    pushed,
                     state,
                     attempts,
                 };
@@ -384,7 +387,7 @@ async fn pull_under_ws_lock<E: Effects>(
     on.prune(&lock, &round.listing).await?;
     let merged = on.merge(&lock, round).await?;
     clear_settled(on, &lock, earlier).await?;
-    on.record(&lock, &merged.published_state).await?;
+    on.record(&lock, merged.published_state).await?;
     on.clear_dirty(&lock).await;
     on.validate(&lock).await
 }
@@ -404,11 +407,14 @@ async fn prepare_under_ws_lock<E: Effects>(
             }
         }
     }
-    let merged = on.merge(&lock, &round).await?;
+    let BoardMergeResult {
+        published_state,
+        remote_lines,
+    } = on.merge(&lock, &round).await?;
     if round.source == TipSource::Fetched {
         // Before validation or push, so that a refused push after the remote was restored from a
         // backup never leaves obsolete digests authorizing a safe forget.
-        on.record(&lock, &merged.published_state).await?;
+        on.record(&lock, published_state).await?;
         on.clear_dirty(&lock).await;
     }
     let built = on.build(&lock, &round.oid).await?;
@@ -438,7 +444,9 @@ async fn prepare_under_ws_lock<E: Effects>(
         ReconciledUncertain::StillInFlight(prior) => Some(prior),
         _ => None,
     };
-    let committed = on.commit(&lock, &round.oid, &tree, digests, &merged).await;
+    let committed = on
+        .commit(&lock, &round.oid, &tree, digests, &remote_lines)
+        .await;
     let recorded = match committed {
         Ok((attempt, pushed)) => on.write_marker(&lock, &attempt).await.map(|()| ReadyPush {
             attempt,
@@ -483,23 +491,23 @@ async fn replace_marker<E: Effects>(
 }
 
 /// The remote accepted the push, so nothing that fails here takes its confirmation back.
-async fn acknowledge<E: Effects>(on: &mut E, ready: &ReadyPush) {
-    if let Err(error) = on.keep_pushed(&ready.attempt).await {
+async fn acknowledge<E: Effects>(on: &mut E, attempt: UncertainPush) {
+    if let Err(error) = on.keep_pushed(&attempt).await {
         on.warn(format!(
             "push was accepted by remote, but updating local refs/beads/remote failed: {error}"
         ));
     }
-    if let Err(error) = record_accepted(on, &ready.attempt).await {
+    if let Err(error) = record_accepted(on, attempt.commit_published).await {
         on.warn(format!(
             "push was accepted by remote, but updating local board metadata failed: {error}"
         ));
     }
 }
 
-async fn record_accepted<E: Effects>(on: &mut E, attempt: &UncertainPush) -> Result<(), Error> {
+async fn record_accepted<E: Effects>(on: &mut E, published: PublishedState) -> Result<(), Error> {
     let lock = on.lock(LockBudget::Cleanup).await?;
     on.clear_marker(&lock).await?;
-    on.record(&lock, &attempt.commit_published).await?;
+    on.record(&lock, published).await?;
     on.clear_dirty(&lock).await;
     Ok(())
 }
