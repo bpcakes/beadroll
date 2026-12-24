@@ -156,6 +156,7 @@ impl Server {
     }
 
     fn publish(&mut self, version: Oid) {
+        assert_eq!(version.format(), self.format);
         let segments = &self.versions[&version].segments;
         let held = |id: &Oid| self.contents.contains_key(id);
         assert!(segments.values().all(held), "a segment was not sent");

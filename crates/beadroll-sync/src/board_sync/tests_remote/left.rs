@@ -9,7 +9,7 @@ use beadroll_store::{
     BoardMeta, BoardStore, SegmentDigest, UncertainPush, board_segment_files, layout, read,
     relative,
 };
-use beadroll_test_support::git_command;
+use beadroll_test_support::plumbing_in;
 
 use super::super::tests_support::remote_tip;
 use super::board::{Place, Published};
@@ -22,12 +22,14 @@ type Digests = BTreeMap<String, SegmentDigest>;
 #[derive(Debug, PartialEq)]
 pub(super) struct Marker {
     attempted: Digests,
-    replaces: Segments,
+    pub(super) replaces: Segments,
 }
 
 /// What one store has on disk. Replicas go by the number of their store.
 #[derive(Debug, PartialEq)]
 pub(super) struct OnDisk {
+    /// Of the ids in its binding.
+    format: ObjectFormat,
     /// Where it appends.
     own: String,
     pub(super) journals: Journals,
@@ -41,6 +43,8 @@ pub(super) struct OnDisk {
 pub(super) struct Left {
     pub(super) stores: Vec<OnDisk>,
     pub(super) published: Option<Segments>,
+    /// Of the ids of what is published.
+    format: Option<ObjectFormat>,
     /// How many versions led to the published one, with it.
     versions: usize,
     appended: Journals,
@@ -50,10 +54,10 @@ pub(super) fn own_segment(store: &BoardStore) -> String {
     format!("events/{}/000001.jsonl", store.initial_binding().replica)
 }
 
-fn digest_of(text: &str) -> SegmentDigest {
+fn digest_of(text: &str, format: ObjectFormat) -> SegmentDigest {
     SegmentDigest {
         len: text.len() as u64,
-        oid: object_id(ObjectKind::Blob, text.as_bytes(), ObjectFormat::Sha1),
+        oid: object_id(ObjectKind::Blob, text.as_bytes(), format),
     }
 }
 
@@ -68,19 +72,24 @@ impl Left {
             }
         }
         for (path, id) in self.published.iter().flatten() {
-            let all = &self.appended[path];
+            let (all, format) = (&self.appended[path], self.format.unwrap());
             let mut ends = all.match_indices('\n').map(|(at, _)| at + 1);
-            assert!(ends.any(|end| digest_of(&all[..end]).oid == *id), "{path}");
+            assert!(
+                ends.any(|end| digest_of(&all[..end], format).oid == *id),
+                "{path}"
+            );
         }
     }
 
     /// Every store and the remote have all that was ever appended, and nothing is left to do.
     pub(super) fn assert_settled(&self) {
-        let digest = |(path, text): (&String, &String)| (path.clone(), digest_of(text));
+        let format = self.format.unwrap();
+        let digest = |(path, text): (&String, &String)| (path.clone(), digest_of(text, format));
         let digests: Digests = self.appended.iter().map(digest).collect();
         let ids = digests.iter().map(|(path, digest)| (path, &digest.oid));
         assert!(ids.eq(self.published.iter().flatten()), "{self:?}");
         for store in &self.stores {
+            assert_eq!(store.format, format);
             assert_eq!(store.journals, self.appended);
             assert_eq!(store.recorded.as_ref(), Some(&digests));
             assert!(store.marker.is_none() && !store.dirty, "{store:?}");
@@ -90,10 +99,7 @@ impl Left {
 
 /// The journal segments in a commit.
 fn segments_in(git_dir: &Path, commit: &Oid) -> Segments {
-    let mut git = git_command();
-    git.arg("--git-dir").arg(git_dir);
-    let listed = git.args(["ls-tree", "-r", commit.as_str()]).output();
-    let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
+    let listed = plumbing_in(git_dir, &["ls-tree", "-r", commit.as_str()], None);
     (listed.lines())
         .filter_map(|line| line.split_once('\t'))
         .filter(|(_, path)| path.starts_with("events/"))
@@ -105,10 +111,7 @@ fn segments_in(git_dir: &Path, commit: &Oid) -> Segments {
 }
 
 fn versions_in(git_dir: &Path, commit: &Oid) -> usize {
-    let mut git = git_command();
-    git.arg("--git-dir").arg(git_dir);
-    let counted = git.args(["rev-list", "--count", commit.as_str()]).output();
-    let counted = String::from_utf8(counted.unwrap().stdout).unwrap();
+    let counted = plumbing_in(git_dir, &["rev-list", "--count", commit.as_str()], None);
     counted.trim().parse().unwrap()
 }
 
@@ -131,13 +134,6 @@ impl Published {
         segments.into_iter().map(named).collect()
     }
 
-    fn segments_of(&self, version: &Oid) -> Segments {
-        match &self.place {
-            Place::Git(remote) => segments_in(remote, version),
-            Place::Server(server) => server.server().segments_of(version).clone(),
-        }
-    }
-
     pub(super) fn still_includes(&self, version: &Oid) -> bool {
         match &self.place {
             Place::Git(remote) => remote_tip(remote, DEFAULT_BOARD_REF).as_ref() == Some(version),
@@ -157,21 +153,25 @@ impl Published {
         let attempted = push.commit_published.segments;
         let ids = (attempted.iter()).map(|(path, digest)| (path.clone(), digest.oid.clone()));
         let ids: Segments = ids.collect();
-        match &self.place {
+        // The remote may not have that version any more.
+        let replaced = match &self.place {
             Place::Git(_) => {
                 let git_dir = store.sync_git_dir();
                 let parent = remote_tip(&git_dir, &format!("{}^", push.commit_oid));
                 assert_eq!(parent.as_ref(), Some(&replaces));
                 assert_eq!(segments_in(&git_dir, &push.commit_oid), ids);
+                segments_in(&git_dir, &replaces)
             }
             Place::Server(server) => {
                 let meant = (Some(replaces.clone()), ids);
-                assert_eq!(*server.server().named(&push.commit_oid), meant);
+                let server = server.server();
+                assert_eq!(*server.named(&push.commit_oid), meant);
+                server.segments_of(&replaces).clone()
             }
-        }
+        };
         Some(Marker {
             attempted: self.by_name(attempted),
-            replaces: self.by_name(self.segments_of(&replaces)),
+            replaces: self.by_name(replaced),
         })
     }
 
@@ -188,6 +188,7 @@ impl Published {
             self.by_name(recorded.segments)
         });
         OnDisk {
+            format: store.initial_binding().object_format,
             own: self.named(&own_segment(store)),
             journals,
             recorded,
@@ -198,14 +199,17 @@ impl Published {
     }
 
     pub(super) fn left(&self) -> Left {
-        let (published, versions) = match &self.place {
-            Place::Git(remote) => match remote_tip(remote, DEFAULT_BOARD_REF) {
-                Some(tip) => (Some(segments_in(remote, &tip)), versions_in(remote, &tip)),
-                None => (None, 0),
-            },
+        let (tip, published, versions) = match &self.place {
+            Place::Git(remote) => {
+                let tip = remote_tip(remote, DEFAULT_BOARD_REF);
+                let published = tip.as_ref().map(|tip| segments_in(remote, tip));
+                let versions = tip.as_ref().map_or(0, |tip| versions_in(remote, tip));
+                (tip, published, versions)
+            }
             Place::Server(server) => {
                 let server = server.server();
-                (server.segments().cloned(), server.versions().count())
+                let (published, versions) = (server.segments().cloned(), server.versions().count());
+                (server.published.clone(), published, versions)
             }
         };
         let left = Left {
@@ -215,6 +219,7 @@ impl Published {
                 .map(|store| self.on_disk(store))
                 .collect(),
             published: published.map(|segments| self.by_name(segments)),
+            format: tip.as_ref().map(Oid::format),
             versions,
             appended: self.appended.clone(),
         };
