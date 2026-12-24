@@ -12,8 +12,8 @@ use beadroll_store::{PublishedState, SegmentDigest, UncertainPush};
 
 use super::merge::BoardMergeResult;
 use super::pull::{BoardPublication, ReconciledUncertain, SeededTip, UncertainResolution};
+use super::remote::{BoardBuiltTree, BoardPushResult};
 use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult};
 use crate::synchronise::{ROUNDS, Rebuild};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

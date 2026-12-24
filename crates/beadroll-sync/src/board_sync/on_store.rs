@@ -23,9 +23,9 @@ use super::pull::{
     ReconciledUncertain, SeededTip, fetch_and_list, reconcile_uncertain_push,
     verify_binding_unchanged,
 };
-use super::remote::BoardRemote;
+use super::remote::{BoardBuiltTree, BoardPushResult, BoardRemote};
 use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult, SyncDirection};
+use crate::link::SyncDirection;
 use crate::synchronise::pause;
 
 /// How long a command waits for the locks of its store.
@@ -302,7 +302,7 @@ where
             binding_epoch: self.binding.binding_epoch,
             endpoint: self.binding.endpoint.clone(),
             fetched_tip: Some(tip.clone()),
-            commit_oid: self.remote.commit(tip, tree)?,
+            commit_oid: self.remote.commit(Some(tip), tree)?,
             commit_published: build_published_state(lock.binding(), digests),
         };
         Ok((attempt, pushed))

@@ -15,20 +15,9 @@ use super::board_publish::ensure_bare_repo;
 use super::helpers::Helpers;
 use super::known::KnownObjects;
 use super::{JournalFormat, Link, LinkKind, SyncDirection};
+use crate::board_sync::transport::{BoardManifestPolicy, StagedBoard};
 use crate::error::Error;
 use crate::tx::Spent;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum BoardManifestPolicy {
-    Discover {
-        expected_kind: String,
-    },
-    Pinned {
-        kind: String,
-        workspace: String,
-        prefix: String,
-    },
-}
 
 #[derive(Debug)]
 pub(crate) enum BoardTransportWitness<'a> {
@@ -81,18 +70,6 @@ pub(crate) struct BoardLinkState<'a> {
     pub(crate) last_fetch_format_mismatch: bool,
 }
 
-pub(crate) struct StagedBoardLinkSpec<'a> {
-    pub(crate) ws: &'a Workspace,
-    pub(crate) staged: &'a StagedBoardDir,
-    pub(crate) ref_name: &'a str,
-    pub(crate) remote_raw: &'a str,
-    pub(crate) expected_endpoint: &'a str,
-    pub(crate) ssh_command: Option<&'a str>,
-    pub(crate) object_format: ObjectFormat,
-    pub(crate) direction: SyncDirection,
-    pub(crate) policy: BoardManifestPolicy,
-}
-
 struct BoardLinkSpec<'a> {
     ws: &'a Workspace,
     witness: BoardTransportWitness<'a>,
@@ -112,11 +89,7 @@ impl<'a> Link<'a> {
     ) -> Result<Link<'a>, Error> {
         let binding = transport.binding();
         let ws = transport.store().workspace();
-        let policy = BoardManifestPolicy::Pinned {
-            kind: binding.kind.clone(),
-            workspace: binding.workspace.clone(),
-            prefix: binding.prefix.clone(),
-        };
+        let policy = BoardManifestPolicy::of(binding);
         Self::build_board_link(BoardLinkSpec {
             ws,
             witness: BoardTransportWitness::Installed(transport),
@@ -130,7 +103,7 @@ impl<'a> Link<'a> {
         })
     }
 
-    pub(crate) fn new_board_staged(spec: StagedBoardLinkSpec<'a>) -> Result<Link<'a>, Error> {
+    pub(crate) fn new_board_staged(spec: StagedBoard<'a>) -> Result<Link<'a>, Error> {
         Self::build_board_link(BoardLinkSpec {
             ws: spec.ws,
             witness: BoardTransportWitness::Staged(spec.staged),

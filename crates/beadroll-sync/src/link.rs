@@ -2,8 +2,10 @@ mod asked;
 mod board;
 mod board_cache;
 mod board_manifest;
+mod board_probe;
 mod board_publish;
 mod board_remote;
+mod board_transport;
 #[cfg(test)]
 mod cancellation;
 mod fetch;
@@ -16,9 +18,7 @@ mod read;
 mod replaced;
 mod write;
 
-pub(crate) use board::{BoardManifestPolicy, StagedBoardLinkSpec};
-pub(crate) use board_cache::{map_endpoint_error, verify_or_rebuild_board_sync_git};
-pub(crate) use board_publish::{BoardBuiltTree, BoardPushResult, init_bare_repo};
+pub(crate) use board_transport::Git;
 pub(crate) use merge::MergeFacts;
 pub use merge::MergeProgress;
 pub(crate) use merge::Merged;
@@ -46,6 +46,7 @@ use crate::error::Error;
 use crate::tx::Spent;
 
 use self::board::{BoardLinkState, BoardTransportWitness};
+use self::board_cache::verify_or_rebuild_board_sync_git;
 use self::helpers::Helpers;
 use self::known::KnownObjects;
 use self::origin::one_repository;

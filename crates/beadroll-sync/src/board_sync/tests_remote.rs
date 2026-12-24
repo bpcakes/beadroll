@@ -1,16 +1,22 @@
 //! The same steps over git and over a server, which must leave the same boards behind.
 
 mod board;
+mod client;
+mod left;
 mod server;
 mod steps;
 mod storage;
 
-use board::STORES;
+use board::{
+    Answered, Published, STORES, nowhere_on_a_server, nowhere_on_git, over_a_server, over_git,
+};
 use steps::Step::{
     self, AnswerLost, Append, CutOff, Delete, Exchange, LostOnTheWay, Overtaken, Pull,
-    PullAndExchange, Refused, Restore, RollBack, Unreachable,
+    PullAndExchange, Rebind, Refused, Rejoin, Restore, RollBack, Unreachable,
 };
 use steps::agree_on;
+
+use crate::board_tx::BoardRekeyCompletion;
 
 #[test]
 fn stores_exchange_what_they_append() {
@@ -131,9 +137,110 @@ fn an_exchange_may_start_from_what_a_pull_has_seen() {
 }
 
 #[test]
+fn a_board_is_made_once_and_joined_only_once_it_is_there() {
+    let answers = |mut board: Published| -> Vec<Answered> {
+        vec![board.join(0), board.make(0), board.make(1), board.join(1)]
+    };
+    let over_git = answers(nowhere_on_git());
+    assert_eq!(answers(nowhere_on_a_server()), over_git);
+    assert!(matches!(over_git[2], Answered::Failed { .. }));
+    assert!(matches!(over_git[3], Answered::Joined { .. }));
+}
+
+#[test]
+fn a_board_whose_making_was_not_heard_of_can_be_joined() {
+    let answers = |mut board: Published| -> Vec<Answered> {
+        vec![board.make_unheard(0), board.make(0), board.join(0)]
+    };
+    let over_git = answers(nowhere_on_git());
+    assert_eq!(answers(nowhere_on_a_server()), over_git);
+    assert!(matches!(over_git[2], Answered::Joined { .. }));
+}
+
+#[test]
+fn a_store_that_is_forgotten_and_joins_again_finds_everything() {
+    let kept = [Append(0), Rejoin(0), Exchange(0), Append(1), Exchange(1)];
+    let forgotten = [
+        Exchange(0),
+        Rejoin(0),
+        Append(0),
+        Exchange(0),
+        Exchange(1),
+        Exchange(2),
+    ];
+    agree_on(&[&kept[..], &forgotten].concat()).assert_settled();
+    // A join records what it fetched, like a pull.
+    let mut left = agree_on(&[Append(1), Exchange(1), Rejoin(0)]);
+    let joined = left.stores.swap_remove(0);
+    let recorded = joined.recorded.unwrap();
+    assert!(recorded.keys().eq(joined.journals.keys()) && !recorded.is_empty());
+}
+
+#[test]
+fn a_store_that_is_bound_anew_publishes_what_it_has() {
+    let steps = [
+        Append(0),
+        Exchange(0),
+        Append(0),
+        LostOnTheWay(0),
+        Rebind(0),
+        Rejoin(0),
+        Exchange(0),
+        Exchange(1),
+        Exchange(2),
+    ];
+    agree_on(&steps).assert_settled();
+    // Until it has asked, nothing says that the new address holds what the old one did.
+    let mut left = agree_on(&[Append(0), Exchange(0), Rebind(0)]);
+    assert!(left.stores.swap_remove(0).recorded.unwrap().is_empty());
+}
+
+#[test]
+fn a_board_tells_the_replicas_that_are_taken() {
+    for mut board in [over_git(), over_a_server()] {
+        for store in [0, 2] {
+            board.append(store);
+            board.exchange_once(store);
+        }
+        assert_eq!(board.replicas_taken(1), ["0", "2"]);
+    }
+}
+
+#[test]
+fn a_rekey_carries_a_store_to_a_new_replica() {
+    let rekeyed = |mut board: Published| {
+        board.post(0, "published");
+        board.exchange_once(0);
+        board.post(1, "from another store, and not fetched yet");
+        board.exchange_once(1);
+        board.post(0, "not published");
+        let rekeyed = board.rekey(0);
+        for store in [0, 1, 2, 0] {
+            board.exchange_once(store);
+        }
+        assert_eq!(rekeyed.completion, BoardRekeyCompletion::Complete);
+        let moved = (rekeyed.reemitted.len(), rekeyed.quarantined.len());
+        let told = (
+            rekeyed.pulled,
+            rekeyed.forks,
+            rekeyed.warnings,
+            rekeyed.rebuilt,
+        );
+        (moved, told, board.lines())
+    };
+    let over_git = rekeyed(over_git());
+    assert_eq!(rekeyed(over_a_server()), over_git);
+    assert_eq!(over_git.0, (1, 0));
+    assert_eq!(over_git.2[0], over_git.2[1]);
+    assert_eq!(over_git.2[0].values().sum::<usize>(), 3);
+}
+
+#[test]
 fn generated_steps_leave_the_same_boards_over_git_and_over_a_server() {
     for seed in 1..=3 {
         let mut rng = fastrand::Rng::with_seed(seed);
+        // What only a forgotten store and lost versions had would be gone.
+        let forgets = seed % 2 == 0;
         let mut steps: Vec<Step> = Vec::new();
         for _ in 0..12 {
             let store = rng.usize(..STORES);
@@ -147,7 +254,9 @@ fn generated_steps_leave_the_same_boards_over_git_and_over_a_server() {
                 11 => AnswerLost(store),
                 12 => LostOnTheWay(store),
                 13 => [Refused(store), CutOff(store)][rng.usize(..2)],
+                14 if forgets => Rebind(store),
                 14 => RollBack,
+                _ if forgets => Rejoin(store),
                 _ => [Delete, Restore][rng.usize(..2)],
             });
         }

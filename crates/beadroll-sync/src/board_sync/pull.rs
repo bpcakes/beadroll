@@ -13,9 +13,10 @@ use super::merge::BoardMergeAcc;
 use super::on_store::{LockWait, OnStore, completed, suspended};
 use super::protocol::{self, Pulled};
 use super::remote::BoardRemote;
+use super::transport::Transport;
 use super::{BoardValidator, NoopBoardValidator};
 use crate::error::Error;
-use crate::link::{Link, MergeProgress, SyncDirection};
+use crate::link::{Git, MergeProgress, SyncDirection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardPublication {
@@ -182,7 +183,7 @@ pub fn pull_board<V: BoardValidator>(
     validator: &mut V,
     lock_deadline: Deadline,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    pull_board_inner(store, validator, LockWait::Until(lock_deadline))
+    pull_board_by(&Git, store, validator, LockWait::Until(lock_deadline))
 }
 
 /// Pull remote board segments using a fresh per-lock wait budget on each lock acquisition
@@ -194,7 +195,7 @@ pub fn pull_board_with_lock_wait<V: BoardValidator>(
     validator: &mut V,
     lock_wait: Duration,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    pull_board_inner(store, validator, LockWait::PerLock(lock_wait))
+    pull_board_by(&Git, store, validator, LockWait::PerLock(lock_wait))
 }
 
 #[derive(Debug)]
@@ -218,7 +219,7 @@ pub fn pull_board_if_last_sync_stale<V: BoardValidator>(
     if is_board_last_sync_fresh(store.dir(), now_ns, interval).is_some() {
         return Ok(ThrottledBoardPull::Fresh);
     }
-    let outcome = pull_board_under_transport(store, &transport_lock, validator, waits)?;
+    let outcome = pull_board_under_transport(&Git, &transport_lock, validator, waits)?;
     Ok(ThrottledBoardPull::Pulled(Box::new(outcome)))
 }
 
@@ -237,7 +238,7 @@ pub fn pull_board_if_stale<V: BoardValidator>(
     if is_board_pull_fresh(store.dir(), now_ns, throttle) {
         return Ok(ThrottledBoardPull::Fresh);
     }
-    match pull_board_under_transport(store, &transport_lock, validator, waits) {
+    match pull_board_under_transport(&Git, &transport_lock, validator, waits) {
         Ok(outcome) => Ok(ThrottledBoardPull::Pulled(Box::new(outcome))),
         Err(err) => {
             // Only back off on transient network/timeout failures; never throttle hard binding or
@@ -250,40 +251,34 @@ pub fn pull_board_if_stale<V: BoardValidator>(
     }
 }
 
-fn pull_board_inner<V: BoardValidator>(
+pub(super) fn pull_board_by<V: BoardValidator>(
+    by: &dyn Transport,
     store: &BoardStore,
     validator: &mut V,
     waits: LockWait,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
     let transport_lock = waits.lock_transport(store)?;
-    pull_board_under_transport(store, &transport_lock, validator, waits)
+    pull_board_under_transport(by, &transport_lock, validator, waits)
 }
 
 fn pull_board_under_transport<V: BoardValidator>(
-    store: &BoardStore,
+    by: &dyn Transport,
     transport_lock: &BoardTransportLock<'_>,
     validator: &mut V,
     waits: LockWait,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
+    let store = transport_lock.store();
     let (deadline, cancel) = waits.limits(store);
     recover_pending_rekey_under_transport(store, transport_lock, deadline, cancel)?;
-    let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-    pull_board_from(&mut link, transport_lock, validator, waits)
-}
-
-pub(super) fn pull_board_from<V: BoardValidator>(
-    remote: &mut dyn BoardRemote,
-    transport_lock: &BoardTransportLock<'_>,
-    validator: &mut V,
-    waits: LockWait,
-) -> Result<BoardPullOutcome<V::State>, Error> {
+    let direction = SyncDirection::PullOnly;
+    let mut remote = by.open(transport_lock, direction)?;
     let on = OnStore::new(
         transport_lock,
-        remote,
+        &mut *remote,
         validator,
         |_, _| {},
         waits,
-        SyncDirection::PullOnly,
+        direction,
     );
     on.pull()
 }

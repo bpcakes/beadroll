@@ -15,11 +15,12 @@ use beadroll_store::{
     read_board_replica_segments_with_repair_nofollow_into, uuid7_at_millis,
 };
 
+use crate::board_sync::init::mint_board_replica;
 use crate::board_sync::merge::{BoardMergeAcc, preflight_board_merge};
-use crate::board_sync::probe::mint_board_replica;
 use crate::board_sync::pull::{recover_pending_rekey_under_transport, verify_binding_unchanged};
+use crate::board_sync::transport::Transport;
 use crate::error::Error;
-use crate::link::{Link, MergeProgress, SyncDirection};
+use crate::link::{Git, MergeProgress, SyncDirection};
 use crate::synchronise::Rebuild;
 use crate::tx::{Deferred, with_board_lock_deferred};
 use commit::{CommitInputs, PlannedRekey, commit_and_finish_rekey, merge_foreign_before_commit};
@@ -56,6 +57,15 @@ pub fn rekey_board(
     force: ForceMode,
     lock_deadline: Deadline,
 ) -> Result<BoardRekeyOutcome, Error> {
+    rekey_board_by(&Git, store, force, lock_deadline)
+}
+
+pub(crate) fn rekey_board_by(
+    by: &dyn Transport,
+    store: &BoardStore,
+    force: ForceMode,
+    lock_deadline: Deadline,
+) -> Result<BoardRekeyOutcome, Error> {
     let git_env = &store.workspace().settings.git;
     git_env.check()?;
     let effective_deadline = lock_deadline.min(git_env.deadline());
@@ -72,11 +82,12 @@ pub fn rekey_board(
     let committed = loop {
         // Foreign blobs are first read during merge. Retry cache damage only before commit,
         // after releasing ws.lock, and keep the accounting for any segments already merged.
-        let result =
-            fetch_remote_for_rekey(store, &transport_lock, &binding, force).and_then(|fetched| {
+        let result = fetch_remote_for_rekey(by, store, &transport_lock, &binding, force).and_then(
+            |fetched| {
                 with_board_lock_deferred(store, effective_deadline, cancel, |ws_lock, deferred| {
                     verify_binding_unchanged(ws_lock.binding(), &binding)?;
                     let planned = plan_and_merge_foreign_under_ws_lock(
+                        by,
                         store,
                         &transport_lock,
                         ws_lock,
@@ -86,6 +97,7 @@ pub fn rekey_board(
                     )?;
                     commit_and_finish_rekey(
                         CommitInputs {
+                            by,
                             store,
                             fetched: &fetched,
                             planned,
@@ -97,14 +109,15 @@ pub fn rekey_board(
                         &mut warnings,
                     )
                 })
-            });
+            },
+        );
         match result {
             Err(err)
                 if transport_lock.binding() == &binding && rebuild.consume_for_damage(&err) =>
             {
-                let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
-                link.rebuild()?;
-                rebuilt = link.rebuilt.take();
+                let mut remote = by.open(&transport_lock, SyncDirection::PullOnly)?;
+                remote.rebuild()?;
+                rebuilt = remote.rebuilt();
             }
             result => break result?,
         }
@@ -113,8 +126,9 @@ pub fn rekey_board(
     let repacked = if committed.completion == BoardRekeyCompletion::Complete
         && merge_acc.progress == MergeProgress::Merged
     {
-        match Link::new_board(&transport_lock, SyncDirection::PullOnly)
-            .and_then(|mut link| link.maintain_board())
+        match by
+            .open(&transport_lock, SyncDirection::PullOnly)
+            .and_then(|mut remote| remote.maintain())
         {
             Ok(repacked) => repacked,
             Err(err) => {
@@ -145,6 +159,7 @@ pub fn rekey_board(
 }
 
 fn plan_and_merge_foreign_under_ws_lock(
+    by: &dyn Transport,
     store: &BoardStore,
     transport_lock: &BoardTransportLock<'_>,
     ws_lock: &BoardWsLock<'_>,
@@ -181,14 +196,7 @@ fn plan_and_merge_foreign_under_ws_lock(
     // Merge foreign replicas BEFORE reading canonical segments and building the surviving
     // projection so the first run and any post-`rekey.before-commit` retry see identical post-merge state,
     // and a post-commit crash never leaves displaced foreign segments canonical.
-    merge_foreign_before_commit(
-        store,
-        fetched,
-        old_replica,
-        transport_lock,
-        ws_lock,
-        merge_acc,
-    )?;
+    merge_foreign_before_commit(by, fetched, old_replica, transport_lock, ws_lock, merge_acc)?;
 
     let mut post_merge = deferred.hold_any(BTreeMap::<ReplicaId, Vec<SegmentData>>::new());
     let local_replicas = read_post_merge_segments_and_replicas_into(store, &mut post_merge)?;

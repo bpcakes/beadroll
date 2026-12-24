@@ -1,8 +1,12 @@
+use std::collections::BTreeSet;
+
+use beadroll_core::board::BoardManifest;
+use beadroll_core::id::ReplicaId;
 use beadroll_git::{Oid, TreeEntry};
 use beadroll_store::Memo;
 
-use super::{BoardBuiltTree, BoardPushResult, Link};
-use crate::board_sync::remote::BoardRemote;
+use super::Link;
+use crate::board_sync::remote::{BoardBuiltTree, BoardPushResult, BoardRemote};
 use crate::error::Error;
 use crate::synchronise::conflict_detail;
 
@@ -24,12 +28,32 @@ impl BoardRemote for Link<'_> {
         self.is_ancestor(earlier, version)
     }
 
+    fn manifest(&mut self) -> Result<BoardManifest, Error> {
+        self.board_manifest().cloned().ok_or_else(|| {
+            Error::ManifestMissing(format!(
+                "{} on {} has no readable board manifest",
+                self.ref_name,
+                self.url_text()
+            ))
+        })
+    }
+
+    fn replicas(&mut self) -> BTreeSet<ReplicaId> {
+        self.listed_board_replicas()
+    }
+
+    fn stage_empty(&mut self, manifest: &BoardManifest) -> Result<Oid, Error> {
+        self.prepare_board_repository()?;
+        self.build_initial_board_tree(manifest)
+    }
+
     fn stage(&mut self, version: &Oid) -> Result<BoardBuiltTree, Error> {
         self.build_board_tree(version)
     }
 
-    fn commit(&mut self, parent: &Oid, staged: &Oid) -> Result<Oid, Error> {
-        self.build_board_commit(Some(parent), staged, "sync")
+    fn commit(&mut self, parent: Option<&Oid>, staged: &Oid) -> Result<Oid, Error> {
+        let note = if parent.is_some() { "sync" } else { "init" };
+        self.build_board_commit(parent, staged, note)
     }
 
     fn publish(&mut self, version: &Oid, replaces: Option<&Oid>) -> BoardPushResult {
@@ -90,6 +114,10 @@ impl BoardRemote for Link<'_> {
 
     fn found_another_board(&mut self) -> bool {
         self.take_board_format_mismatch()
+    }
+
+    fn refusal_hint(&self) -> Option<String> {
+        self.format_mismatch_hint()
     }
 
     fn conflict_detail(&self) -> String {

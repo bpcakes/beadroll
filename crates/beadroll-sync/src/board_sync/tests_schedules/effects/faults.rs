@@ -10,8 +10,8 @@ use super::super::super::protocol::LockBudget;
 use super::super::world::{Flying, Lock, Property, Store, Undone, number_of, take};
 use super::Simulated;
 use super::checks::Due;
+use crate::board_sync::remote::BoardPushResult;
 use crate::error::Error;
-use crate::link::BoardPushResult;
 
 fn failed(effect: &str) -> Error {
     Error::Store(beadroll_store::Error::io_message(format!(

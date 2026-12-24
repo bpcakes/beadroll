@@ -4,7 +4,8 @@ use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_test_support::git_command;
 
 use super::super::tests_support::remote_tip;
-use super::board::{Answered, Left, Place, Published, over_a_server};
+use super::board::{Answered, Place, Published, over_a_server, over_git};
+use super::left::Left;
 use super::server::Fate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +26,9 @@ pub(super) enum Step {
     Delete,
     Restore,
     RollBack,
+    /// The store is forgotten, if that is safe, and another one joins in its place.
+    Rejoin(usize),
+    Rebind(usize),
 }
 
 impl Published {
@@ -72,6 +76,8 @@ impl Published {
                 let store = &self.stores[store];
                 return vec![self.exchange(store, None, || self.disconnect())];
             }
+            Step::Rejoin(store) => return self.rejoin(store),
+            Step::Rebind(store) => return vec![self.rebind(store)],
             Step::Delete => {
                 let deleted = match &self.place {
                     Place::Git(remote) => {
@@ -79,7 +85,7 @@ impl Published {
                         self.point_ref(&["-d", DEFAULT_BOARD_REF]);
                         tip
                     }
-                    Place::Server(server) => server.borrow_mut().delete(),
+                    Place::Server(server) => server.server().delete(),
                 };
                 self.deleted = deleted.or(self.deleted.take());
             }
@@ -89,7 +95,7 @@ impl Published {
                 };
                 match &self.place {
                     Place::Git(_) => self.point_ref(&[DEFAULT_BOARD_REF, tip.as_str()]),
-                    Place::Server(server) => server.borrow_mut().restore(tip),
+                    Place::Server(server) => server.server().restore(tip),
                 }
             }
             Step::RollBack => match &self.place {
@@ -99,7 +105,7 @@ impl Published {
                         self.point_ref(&[DEFAULT_BOARD_REF, earlier.as_str()]);
                     }
                 }
-                Place::Server(server) => server.borrow_mut().roll_back(),
+                Place::Server(server) => server.server().roll_back(),
             },
         }
         Vec::new()
@@ -115,7 +121,7 @@ fn taken(mut board: Published, steps: &[Step]) -> Vec<(Vec<Answered>, Left)> {
 pub(super) fn agree_on(steps: &[Step]) -> Left {
     let (git, server) = std::thread::scope(|threads| {
         let server = threads.spawn(|| taken(over_a_server(), steps));
-        let git = taken(Published::over(|_| None), steps);
+        let git = taken(over_git(), steps);
         (git, server.join().unwrap())
     });
     for (at, (over_server, over_git)) in server.iter().zip(&git).enumerate() {

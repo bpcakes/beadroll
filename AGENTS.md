@@ -171,6 +171,9 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
   directory, and the wall clock (`Settings.clock`: `now_ns` for event stamps, `real_ns` for local
   wall time), passing explicit `Settings`, `Env`, and paths downwards (`xtask` enforces this, and
   that `git` starts in one place each for the product, its tests, and `xtask`).
+- **Boards reach a remote through a `Transport`.** `board_sync` and `board_tx` never name `Link`
+  (`xtask` enforces this): `link::Git` is the transport over git, and a board may come to be on
+  something else. `BoardRemote` says what a remote may do under which lock.
 - **Structured errors with paths.** Crates define precise `thiserror` enums mapping to a `Code`
   (`bead prime` lists all of them). OS errors in `beadroll-store` and `beadroll-sync` always name
   their path via `IoError::at` (`"{strerror}: {path}"`, never `IoError::bare`).

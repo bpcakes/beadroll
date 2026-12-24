@@ -7,8 +7,9 @@ use super::on_store::{LockWait, OnStore, completed, suspended};
 use super::protocol::{self, Ended};
 use super::pull::{BoardPublication, SeededTip, recover_pending_rekey_under_transport};
 use super::remote::BoardRemote;
+use super::transport::Transport;
 use crate::error::Error;
-use crate::link::{Link, SyncDirection};
+use crate::link::{Git, SyncDirection};
 
 pub use super::ack::{BoardExchangeFailure, BoardExchangeOutcome};
 
@@ -53,6 +54,17 @@ pub(crate) fn exchange_board_observed<V: BoardValidator>(
     lock_deadline: Deadline,
     observe: impl FnMut(&BoardBinding, Option<&V::State>),
 ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
+    exchange_board_by(&Git, store, validator, seeded, lock_deadline, observe)
+}
+
+pub(super) fn exchange_board_by<V: BoardValidator>(
+    by: &dyn Transport,
+    store: &BoardStore,
+    validator: &mut V,
+    seeded: Option<SeededTip>,
+    lock_deadline: Deadline,
+    observe: impl FnMut(&BoardBinding, Option<&V::State>),
+) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
     let mut acc = ExchangeAccum::default();
     let waits = LockWait::Until(lock_deadline);
     let (deadline, cancel) = waits.limits(store);
@@ -65,8 +77,9 @@ pub(crate) fn exchange_board_observed<V: BoardValidator>(
     {
         return Err(acc.fail(err, BoardPublication::Unconfirmed, None));
     }
-    let mut link = match Link::new_board(&transport_lock, SyncDirection::Exchange) {
-        Ok(link) => link,
+    let direction = SyncDirection::Exchange;
+    let mut remote = match by.open(&transport_lock, direction) {
+        Ok(remote) => remote,
         Err(err) => {
             acc.binding = Some(transport_lock.binding().clone());
             return Err(acc.fail(err, BoardPublication::Unconfirmed, None));
@@ -74,11 +87,11 @@ pub(crate) fn exchange_board_observed<V: BoardValidator>(
     };
     let on = OnStore::new(
         &transport_lock,
-        &mut link,
+        &mut *remote,
         validator,
         observe,
         waits,
-        SyncDirection::Exchange,
+        direction,
     );
     on.exchange(seeded)
 }

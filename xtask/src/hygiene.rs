@@ -26,6 +26,7 @@ mod raw_bead_commands;
 mod repository;
 pub(crate) mod scan;
 mod test_fixtures;
+mod transports;
 
 pub(crate) fn tracked(pathspecs: &[&str], expected: &str) -> Vec<String> {
     let listed = crate::workspace::git()

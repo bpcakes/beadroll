@@ -245,3 +245,23 @@ fn a_backup_restored_during_an_exchange_is_not_published_over() {
     assert!(published.keys().any(|path| path.starts_with("events/2/")));
     assert_settles(&board);
 }
+
+#[test]
+fn another_board_at_the_same_address_is_not_taken_for_this_one() {
+    let mut board = over_a_server();
+    board.append(0);
+    board.exchange_once(0);
+    board.append(1);
+    let before = board.left();
+    board.server().hold_another_board();
+    let answered = board.exchange_once(1);
+    assert_eq!(
+        failed(&answered),
+        Some((Code::WorkspaceMismatch, Unconfirmed))
+    );
+    let after = board.left();
+    assert_eq!(after.stores[1].journals, before.stores[1].journals);
+    assert_eq!(after.published, before.published);
+    // So that the store may not be forgotten.
+    assert!(after.stores[1].recorded.as_ref().unwrap().is_empty());
+}

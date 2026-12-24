@@ -16,6 +16,7 @@ use beadroll_store::{
 use super::board_cache::check_sync_git_real_dir;
 use super::read::allow_fallback;
 use super::{Link, LinkKind};
+use crate::board_sync::remote::{BoardBuiltTree, BoardPushResult};
 use crate::error::Error;
 
 pub(crate) fn init_bare_repo(
@@ -74,29 +75,6 @@ pub(crate) fn ensure_bare_repo(
         }
     }
     init_bare_repo(detached, git_dir, format)
-}
-
-#[derive(Debug)]
-pub(crate) enum BoardBuiltTree {
-    Unchanged,
-    Changed {
-        tree: Oid,
-        digests: BTreeMap<String, SegmentDigest>,
-    },
-}
-
-#[derive(Debug)]
-pub(crate) enum BoardPushResult {
-    Ok,
-    Rejected,
-    Refused {
-        message: String,
-    },
-    Uncertain {
-        message: String,
-        error: Option<Error>,
-    },
-    FailedBeforeStart(Error),
 }
 
 impl Link<'_> {
