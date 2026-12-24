@@ -42,18 +42,19 @@ impl Transport for Git {
     ) -> Result<Found, Error> {
         // Only every ref together tells the format of a repository without the one sought.
         let (assumed, target) = match sought {
-            Sought::Board(usual) => (usual, Some(address.ref_name)),
+            Sought::Board => (ObjectFormat::Sha1, Some(address.ref_name)),
+            Sought::BoundBoard(bound) => (bound, Some(address.ref_name)),
             Sought::Vacancy(requested) => (requested.unwrap_or(ObjectFormat::Sha1), None),
         };
         let probe = probe_staged_remote(settings, staged, assumed, address, target)?;
         let object_format = match sought {
-            Sought::Board(_) => probe.existing_format(address.ref_name)?,
+            Sought::Board | Sought::BoundBoard(_) => probe.existing_format(address.ref_name)?,
             Sought::Vacancy(requested) => {
                 format_for_a_new_board(&probe, address.ref_name, requested)?
             }
         };
         let (remote, endpoint) = probe.finish();
-        if object_format != assumed {
+        if object_format != assumed && !matches!(sought, Sought::BoundBoard(_)) {
             reset_bare_repo(&settings.git, &staged.sync_git_dir(), object_format)?;
         }
         Ok(Found {

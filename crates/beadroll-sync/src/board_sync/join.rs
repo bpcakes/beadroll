@@ -70,8 +70,7 @@ fn fetch_and_merge_staged(
         caller_cwd: &req.caller_cwd,
         ssh_command: req.ssh_command.as_deref(),
     };
-    let usual = Sought::Board(ObjectFormat::Sha1);
-    let found = by.find(settings, staged, &address, usual)?;
+    let found = by.find(settings, staged, &address, Sought::Board)?;
 
     let ws = Workspace::open_board(
         Arc::clone(settings),

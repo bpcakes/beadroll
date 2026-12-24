@@ -61,7 +61,7 @@ fn probe_rebind_target(
         caller_cwd,
         ssh_command: target_ssh.as_deref(),
     };
-    let sought = Sought::Board(observed.object_format);
+    let sought = Sought::BoundBoard(observed.object_format);
     let found = by.find(settings, &staged, &address, sought)?;
     if found.object_format != observed.object_format {
         return Err(Error::Store(beadroll_store::Error::Config(format!(

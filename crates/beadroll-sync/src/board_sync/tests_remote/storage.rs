@@ -249,10 +249,13 @@ fn a_backup_restored_during_an_exchange_is_not_published_over() {
 #[test]
 fn another_board_at_the_same_address_is_not_taken_for_this_one() {
     let mut board = over_a_server();
-    board.append(0);
-    board.exchange_once(0);
+    for store in [1, 0] {
+        board.append(store);
+        board.exchange_once(store);
+    }
     board.append(1);
     let before = board.left();
+    assert!(!before.stores[1].recorded.as_ref().unwrap().is_empty());
     board.server().hold_another_board();
     let answered = board.exchange_once(1);
     assert_eq!(

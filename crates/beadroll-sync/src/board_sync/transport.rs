@@ -23,8 +23,11 @@ pub(crate) struct Address<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Sought {
-    /// A board, most likely with ids of this format.
-    Board(ObjectFormat),
+    /// A board that is not known yet, whatever the format of its ids.
+    Board,
+    /// The board of a store whose ids have this format. The store refuses one found in another, so
+    /// nothing is to be made ready for that.
+    BoundBoard(ObjectFormat),
     /// A place where none is yet, for one with ids of this format if that is given.
     Vacancy(Option<ObjectFormat>),
 }
