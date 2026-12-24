@@ -40,6 +40,7 @@ pub(super) struct Merged {
 }
 
 pub(super) struct Retry {
+    beside_pending: bool,
     accepted: EventId,
     obsolete: Vec<EventId>,
 }
@@ -73,8 +74,10 @@ pub(super) struct Simulated {
     pushed: Option<Push>,
     /// The error that the protocol was last given and may not swallow.
     failed: Option<Error>,
-    /// The receipt of the actor's latest accepted attempt, once this command has removed it.
-    let_go: Option<EventId>,
+    /// Whether the remote took more from this command than a version it already had.
+    added: bool,
+    /// In which case it was recognized.
+    recognized: &'static str,
     /// Whether what was published could not be noted.
     unnoted: bool,
 }
@@ -97,7 +100,8 @@ impl Simulated {
             rebuilt: false,
             pushed: None,
             failed: None,
-            let_go: None,
+            added: false,
+            recognized: "recognized",
             unnoted: false,
         }
     }
@@ -163,6 +167,10 @@ impl Effects for Simulated {
         world.stores[self.store].tree.attempts.contains(attempt)
     }
 
+    fn may_be_undone(&self, retry: &Retry) -> bool {
+        retry.beside_pending
+    }
+
     fn is_empty(&self, swept: &Vec<EventId>) -> bool {
         swept.is_empty()
     }
@@ -214,11 +222,12 @@ impl Effects for Simulated {
         self.read("read receipts").await?;
         let world = self.shared.borrow();
         let store = &world.stores[self.store];
-        let settled = store.receipts.iter().filter(|receipt| {
-            let unsettled = store.pending.contains(receipt) && !merged.accepted.contains(receipt);
-            world.attempts[receipt].actor == self.actor && !unsettled
+        let own = store.receipts.iter();
+        let own = own.filter(|receipt| world.attempts[receipt].actor == self.actor);
+        let (unsettled, settled): (Vec<_>, Vec<_>) = own.partition(|receipt| {
+            store.pending.contains(receipt) && !merged.accepted.contains(receipt)
         });
-        let read = settled.map(|receipt| {
+        let read = settled.into_iter().map(|receipt| {
             let matched = match world.attempts[receipt].request == self.request {
                 true => SignatureMatch::Matches,
                 false => SignatureMatch::Other,
@@ -235,7 +244,11 @@ impl Effects for Simulated {
             superseded,
         } = judge(read.collect());
         Ok(match recognized {
-            Some(accepted) => Settlement::Accepted(Retry { accepted, obsolete }),
+            Some(accepted) => Settlement::Accepted(Retry {
+                beside_pending: !unsettled.is_empty(),
+                accepted,
+                obsolete,
+            }),
             None => Settlement::New {
                 obsolete,
                 superseded,
@@ -253,19 +266,30 @@ impl Effects for Simulated {
 
     async fn retire(&mut self, _lock: &Lock, receipts: Vec<EventId>) -> Result<(), Error> {
         for receipt in receipts {
-            self.check_retired(receipt);
             self.remove("retire a receipt", |store| {
                 store.receipts.remove(&receipt);
             })
             .await?;
-            // The actor has gone on to another command.
-            self.shared.borrow_mut().unanswered[self.actor].remove(&receipt);
         }
         Ok(())
     }
 
     async fn sweep(&mut self, _lock: &Lock) -> Result<Vec<EventId>, Error> {
         self.pending_attempts().await
+    }
+
+    async fn fence_off(&mut self, _lock: &Lock, tip: &Oid) -> Result<PushOutcome, Error> {
+        self.check_lease(Some(tip));
+        let published = {
+            let world = self.shared.borrow();
+            let published = world.tree_at(self.fetched.flatten());
+            self.recognized = match published.holds(&world.stores[self.store].tree) {
+                true => "recognized-beside-pending",
+                false => "recognized-beside-unpublished",
+            };
+            published
+        };
+        Ok(self.fence_with(published).await?)
     }
 
     async fn fence(
@@ -275,14 +299,8 @@ impl Effects for Simulated {
         _merged: &Self::Merged<'_>,
     ) -> Result<PushOutcome, Error> {
         self.check_lease(tip);
-        if self.undone(Undone::Fence) {
-            return Ok(PushOutcome::Ok);
-        }
-        let mode = match self.undone(Undone::FenceWithoutChange) {
-            true => PublishMode::IfChanged,
-            false => PublishMode::Fence,
-        };
-        Ok(self.push(None, mode).await?)
+        let ours = self.shared.borrow().stores[self.store].tree.clone();
+        Ok(self.fence_with(ours).await?)
     }
 
     async fn drop_swept(&mut self, _lock: &Lock, swept: Vec<EventId>) -> Result<(), Error> {
@@ -306,10 +324,15 @@ impl Effects for Simulated {
     }
 
     async fn append(&mut self, _lock: &Lock, change: &mut Self::Change<'_>) -> Result<(), Error> {
-        if *change != Change::Comment {
-            return Ok(());
-        }
         let actor = self.actor;
+        match change {
+            Change::Ownership(_) => return Ok(()),
+            Change::Nothing => {
+                self.shared.borrow_mut().goes_on(actor);
+                return Ok(());
+            }
+            Change::Comment => {}
+        }
         let data = Object::from_iter([("text".into(), "simulated".into())]);
         let (_, event) = self.shared.borrow_mut().event(actor, "comment", data);
         let store = self.store;
@@ -320,6 +343,7 @@ impl Effects for Simulated {
         let mut world = self.shared.borrow_mut();
         world.journals[store].push(event);
         world.stores[store].tree.journals[store] += 1;
+        world.goes_on(actor);
         self.commented = true;
         Ok(())
     }
@@ -410,7 +434,9 @@ impl Effects for Simulated {
     async fn read_retry(&mut self, retry: Retry) -> Result<ReadRetry<Self>, Error> {
         self.check_unlocked("read a recognized attempt");
         self.read("read a recognized attempt").await?;
-        let Retry { accepted, obsolete } = retry;
+        let Retry {
+            accepted, obsolete, ..
+        } = retry;
         Ok(ReadRetry { accepted, obsolete })
     }
 

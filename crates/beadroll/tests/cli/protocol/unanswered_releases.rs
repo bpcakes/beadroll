@@ -2,13 +2,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, sync_in_order, wait_until,
-    within,
+    Gate, Invocation, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, sync_in_order,
+    wait_until, within,
 };
 
 use crate::fixtures::{
-    crash_after_confirm, crash_after_push, pending_attempts as pending, pending_receipts,
-    remote_kinds,
+    crash_after_confirm, crash_after_push, crash_before_push, pending_attempts as pending,
+    pending_receipts, remote_kinds,
 };
 
 fn claimed_target(name: &str, make: fn(&Sandbox, &str) -> Machine) -> PublishedPair {
@@ -139,21 +139,77 @@ fn a_command_that_dies_after_its_acceptance_is_answered_for_when_it_is_repeated(
     assert_eq!(b.show(&closed)["status"].as_str(), Some("closed"));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingFile {
+    Whole,
+    Truncated,
+}
+
+fn claim_by<'m>(a: &'m Machine, key: &str, thread: Option<&str>) -> Invocation<'m> {
+    let claim = a.cmd(["claim", key]);
+    match thread {
+        Some(thread) => claim.thread(thread),
+        None => claim,
+    }
+}
+
 #[test]
 fn a_repeated_claim_leaves_what_was_sent_to_another_remote_to_be_answered_for() {
-    let PublishedPair {
-        sandbox, a, key, ..
-    } = claimed_target("elsewhere", crate::this_build);
-    let mirror = sandbox.bare("mirror.git");
-    let mirror = mirror.to_str().unwrap();
-    let other = a.create("claimed by another thread");
-    crash_after_confirm(a.cmd(["claim", &other]).thread("t-2"));
-    a.sync();
-    assert_eq!(pending(&a), Vec::<PathBuf>::new());
-    let release = ["release", &key, "--remote", mirror];
-    crash_after_push(&a, &release);
+    for (thread, file) in [
+        (Some("t-2"), PendingFile::Whole),
+        (Some("t-2"), PendingFile::Truncated),
+        (None, PendingFile::Whole),
+        (None, PendingFile::Truncated),
+    ] {
+        let pair = claimed_target("elsewhere", crate::this_build);
+        let PublishedPair {
+            sandbox, a, key, ..
+        } = &pair;
+        let mirror = sandbox.bare("mirror.git");
+        let other = a.create("claimed, but not answered for");
+        crash_after_confirm(claim_by(a, &other, thread));
+        a.sync();
+        assert_eq!(pending(a), Vec::<PathBuf>::new());
+        let release = ["release", key, "--remote", mirror.to_str().unwrap()];
+        crash_after_confirm(a.cmd(release));
+        if file == PendingFile::Truncated {
+            std::fs::write(&pending(a)[0], "{").unwrap();
+        }
 
-    let claimed = a.cmd(["claim", &other]).thread("t-2").run();
-    claimed.assert_ok();
-    a.run_json(release).assert_ok();
+        claim_by(a, &other, thread).run().assert_ok();
+        let repeated = a.run_json(release);
+        assert_eq!(
+            repeated.returncode(),
+            0,
+            "{thread:?}, {file:?}: {}",
+            repeated.stderr
+        );
+    }
+}
+
+#[test]
+fn a_repeated_release_publishes_no_offline_write_whatever_is_still_pending() {
+    for (thread, fences) in [(Some("t-2"), 0), (None, 1)] {
+        let pair = claimed_target("offline", crate::this_build);
+        let PublishedPair { sandbox, a, b, key } = &pair;
+        let other = a.create("claimed, but never published");
+        crash_after_confirm(a.cmd(["release", key]));
+        crash_before_push(claim_by(a, &other, thread));
+        let offline = a.create_with("written offline", &["--offline", "--actor", "other"]);
+        let before = remote_kinds(sandbox);
+
+        a.run_json(["release", key]).assert_ok();
+        // Only an attempt of its own could still undo what the thread is told.
+        let fence = vec!["fence".to_owned(); fences];
+        assert_eq!(
+            remote_kinds(sandbox),
+            [before, fence].concat(),
+            "{thread:?}"
+        );
+        assert_eq!(a.info()["unpublished"].as_i64(), Some(1), "{thread:?}");
+        b.sync();
+        assert_ne!(b.run_json(["show", &offline]).returncode(), 0, "{thread:?}");
+        sync_in_order(&[a, b]);
+        b.run_json(["show", &offline]).assert_ok();
+    }
 }

@@ -6,6 +6,7 @@
 //! shorter one first. A run shorter than the default need not meet every fault.
 
 mod effects;
+mod offline;
 mod schedule;
 mod sync;
 mod world;
@@ -42,7 +43,15 @@ const FAULTS: [&str; 20] = [
     "unreachable",
 ];
 
-const ANSWERS: [&str; 5] = ["built", "confirmed", "declined", "failed", "recognized"];
+const ANSWERS: [&str; 7] = [
+    "built",
+    "confirmed",
+    "declined",
+    "failed",
+    "recognized",
+    "recognized-beside-pending",
+    "recognized-beside-unpublished",
+];
 
 fn shrunk(whole: &Outcome, undone: Option<Undone>) -> Outcome {
     let choices = shrink(whole.choices.clone(), |choices| {

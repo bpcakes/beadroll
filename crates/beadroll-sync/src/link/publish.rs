@@ -245,17 +245,7 @@ impl Link<'_> {
         projection: Option<&Projection>,
         deferred: Option<&Deferred>,
     ) -> Result<PushOutcome, PublishFailure> {
-        let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
-        failpoints.hit("publish.before");
-        if let Some(Fired::Error(code)) = failpoints.hit("publish.result") {
-            let error = Error::injected(code, "publish.result");
-            return Err(match code {
-                beadroll_core::code::Code::RemoteUnreachable => {
-                    PublishFailure::AfterPushStarted(error)
-                }
-                _ => PublishFailure::BeforePush(error),
-            });
-        }
+        self.before_publishing()?;
         let pending = pending
             .map(|payload| PreparedPending::new(self.ws, payload))
             .transpose()?;
@@ -274,9 +264,40 @@ impl Link<'_> {
         if let Some(tip) = tip {
             self.check_legacy_predecessors(tip, pending.as_ref(), projection, deferred)?;
         }
+        self.push_tree(&tree, tip, note)
+    }
+
+    /// Publishes the version at `tip` anew, with nothing added, so that no push that was made on
+    /// it before can land.
+    pub(crate) fn publish_again(&mut self, tip: &Oid) -> Result<PushOutcome, PublishFailure> {
+        self.before_publishing()?;
+        let tree = self.tip_tree(tip)?;
+        self.push_tree(&tree, Some(tip), "fence")
+    }
+
+    fn before_publishing(&self) -> Result<(), PublishFailure> {
+        let failpoints = &self.ws.settings.failpoints;
+        failpoints.hit("publish.before");
+        let Some(Fired::Error(code)) = failpoints.hit("publish.result") else {
+            return Ok(());
+        };
+        let error = Error::injected(code, "publish.result");
+        Err(match code {
+            beadroll_core::code::Code::RemoteUnreachable => PublishFailure::AfterPushStarted(error),
+            _ => PublishFailure::BeforePush(error),
+        })
+    }
+
+    fn push_tree(
+        &mut self,
+        tree: &Oid,
+        tip: Option<&Oid>,
+        note: &str,
+    ) -> Result<PushOutcome, PublishFailure> {
+        let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
         super::helpers::warm_up(self.helpers.refs.start())?;
         let subject = format!("bead {note} {}", hex_token(12));
-        let mut args: Vec<&OsStr> = vec![OsStr::new("commit-tree"), OsStr::new(&tree)];
+        let mut args: Vec<&OsStr> = vec![OsStr::new("commit-tree"), OsStr::new(tree)];
         if let Some(tip) = tip {
             args.extend([OsStr::new("-p"), OsStr::new(tip)]);
         }

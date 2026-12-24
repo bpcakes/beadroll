@@ -20,6 +20,16 @@ impl Simulated {
         self.shared.borrow_mut().breaks(property, why);
     }
 
+    pub(in super::super) fn how(&self, ended: &Ended) -> &'static str {
+        match ended {
+            Ok(Done::Built(_)) => "built",
+            Ok(Done::Confirmed { .. }) => "confirmed",
+            Ok(Done::Recognized(_)) => self.recognized,
+            Err(Stopped::Declined(_)) => "declined",
+            Err(Stopped::Failed(_)) => "failed",
+        }
+    }
+
     /// Only damage, a rejection and an uncertain claim leave a command something to do.
     pub(super) fn check_rounds(&self) {
         let mended = |error: &Error| matches!(error, Error::SyncRepoDamaged(_));
@@ -84,18 +94,6 @@ impl Simulated {
         latest.filter(|id| world.attempts[id].request == self.request)
     }
 
-    pub(super) fn check_retired(&mut self, receipt: EventId) {
-        let world = self.shared.borrow();
-        let accepted = &world.stores[self.store].tree.attempts;
-        let (owed, latest) = (self.owed(&world, accepted), self.latest(&world, accepted));
-        drop(world);
-        if owed == Some(receipt) {
-            let why = format!("forgets {receipt} before it has answered with it");
-            self.breaks(Property::KeepsReceiptsUntilAnswered, &why);
-        }
-        self.let_go = self.let_go.or(latest.filter(|latest| *latest == receipt));
-    }
-
     /// Files that nobody needs any more would make the next command push a fence for nothing.
     fn check_left(&self) {
         let world = self.shared.borrow();
@@ -134,12 +132,20 @@ impl Simulated {
         });
         let kept: Vec<EventId> = mine.copied().collect();
         let pending = named.is_some_and(|attempt| store.pending.contains(&attempt));
+        let outdated = &world.outdated[self.actor];
+        let still_known = named.is_some_and(|attempt| outdated.contains(&attempt));
         drop(world);
-        if named != owed {
+        if named != owed && !(owed.is_none() && still_known) {
             let why = format!("answers with {named:?}, but {owed:?} was accepted");
             self.breaks(Property::AnswersWithWhatWasAccepted, &why);
         }
         match ended {
+            Ok(Done::Recognized(_)) if self.added => {
+                self.breaks(
+                    Property::RepeatPublishesNothing,
+                    "adds to what is published",
+                );
+            }
             Ok(Done::Recognized(attempt)) if self.made.contains(attempt) => {
                 let why = "takes its own attempt for an earlier command's";
                 self.breaks(Property::AnswersWithWhatWasAccepted, why);
@@ -152,19 +158,18 @@ impl Simulated {
         let due = match ended {
             Ok(Done::Built(_)) => None,
             Ok(_) => named,
-            Err(_) => return self.check_declined(),
+            Err(_) => return,
         };
         if pending || kept != Vec::from_iter(due) {
             let why = format!("keeps the receipts {kept:?}, not {due:?}, pending: {pending}");
             self.breaks(Property::AnsweredLeavesNoFiles, &why);
         }
-        if let Ok(Done::Built(Answer::Changed(_))) = ended {
-            self.breaks(Property::KeepsReceiptsUntilAnswered, "has no receipt left");
-        }
         if let Ok(Done::Confirmed {
-            events, attempt, ..
+            answer,
+            events,
+            attempt,
         }) = ended
-            && events != attempt
+            && (events != attempt || *answer != Answer::Changed(*attempt))
         {
             self.breaks(
                 Property::AnswersWithWhatWasAccepted,
@@ -188,13 +193,6 @@ impl Simulated {
         if let Some(attempt) = late {
             let why = format!("answers while {attempt} may still land");
             self.breaks(Property::AnswersOnceNothingCanLand, &why);
-        }
-    }
-
-    fn check_declined(&self) {
-        if let Some(receipt) = self.let_go {
-            let why = format!("declines, having forgotten {receipt}");
-            self.breaks(Property::KeepsReceiptsUntilAnswered, &why);
         }
     }
 

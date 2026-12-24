@@ -236,6 +236,8 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
 }
 
 pub(crate) struct RecognizedRetry {
+    /// Whether the actor has another attempt that nothing has settled yet.
+    pub(crate) beside_pending: bool,
     accepted: PathBuf,
     attempt: PathBuf,
     obsolete: ReceiptFiles,
@@ -273,11 +275,13 @@ pub(crate) fn settle(
 ) -> Result<Settlement, Error> {
     let mut obsolete = ReceiptFiles::default();
     let mut settled = Vec::new();
+    let mut beside_pending = false;
     for path in receipt_files(ws)? {
         let receipt = Receipt::read(actor, &path, signature, confirmed_pending)?;
         match receipt {
             Receipt::Malformed => obsolete.0.push(path),
-            Receipt::Gone | Receipt::Foreign | Receipt::Pending => {}
+            Receipt::Gone | Receipt::Foreign => {}
+            Receipt::Pending => beside_pending = true,
             Receipt::Settled(matched) => settled.push((path, matched)),
         }
     }
@@ -296,6 +300,7 @@ pub(crate) fn settle(
             let name = accepted.with_extension("json");
             let attempt = claims.join(name.file_name().unwrap_or_default());
             Settlement::Accepted(RecognizedRetry {
+                beside_pending,
                 accepted,
                 attempt,
                 obsolete,

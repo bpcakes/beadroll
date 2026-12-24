@@ -35,7 +35,7 @@ pub(super) enum Property {
     AnswersWithWhatFailed,
     StopsWhenItFails,
     CommentIsWritten,
-    KeepsReceiptsUntilAnswered,
+    RepeatPublishesNothing,
     AnsweredLeavesNoFiles,
     LeavesOnlyWhatMayLand,
     UnansweredIsOnRecord,
@@ -130,6 +130,13 @@ pub(super) struct Commit {
     pub(super) tree: Tree,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pushes {
+    Judged,
+    Rejected,
+    Held,
+}
+
 pub(super) struct Flying {
     pub(super) commit: usize,
     pub(super) store: usize,
@@ -186,15 +193,20 @@ pub(super) struct World {
     pub(super) tip: Option<usize>,
     pub(super) flying: Vec<Flying>,
     pub(super) stores: [Store; MACHINES],
-    /// The attempts of each actor that no answer has told it of, whatever became of their files.
-    /// Those given up are not among them, nor those before a later command that succeeded.
+    /// The attempts of each actor that it is owed an answer about, whatever became of their files.
+    /// A debt ends with the answer, with a later command of the actor that succeeds, or once the
+    /// attempt can never land.
     pub(super) unanswered: [BTreeSet<EventId>; ACTORS.len()],
-    /// Whether the remote has just accepted the attempt of the command that the actor runs.
-    pub(super) granted: [bool; ACTORS.len()],
+    /// Those before a later command that succeeded. Their receipts may be there still, and then
+    /// they may answer.
+    pub(super) outdated: [BTreeSet<EventId>; ACTORS.len()],
+    /// Whether the command that the actor runs has sent an attempt that may be accepted.
+    pub(super) exposed: [bool; ACTORS.len()],
     pub(super) given_up: BTreeSet<EventId>,
     pub(super) undone: Option<Undone>,
     pub(super) faults: bool,
-    pub(super) rejects_all: bool,
+    /// What becomes of a push when no fault meets it.
+    pub(super) pushes: Pushes,
     pub(super) killed: bool,
     pub(super) trace: Vec<String>,
     pub(super) fired: BTreeMap<&'static str, u64>,
@@ -246,11 +258,12 @@ impl World {
             flying: Vec::new(),
             stores,
             unanswered: Default::default(),
-            granted: Default::default(),
+            outdated: Default::default(),
+            exposed: Default::default(),
             given_up: BTreeSet::new(),
             undone,
             faults: true,
-            rejects_all: false,
+            pushes: Pushes::Judged,
             killed: false,
             trace: Vec::new(),
             fired: BTreeMap::new(),
@@ -408,6 +421,7 @@ impl World {
             let why = format!("{attempt} repeats {known}, which nobody was told of");
             self.breaks(Property::AcceptedOnce, why);
         }
+        self.unanswered[actor].retain(|earlier| *earlier >= attempt);
         let standing = self.claim_in(after).map(|(claim, _)| claim);
         let expected = (request.verb != Verb::Release).then_some(attempt);
         let projection = self.replay(after);
@@ -416,6 +430,17 @@ impl World {
             let why = format!("{attempt} was accepted, but {standing:?} stands ({doubts} doubts)");
             self.breaks(Property::AcceptedTakesEffect, why);
         }
+    }
+
+    /// A command of the actor has succeeded that needed nothing accepted.
+    pub(super) fn goes_on(&mut self, actor: usize) {
+        let outdated = std::mem::take(&mut self.unanswered[actor]);
+        self.outdated[actor].extend(outdated);
+    }
+
+    pub(super) fn tell(&mut self, actor: usize, attempt: EventId) {
+        self.unanswered[actor].retain(|other| *other > attempt);
+        self.outdated[actor].retain(|other| *other > attempt);
     }
 
     pub(super) fn give_up(&mut self, attempt: EventId) {

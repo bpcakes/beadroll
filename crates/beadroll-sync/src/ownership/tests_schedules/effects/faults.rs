@@ -6,7 +6,7 @@ use std::task::Poll;
 use beadroll_core::id::EventId;
 use beadroll_git::{Oid, PushOutcome};
 
-use super::super::world::{Commit, Flying, MACHINES, Property, Store, Undone};
+use super::super::world::{Commit, Flying, MACHINES, Property, Pushes, Store, Tree, Undone};
 use super::Simulated;
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
@@ -108,13 +108,12 @@ impl Simulated {
     /// The answer of a push, or none when the command is killed before it hears one.
     pub(super) fn pushed_now(
         &mut self,
+        tree: Tree,
         attempt: Option<EventId>,
         mode: PublishMode,
     ) -> Option<Result<PushOutcome, PublishFailure>> {
         let mut world = self.shared.borrow_mut();
         let parent = self.fetched.flatten();
-        let mut tree = world.stores[self.store].tree.clone();
-        tree.attempts.extend(attempt);
         let unchanged = parent.is_some_and(|parent| world.commits[parent].tree == tree);
         if mode == PublishMode::IfChanged && unchanged {
             return Some(Ok(PushOutcome::Ok));
@@ -136,8 +135,11 @@ impl Simulated {
         };
         let fault = match world.faults && world.tape.once_in(3) {
             true => world.tape.below(9),
-            false if world.rejects_all => 8,
-            false => 0,
+            false => match world.pushes {
+                Pushes::Judged => 0,
+                Pushes::Held => 2,
+                Pushes::Rejected => 8,
+            },
         };
         let outcome = match fault {
             1 => {
@@ -147,6 +149,7 @@ impl Simulated {
             }
             2 => {
                 world.note("held-push");
+                world.exposed[self.actor] = attempt.is_some();
                 world.flying.push(flying);
                 uncertain
             }
@@ -187,7 +190,8 @@ impl Simulated {
             }
             _ if world.land(commit) => {
                 self.learned = Some(commit);
-                world.granted[self.actor] = attempt.is_some();
+                self.added |= !unchanged;
+                world.exposed[self.actor] = attempt.is_some();
                 PushOutcome::Ok
             }
             _ => PushOutcome::Rejected,

@@ -5,6 +5,8 @@
 //! durable write. `merge`, `prepare` and those that remove files make several, and the simulator
 //! suspends within them too. In production no effect suspends.
 
+use std::ops::ControlFlow;
+
 use beadroll_git::{Oid, PushOutcome};
 
 use crate::error::Error;
@@ -67,6 +69,8 @@ pub(super) trait Effects {
     type Accepted;
 
     fn is_accepted(&self, attempt: &Self::Attempt) -> bool;
+    /// Whether another attempt of the same actor is pending, which could undo what it is told.
+    fn may_be_undone(&self, retry: &Self::Retry) -> bool;
     fn is_empty(&self, swept: &Self::Swept) -> bool;
     fn changes_ownership(&self, change: &Self::Change<'_>) -> bool;
 
@@ -95,9 +99,12 @@ pub(super) trait Effects {
     ) -> Result<(), Error>;
     async fn retire(&mut self, lock: &Self::Lock, receipts: Self::Receipts) -> Result<(), Error>;
 
-    /// The attempts still pending, which may or may not have been accepted since.
+    /// The attempts still pending, which may or may not have been accepted since. Removes what it
+    /// cannot read.
     async fn sweep(&mut self, lock: &Self::Lock) -> Result<Self::Swept, Error>;
-    /// Publishes even without a change, so that no earlier push can land any more.
+    /// Publishes the fetched version anew, just as it is, so that no earlier push can land.
+    async fn fence_off(&mut self, lock: &Self::Lock, tip: &Oid) -> Result<PushOutcome, Error>;
+    /// Publishes what the store has, even without a change, so that no earlier push can land.
     async fn fence(
         &mut self,
         lock: &Self::Lock,
@@ -295,11 +302,20 @@ async fn settle<E: Effects>(
         on.drop_accepted_pending(lock, merged).await?;
         return Ok(Settled::Ended(Round::Landed(landed)));
     }
-    let settled = match on.settle_receipts(lock, merged).await {
+    let superseded = match on.settle_receipts(lock, merged).await {
         Ok(Settlement::Accepted(retry)) => {
             on.note_accepted(lock, merged).await;
             on.drop_accepted_pending(lock, merged).await?;
-            Settled::Ended(Round::Recognized(retry))
+            // It only repeats an answer, so it leaves alone what others may still ask for, and
+            // publishes nothing of this store.
+            let outcome = match tip {
+                Some(tip) if on.may_be_undone(&retry) => on.fence_off(lock, tip).await?,
+                _ => PushOutcome::Ok,
+            };
+            return Ok(Settled::Ended(match fenced(on, outcome)? {
+                ControlFlow::Continue(()) => Round::Recognized(retry),
+                ControlFlow::Break(()) => Round::Again,
+            }));
         }
         Ok(Settlement::New {
             obsolete,
@@ -307,7 +323,7 @@ async fn settle<E: Effects>(
         }) => {
             on.drop_accepted_pending(lock, merged).await?;
             on.retire(lock, obsolete).await?;
-            Settled::Clear { superseded }
+            superseded
         }
         Err(error) => {
             let _ = on.drop_accepted_pending(lock, merged).await;
@@ -317,23 +333,26 @@ async fn settle<E: Effects>(
     let swept = on.sweep(lock).await?;
     if !on.is_empty(&swept) {
         // An attempt that the tip lacks may still be on its way. Only a fence proves that it
-        // cannot land after its files are gone, or undo what this command answers.
-        match on.fence(lock, tip, merged).await? {
-            PushOutcome::Ok => {
-                on.note_published(lock).await;
-                // The fence settles only what was sent to this remote, and the files do not tell
-                // where that was. A command that repeats an answer can leave them all alone.
-                if matches!(settled, Settled::Clear { .. }) {
-                    on.drop_swept(lock, swept).await?;
-                }
-            }
-            PushOutcome::Rejected => return Ok(Settled::Ended(Round::Again)),
-            PushOutcome::Refused => return Err(on.refused()),
-            PushOutcome::Uncertain => return Err(on.unresolved()),
+        // cannot land after its files are gone.
+        let outcome = on.fence(lock, tip, merged).await?;
+        if fenced(on, outcome)?.is_break() {
+            return Ok(Settled::Ended(Round::Again));
         }
+        on.note_published(lock).await;
+        on.drop_swept(lock, swept).await?;
     }
     *uncertain = None;
-    Ok(settled)
+    Ok(Settled::Clear { superseded })
+}
+
+/// Whether the round goes on after a fence, or another one is needed.
+fn fenced<E: Effects>(on: &E, outcome: PushOutcome) -> Result<ControlFlow<()>, Error> {
+    match outcome {
+        PushOutcome::Ok => Ok(ControlFlow::Continue(())),
+        PushOutcome::Rejected => Ok(ControlFlow::Break(())),
+        PushOutcome::Refused => Err(on.refused()),
+        PushOutcome::Uncertain => Err(on.unresolved()),
+    }
 }
 
 /// Clears away the files of an attempt that is on record as accepted.

@@ -115,6 +115,13 @@ impl Simulated {
         world.stores[self.store].tree.journals != [0; MACHINES]
     }
 
+    pub(in super::super) fn receipts(&self) -> Vec<EventId> {
+        let world = self.shared.borrow();
+        let receipts = world.stores[self.store].receipts.iter();
+        let own = receipts.filter(|receipt| world.attempts[receipt].actor == self.actor);
+        own.copied().collect()
+    }
+
     pub(in super::super) fn nothing_published(&mut self) -> Error {
         self.gives(Error::NotInitialized("simulated".to_owned()))
     }
@@ -132,16 +139,38 @@ impl Simulated {
         Ok(())
     }
 
+    pub(super) async fn fence_with(&mut self, tree: Tree) -> Result<PushOutcome, PublishFailure> {
+        if self.undone(Undone::Fence) {
+            return Ok(PushOutcome::Ok);
+        }
+        let mode = match self.undone(Undone::FenceWithoutChange) {
+            true => PublishMode::IfChanged,
+            false => PublishMode::Fence,
+        };
+        self.push_tree(tree, None, mode).await
+    }
+
     /// Publishes what the store holds, and the attempt.
     pub(in super::super) async fn push(
         &mut self,
         attempt: Option<EventId>,
         mode: PublishMode,
     ) -> Result<PushOutcome, PublishFailure> {
+        let mut tree = self.shared.borrow().stores[self.store].tree.clone();
+        tree.attempts.extend(attempt);
+        self.push_tree(tree, attempt, mode).await
+    }
+
+    async fn push_tree(
+        &mut self,
+        tree: Tree,
+        attempt: Option<EventId>,
+        mode: PublishMode,
+    ) -> Result<PushOutcome, PublishFailure> {
         let pushed = match self.git("build a version").await {
             Ok(()) => {
                 self.turn("push").await;
-                let Some(pushed) = self.pushed_now(attempt, mode) else {
+                let Some(pushed) = self.pushed_now(tree, attempt, mode) else {
                     return pending().await;
                 };
                 pushed

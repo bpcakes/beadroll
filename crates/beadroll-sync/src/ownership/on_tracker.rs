@@ -68,6 +68,10 @@ where
         attempt.confirmed()
     }
 
+    fn may_be_undone(&self, retry: &RecognizedRetry) -> bool {
+        retry.beside_pending
+    }
+
     fn is_empty(&self, swept: &SweptPending) -> bool {
         !swept.any
     }
@@ -148,6 +152,10 @@ where
             self.ws,
             sweep_pending(&lock.lock)?,
         ))
+    }
+
+    async fn fence_off(&mut self, _lock: &Held<'w>, tip: &Oid) -> Result<PushOutcome, Error> {
+        Ok(self.link.publish_again(tip)?)
     }
 
     async fn fence(

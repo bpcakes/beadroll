@@ -7,10 +7,11 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Waker};
 
-use super::super::protocol::{Done, Stopped, coordinate};
+use super::super::protocol::{Done, coordinate};
 use super::effects::Simulated;
+use super::offline;
 use super::sync::sync;
-use super::world::{ACTORS, Property, Request, Shared, Undone, Verb, Wording, World};
+use super::world::{ACTORS, Property, Pushes, Request, Shared, Undone, Verb, Wording, World};
 use crate::synchronise::ROUNDS;
 use crate::testing::tape::Tape;
 
@@ -38,10 +39,11 @@ impl Outcome {
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Ownership(Request),
+    Offline,
     Sync,
 }
 
-const KINDS: [Kind; 9] = {
+const KINDS: [Kind; 10] = {
     const fn ownership(verb: Verb, wording: Wording) -> Kind {
         Kind::Ownership(Request { verb, wording })
     }
@@ -53,6 +55,7 @@ const KINDS: [Kind; 9] = {
         ownership(Verb::Release, Wording::ByName),
         ownership(Verb::Release, Wording::Otherwise),
         ownership(Verb::Comment, Wording::ByName),
+        Kind::Offline,
         Kind::Sync,
         Kind::Sync,
     ]
@@ -61,8 +64,11 @@ const KINDS: [Kind; 9] = {
 async fn command(shared: Shared, actor: usize, id: usize, kind: Kind) {
     let request = match kind {
         Kind::Ownership(request) => request,
-        Kind::Sync => {
-            let ended = sync(&shared, actor, id).await;
+        Kind::Offline | Kind::Sync => {
+            let ended = match kind {
+                Kind::Offline => offline::write(&shared, actor, id).await,
+                _ => sync(&shared, actor, id).await,
+            };
             let line = format!("#{id} answers {ended:?}");
             return shared.borrow_mut().say(line);
         }
@@ -80,19 +86,11 @@ async fn command(shared: Shared, actor: usize, id: usize, kind: Kind) {
         on.turn("print the answer").await;
     }
     let mut world = shared.borrow_mut();
-    world.answered(match &ended {
-        Ok(Done::Built(_)) => "built",
-        Ok(Done::Confirmed { .. }) => "confirmed",
-        Ok(Done::Recognized(_)) => "recognized",
-        Err(Stopped::Declined(_)) => "declined",
-        Err(Stopped::Failed(_)) => "failed",
-    });
+    world.answered(on.how(&ended));
     world.say(format!("#{id} answers {answer}"));
     if let Some(receipt) = receipt {
         world.stores[ACTORS[actor]].receipts.remove(&receipt);
-    }
-    if ended.is_ok() {
-        world.unanswered[actor].clear();
+        world.tell(actor, receipt);
     }
 }
 
@@ -106,13 +104,13 @@ fn step(shared: &Shared, running: &mut BTreeMap<usize, Command>, actor: usize) {
         .is_ready();
     let dies = !done && {
         let mut world = shared.borrow_mut();
-        // A crash does the most harm between an acceptance and its answer.
-        let once_in = if world.granted[actor] { 12 } else { 100 };
+        // A crash does the most harm between a push and the answer.
+        let once_in = if world.exposed[actor] { 12 } else { 100 };
         std::mem::take(&mut world.killed) || world.fault("crash", once_in)
     };
     if done || dies {
         running.remove(&actor);
-        shared.borrow_mut().granted[actor] = false;
+        shared.borrow_mut().exposed[actor] = false;
     }
     shared.borrow_mut().check();
 }
@@ -123,25 +121,76 @@ fn unanswered(world: &World, actor: usize) -> Option<Kind> {
     Some(Kind::Ownership(world.attempts[latest].request))
 }
 
+/// What would undo the request that the actor made last and has no answer to.
+fn opposite(world: &World, actor: usize) -> Option<Kind> {
+    let latest = world.unanswered[actor].last()?;
+    let verb = match world.attempts[latest].request.verb {
+        Verb::Release => Verb::Claim,
+        Verb::Claim | Verb::Takeover | Verb::Comment => Verb::Release,
+    };
+    let wording = Wording::ByName;
+    Some(Kind::Ownership(Request { verb, wording }))
+}
+
 /// Mostly a request that has no answer yet, the latest or the earliest.
 fn next(world: &mut World, actor: usize) -> Kind {
-    let again = match world.tape.below(4) {
-        0 | 1 => unanswered(world, actor),
-        2 => {
+    let again = match world.tape.below(8) {
+        0..=2 => unanswered(world, actor),
+        3 | 4 => {
             let earliest = world.unanswered[actor].first();
             earliest.map(|earliest| Kind::Ownership(world.attempts[earliest].request))
         }
+        5 | 6 => opposite(world, actor),
         _ => None,
     };
     again.unwrap_or_else(|| KINDS[world.tape.below(KINDS.len())])
 }
 
+/// Leaves an actor with an accepted attempt that it was not told of, and with a later one whose
+/// push is still on its way. Whoever shares its store then writes offline. Chance seldom gets
+/// there.
+fn die_twice(shared: &Shared) {
+    let actor = {
+        let mut world = shared.borrow_mut();
+        world.faults = false;
+        world.tape.below(ACTORS.len())
+    };
+    for (id, verb, pushes) in [
+        (COMMANDS, Verb::Claim, Pushes::Judged),
+        (COMMANDS + 1, Verb::Release, Pushes::Held),
+    ] {
+        shared.borrow_mut().pushes = pushes;
+        let wording = Wording::ByName;
+        let kind = Kind::Ownership(Request { verb, wording });
+        let mut dying: Command = Box::pin(command(Rc::clone(shared), actor, id, kind));
+        let mut waits = Context::from_waker(Waker::noop());
+        while !shared.borrow().exposed[actor] && dying.as_mut().poll(&mut waits).is_pending() {}
+        drop(dying);
+        let mut world = shared.borrow_mut();
+        world.exposed[actor] = false;
+        world.say(format!("#{id} for t{actor} is gone: {kind:?}"));
+    }
+    let shares = |other: &usize| *other != actor && ACTORS[*other] == ACTORS[actor];
+    if let Some(neighbour) = (0..ACTORS.len()).find(shares) {
+        let writing = command(Rc::clone(shared), neighbour, COMMANDS + 2, Kind::Offline);
+        finish(
+            shared,
+            BTreeMap::from([(neighbour, Box::pin(writing) as Command)]),
+        );
+    }
+    let mut world = shared.borrow_mut();
+    world.pushes = Pushes::Judged;
+    world.faults = true;
+}
+
 fn explore(shared: &Shared) {
     if shared.borrow_mut().tape.once_in(50) {
         let mut world = shared.borrow_mut();
-        world.rejects_all = true;
+        world.pushes = Pushes::Rejected;
         world.faults = false;
         world.say("the remote rejects every push".to_owned());
+    } else if shared.borrow_mut().tape.once_in(6) {
+        die_twice(shared);
     }
     // An actor runs one command at a time.
     let mut running: BTreeMap<usize, Command> = BTreeMap::new();
@@ -196,13 +245,13 @@ fn settle(shared: &Shared) {
     {
         let mut world = shared.borrow_mut();
         world.faults = false;
-        world.rejects_all = false;
+        world.pushes = Pushes::Judged;
         for push in std::mem::take(&mut world.flying) {
             world.land(push.commit);
         }
         world.say("settling".to_owned());
     }
-    let mut id = COMMANDS;
+    let mut id = COMMANDS + 3;
     let mut alone = |actor: usize, kind: Kind| {
         let command = command(Rc::clone(shared), actor, id, kind);
         finish(
