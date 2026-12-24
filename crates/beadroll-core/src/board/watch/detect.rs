@@ -181,7 +181,7 @@ pub struct CollectedBoard {
 
 fn thread_matches_filter(filter: &WaitFilter, board_key: &BoardKey, thread: &BoardThread) -> bool {
     match filter {
-        WaitFilter::All | WaitFilter::Inbox => true,
+        WaitFilter::All | WaitFilter::Inbox | WaitFilter::InboxMine => true,
         WaitFilter::Channel(ch) => thread.channel == *ch,
         WaitFilter::Thread {
             store_id,

@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::cursor::fields::{FieldError, parse_id, require_str, require_u64};
 use crate::board::cursor::write_bounded_cursor;
-use crate::board::{AwaitAnswerKind, BoardCursor, Digest128, ThreadStatus, is_valid_board_channel};
+use crate::board::{
+    AwaitAnswerKind, BoardCursor, Digest128, InboxScope, ThreadStatus, is_valid_board_channel,
+};
 use crate::id::EventId;
 use crate::json::{self, Fields, Int, Object, Value};
 
@@ -45,6 +47,7 @@ impl BoardKey {
 pub enum WaitFilter {
     All,
     Inbox,
+    InboxMine,
     Channel(String),
     Thread {
         store_id: String,
@@ -54,10 +57,22 @@ pub enum WaitFilter {
 }
 
 impl WaitFilter {
+    pub const fn is_inbox(&self) -> bool {
+        matches!(self, Self::Inbox | Self::InboxMine)
+    }
+
+    pub const fn inbox_scope(&self) -> Option<InboxScope> {
+        match self {
+            Self::Inbox => Some(InboxScope::All),
+            Self::InboxMine => Some(InboxScope::Mine),
+            Self::All | Self::Channel(_) | Self::Thread { .. } => None,
+        }
+    }
+
     pub fn mode_name(&self) -> &'static str {
         match self {
             Self::All => "all",
-            Self::Inbox => "inbox",
+            Self::Inbox | Self::InboxMine => "inbox",
             Self::Channel(_) => "channel",
             Self::Thread { .. } => "thread",
         }
@@ -66,6 +81,7 @@ impl WaitFilter {
         match self {
             Self::All => "all".to_owned(),
             Self::Inbox => "inbox".to_owned(),
+            Self::InboxMine => "inbox:mine".to_owned(),
             Self::Channel(ch) => format!("channel:{ch}"),
             Self::Thread {
                 store_id,
@@ -235,6 +251,7 @@ fn encode_filter(filter: &WaitFilter) -> Value {
     let fields = Fields::new().with("mode", filter.mode_name());
     match filter {
         WaitFilter::All | WaitFilter::Inbox => fields,
+        WaitFilter::InboxMine => fields.with("scope", "mine"),
         WaitFilter::Channel(ch) => fields.with("channel", ch.as_str()),
         WaitFilter::Thread {
             store_id,
@@ -254,7 +271,12 @@ fn decode_filter(val: Option<&Value>) -> Result<WaitFilter, WatchCursorError> {
     };
     match require_str(obj, "mode")? {
         "all" => Ok(WaitFilter::All),
-        "inbox" => Ok(WaitFilter::Inbox),
+        "inbox" => match obj.get("scope") {
+            None | Some(Value::Null) => Ok(WaitFilter::Inbox),
+            Some(Value::Str(s)) if s == "all" => Ok(WaitFilter::Inbox),
+            Some(Value::Str(s)) if s == "mine" => Ok(WaitFilter::InboxMine),
+            Some(_) => Err(invalid("wait cursor file has invalid inbox `scope`")),
+        },
         "channel" => {
             let ch = require_str(obj, "channel")?.to_owned();
             if !is_valid_board_channel(&ch) {

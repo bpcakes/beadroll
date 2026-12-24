@@ -1,4 +1,4 @@
-use beadroll_core::board::{BoardProjection, InboxPlan};
+use beadroll_core::board::{BoardProjection, InboxPlan, InboxScope};
 use beadroll_core::json::{self, Fields, Format};
 
 use super::BoardAgent;
@@ -51,6 +51,7 @@ pub(super) fn format_notice_for_agent(
     agent: BoardAgent,
     board_alias: &str,
     prefix: &str,
+    scope: InboxScope,
     projection: &BoardProjection,
     plan: &InboxPlan,
 ) -> Option<String> {
@@ -58,7 +59,11 @@ pub(super) fn format_notice_for_agent(
         return None;
     }
     let alias_tok = sanitize_token(board_alias);
-    let suffix = format!(" (run `bead board inbox --board {alias_tok}`)");
+    let mine = match scope {
+        InboxScope::Mine => " --mine",
+        InboxScope::All => "",
+    };
+    let suffix = format!(" (run `bead board inbox --board {alias_tok}{mine}`)");
     let entries: Vec<String> = plan
         .items
         .iter()
@@ -171,6 +176,7 @@ mod tests {
             InboxOptions {
                 limit: InboxLimit::from_cli(MAX_NOTICE_ITEMS),
                 body_budget_bytes: usize::MAX,
+                scope: InboxScope::Mine,
             },
         );
         for agent in BoardAgent::ALL {
@@ -178,6 +184,7 @@ mod tests {
                 agent,
                 "very-long-board-alias-0123456789",
                 "longprefix123456",
+                InboxScope::Mine,
                 &projection,
                 &plan,
             )

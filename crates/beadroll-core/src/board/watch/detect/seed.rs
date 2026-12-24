@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::{
     AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardProjection, BoardThread, HeadRef,
-    ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage, classify_standalone_await_tag,
-    is_unseen_event, maximal_ids, recompute_awaiting,
+    InboxScope, ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage,
+    classify_standalone_await_tag, is_unseen_event, maximal_ids, recompute_awaiting,
 };
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -29,6 +29,7 @@ pub struct SeedBoardInput<'a> {
 
 pub enum WatchBaseline<'a> {
     Inbox(BoardCursor),
+    InboxScoped(BoardCursor, InboxScope),
     Current(&'a WaitFilter),
     After {
         thread_uid: EventId,
@@ -172,19 +173,10 @@ pub fn seed_board_watch_state(
             cursor
         }
         WatchBaseline::Inbox(cursor) => {
-            let coverage = ValidatedCoverage::validate_with_projection(&cursor, input.projection);
-            for (&thread_uid, thread) in input.projection.threads() {
-                let state = seed_inbox_thread_state(
-                    input.projection,
-                    thread,
-                    input.caller,
-                    input.current_project,
-                    &cursor,
-                    &coverage,
-                );
-                watched_threads.insert(thread_uid, state);
-            }
-            cursor
+            seed_inbox_baseline(&input, cursor, InboxScope::All, &mut watched_threads)
+        }
+        WatchBaseline::InboxScoped(cursor, scope) => {
+            seed_inbox_baseline(&input, cursor, scope, &mut watched_threads)
         }
         WatchBaseline::Current(filter) => {
             let mut cursor = BoardCursor::empty(input.caller, input.now_ms);
@@ -249,6 +241,40 @@ pub(super) fn seen_kind_frontier(
         projection.ancestry(),
         std::iter::once(thread.uid).chain(seen.map(|op| op.event_id)),
     )
+}
+
+fn seed_inbox_baseline(
+    input: &SeedBoardInput<'_>,
+    cursor: BoardCursor,
+    scope: InboxScope,
+    watched_threads: &mut BTreeMap<EventId, WatchedThreadState>,
+) -> BoardCursor {
+    let coverage = ValidatedCoverage::validate_with_projection(&cursor, input.projection);
+    for (&thread_uid, thread) in input.projection.threads() {
+        if scope == InboxScope::Mine
+            && !cursor.threads.contains_key(&thread_uid)
+            && !ThreadContext::for_thread(
+                input.projection,
+                thread,
+                input.caller,
+                input.current_project,
+            )
+            .thread_priority()
+            .is_mine()
+        {
+            continue;
+        }
+        let state = seed_inbox_thread_state(
+            input.projection,
+            thread,
+            input.caller,
+            input.current_project,
+            &cursor,
+            &coverage,
+        );
+        watched_threads.insert(thread_uid, state);
+    }
+    cursor
 }
 
 fn seed_inbox_thread_state(

@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 
-use beadroll_core::board::{BoardLink, InboxLimit, is_valid_board_alias, is_valid_board_channel};
+use beadroll_core::board::{
+    BoardLink, InboxLimit, InboxScope, is_valid_board_alias, is_valid_board_channel,
+};
 use beadroll_core::code::Code;
 use beadroll_git::ObjectFormat;
 use beadroll_store::{ForceMode, SetDefault};
@@ -310,9 +312,15 @@ pub(super) fn inbox(ns: &Namespace) -> Result<InboxArgs, Failure> {
     } else {
         InboxAdvance::Commit
     };
+    let scope = if ns.flag("mine") {
+        InboxScope::Mine
+    } else {
+        InboxScope::All
+    };
     Ok(InboxArgs {
         select: parse_board_select(ns)?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+        scope,
         limit,
         advance,
         pull: pull_mode(ns),
@@ -417,9 +425,15 @@ pub(super) fn hook(ns: &Namespace) -> Result<HookArgs, Failure> {
     let agent_raw = required_text(ns, "agent", "AGENT")?;
     let agent = parse_agent(&agent_raw, "AGENT")?;
     let timeout = parse_hook(&given_text(ns, "timeout", "--timeout")?)?;
+    let scope = if ns.flag("all") {
+        InboxScope::All
+    } else {
+        InboxScope::Mine
+    };
     Ok(HookArgs {
         agent,
         board: opt_text(ns, "board", "--board")?,
+        scope,
         timeout,
     })
 }

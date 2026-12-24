@@ -63,6 +63,15 @@ fn board_wait_validates_flags_and_rejects_invalid_combinations() {
         "USAGE"
     );
     assert_eq!(code(&run(&["board", "wait", "--after", tid])), "USAGE");
+    assert_eq!(code(&run(&["board", "wait", "--mine"])), "USAGE");
+    assert_eq!(
+        code(&run(&["board", "wait", "--channel", "eng", "--mine"])),
+        "USAGE"
+    );
+    assert_eq!(
+        code(&run(&["board", "wait", "--thread", tid, "--mine"])),
+        "USAGE"
+    );
     let cursor_path = root.join("cursor.json");
     assert_eq!(
         code(&run(&[
@@ -393,4 +402,108 @@ fn board_wait_local_skips_network_and_pull_only_never_pushes_offline_posts() {
         event_thread_ids(&local_got).contains(&offline_tid.as_str()),
         "--local must see local posts: {local_got:?}"
     );
+}
+
+#[test]
+fn board_wait_inbox_mine_ignores_uninvolved_threads_and_enforces_cursor_file_scope() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-wait-inbox-mine");
+    let env = init_board(&sandbox, &root, "alpha", "alp");
+
+    let chatter = env.post_msg("alpha", "eng", "uninvolved chatter", "alice");
+    let chatter_tid = chatter["id"].as_str().unwrap().to_owned();
+    env.post_msg("alpha", "repo/eng", "project channel chatter", "alice");
+
+    let timed_out = env
+        .cmd([
+            "board",
+            "wait",
+            "--inbox",
+            "--mine",
+            "--board",
+            "alpha",
+            "--local",
+            "--interval",
+            "50ms",
+            "--timeout",
+            "150ms",
+            "--as",
+            "georg",
+        ])
+        .env("BEAD_PROJECT", "repo")
+        .run_json();
+    assert_eq!(timed_out.returncode(), 1);
+    assert_eq!(code(&timed_out), "TIMEOUT");
+
+    let cursor_path = root.join("mine-cursor.json");
+    let direct = env.post_msg("alpha", "eng", "direct ping @georg", "alice");
+    let direct_tid = direct["id"].as_str().unwrap();
+
+    let first = env
+        .cmd([
+            "board",
+            "wait",
+            "--inbox",
+            "--mine",
+            "--board",
+            "alpha",
+            "--local",
+            "--cursor-file",
+            path_text(&cursor_path),
+            "--timeout",
+            "2s",
+            "--as",
+            "georg",
+        ])
+        .env("BEAD_PROJECT", "repo")
+        .expect_json();
+    assert_eq!(event_thread_ids(&first), vec![direct_tid]);
+
+    // Using an inbox:mine cursor file without --mine is rejected with VALIDATION.
+    let mismatch = env
+        .cmd([
+            "board",
+            "wait",
+            "--inbox",
+            "--board",
+            "alpha",
+            "--local",
+            "--cursor-file",
+            path_text(&cursor_path),
+            "--timeout",
+            "2s",
+            "--as",
+            "georg",
+        ])
+        .run_json();
+    mismatch.assert_exit(1).assert_error_code("VALIDATION");
+
+    // Mentioning @georg on the earlier uninvolved thread wakes --inbox --mine with full thread context.
+    let reply = env.reply_msg("alpha", &chatter_tid, "looping @georg in now", "bob");
+    let reply_id = reply["id"].as_str().unwrap();
+    let second = env
+        .cmd([
+            "board",
+            "wait",
+            "--inbox",
+            "--mine",
+            "--board",
+            "alpha",
+            "--local",
+            "--cursor-file",
+            path_text(&cursor_path),
+            "--timeout",
+            "2s",
+            "--as",
+            "georg",
+        ])
+        .env("BEAD_PROJECT", "repo")
+        .expect_json();
+    let ids: Vec<&str> = second["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec![chatter_tid.as_str(), reply_id]);
 }

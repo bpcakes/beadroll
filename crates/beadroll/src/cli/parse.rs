@@ -211,7 +211,7 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matchi
         .args(
             spec.args
                 .iter()
-                .map(|arg| argument(spec.id, arg, longs.as_deref())),
+                .map(|arg| argument(spec, arg, longs.as_deref())),
         );
     if let Some(usage) = spec.usage {
         command = command.override_usage(usage);
@@ -256,7 +256,7 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matchi
 }
 
 fn argument(
-    command: CommandId,
+    command: &CommandSpec,
     spec: &ArgSpec,
     all_longs: Option<&[(LongOwner, &'static str)]>,
 ) -> Arg {
@@ -291,19 +291,14 @@ fn argument(
         arg = arg.short(*first).visible_short_aliases(others.to_vec());
     }
     if let Some(help) = spec.help {
-        arg = match (command, spec.default) {
+        arg = match (command.id, spec.default) {
             (CommandId::BoardSub(_), Some(default)) => {
                 arg.help(format!("{help} [default: {default}]"))
             }
             _ => arg.help(help),
         };
     }
-    if let Some(required) = spec.requires {
-        arg = arg.requires(required);
-    }
-    if !spec.conflicts_with.is_empty() {
-        arg = arg.conflicts_with_all(spec.conflicts_with);
-    }
+    arg = apply_relations(arg, command, spec);
     let name = spec
         .metavar
         .map_or_else(|| spec.dest.to_ascii_uppercase(), str::to_owned);
@@ -342,6 +337,28 @@ fn argument(
             arg.value_parser(clap::value_parser!(OsString))
         }
     }
+}
+
+fn apply_relations(mut arg: Arg, command: &CommandSpec, spec: &ArgSpec) -> Arg {
+    if let Some(required) = spec.requires {
+        arg = arg.requires(required);
+        if let Some(group) = command
+            .args
+            .iter()
+            .find(|other| other.dest == required)
+            .and_then(|other| other.exclusive_group)
+        {
+            for other in command.args {
+                if other.exclusive_group == Some(group) && other.dest != required {
+                    arg = arg.conflicts_with(other.dest);
+                }
+            }
+        }
+    }
+    if !spec.conflicts_with.is_empty() {
+        arg = arg.conflicts_with_all(spec.conflicts_with);
+    }
+    arg
 }
 
 #[derive(Clone, Copy, Debug)]

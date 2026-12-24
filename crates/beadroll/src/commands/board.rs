@@ -56,7 +56,7 @@ pub(crate) use types::{
     JoinArgs, LeaveArgs, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PendingView,
     PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget,
     RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SkippedBoard, SnoozeArgs,
-    StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
+    StatusTransitionArgs, StreamMode, UnreadGuard, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
 pub(crate) use write::{

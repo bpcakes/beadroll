@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) use beadroll_core::board::watch::StreamMode;
-use beadroll_core::board::{BoardProjection, InboxLimit, RetractState};
+use beadroll_core::board::{BoardProjection, InboxLimit, InboxScope, RetractState};
 use beadroll_git::ObjectFormat;
 use beadroll_store::{BoardBinding, BoardStore, ForceMode, RegistryEntry, SetDefault};
 use beadroll_sync::{BoardWriteMode, ReplyAwaitMode, SshCommandUpdate};
@@ -46,10 +46,17 @@ pub(crate) enum ReadTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WaitTarget {
     All,
-    Inbox,
+    Inbox(InboxScope),
     Auto(String),
     Channel(String),
     Thread(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum UnreadGuard {
+    #[default]
+    Allow,
+    Refuse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +213,7 @@ pub(crate) struct PendingArgs {
 pub(crate) struct InboxArgs {
     pub(crate) select: BoardSelect,
     pub(crate) as_handle: Option<OsString>,
+    pub(crate) scope: InboxScope,
     pub(crate) limit: InboxLimit,
     pub(crate) advance: InboxAdvance,
     pub(crate) pull: PullMode,
@@ -242,6 +250,7 @@ pub(crate) struct ChoiceArgs {
     pub(crate) thread_id: String,
     pub(crate) reply_to: Option<String>,
     pub(crate) key: String,
+    pub(crate) unread: UnreadGuard,
 }
 
 #[derive(Debug)]
@@ -266,6 +275,7 @@ pub(crate) struct ReplyArgs {
     pub(crate) as_handle: Option<OsString>,
     pub(crate) reply_to: Option<String>,
     pub(crate) ask: Vec<String>,
+    pub(crate) unread: UnreadGuard,
     pub(crate) await_mode: ReplyAwaitMode,
     pub(crate) write_mode: BoardWriteMode,
 }
@@ -372,5 +382,6 @@ pub(crate) struct OnboardArgs {
 pub(crate) struct HookArgs {
     pub(crate) agent: BoardAgent,
     pub(crate) board: Option<String>,
+    pub(crate) scope: InboxScope,
     pub(crate) timeout: Duration,
 }

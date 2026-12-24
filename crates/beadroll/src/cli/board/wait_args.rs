@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_core::board::is_valid_board_channel;
+use beadroll_core::board::{InboxScope, is_valid_board_channel};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 
@@ -58,7 +58,7 @@ pub(super) fn wait(ns: &Namespace) -> Result<WaitArgs, Failure> {
                     "--after requires a single thread target and cannot be used with a channel",
                 ));
             }
-            WaitTarget::Inbox => {
+            WaitTarget::Inbox(_) => {
                 return Err(Failure::new(
                     Code::Usage,
                     "--after requires a single thread target and cannot be used with --inbox",
@@ -114,7 +114,12 @@ fn parse_wait_target(ns: &Namespace) -> Result<WaitTarget, Failure> {
         not_empty(&id, "--thread")?;
         Ok(WaitTarget::Thread(id))
     } else if ns.flag("inbox") {
-        Ok(WaitTarget::Inbox)
+        let scope = if ns.flag("mine") {
+            InboxScope::Mine
+        } else {
+            InboxScope::All
+        };
+        Ok(WaitTarget::Inbox(scope))
     } else {
         Ok(WaitTarget::All)
     }

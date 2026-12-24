@@ -61,7 +61,7 @@ fn retracted_root_hides_concurrent_replies_until_restored() {
     assert_eq!(ids_of(&plan), vec![root, reply]);
 }
 
-fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
+fn build_priority_fixture_events(now_ms: u64) -> ([EventId; 6], Vec<BoardEvent>) {
     let r = rep("aaaaaaaa");
     let open = |id, who, ch, body| open_ev(id, r, vec![], actor(who), ch, body);
     let t_elsewhere = id_at(now_ms - 6 * HOUR_MS, 1);
@@ -74,7 +74,7 @@ fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
     let t_await = id_at(now_ms - HOUR_MS, 8);
     let standalone_ask = id_at(now_ms - HOUR_MS + 100, 9);
 
-    let proj = replay(&[
+    let events = vec![
         open(t_elsewhere, "alice", "random", "elsewhere"),
         open(t_project, "alice", "beadroll/sync", "project"),
         open(t_participated, "georg", "other", "my thread"),
@@ -113,7 +113,7 @@ fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
                 },
             },
         },
-    ]);
+    ];
     (
         [
             t_await,
@@ -123,8 +123,13 @@ fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
             t_project,
             t_elsewhere,
         ],
-        proj,
+        events,
     )
+}
+
+fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
+    let (ids, events) = build_priority_fixture_events(now_ms);
+    (ids, replay(&events))
 }
 
 #[test]
@@ -220,6 +225,7 @@ fn causal_prefix_limit_cross_thread_path_and_active_thread_append_revalidation()
         InboxOptions {
             limit: InboxLimit::from_cli(2),
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
+            ..InboxOptions::default()
         },
     );
     assert_eq!(ids_of(&first), vec![t1, m1]);
@@ -337,6 +343,7 @@ fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() 
         InboxOptions {
             limit: InboxLimit::from_cli(0),
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
+            ..InboxOptions::default()
         },
     );
     assert_eq!(p1.items.len(), 1);
@@ -366,4 +373,153 @@ fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() 
     assert_eq!(ids_of(&p3), vec![m3]);
     assert!(!p3.items[0].truncated);
     assert!(p3.has_more);
+}
+
+#[test]
+fn mine_scope_delivers_only_personal_tiers_and_catches_up_skipped_threads_once_mentioned() {
+    let r = rep("aaaaaaaa");
+    let now_ms = 12 * DAY_MS;
+    let georg = BoardCaller::by_handle("georg").unwrap();
+    let (
+        [
+            t_await,
+            t_mentioned,
+            t_replied,
+            t_participated,
+            t_project,
+            t_elsewhere,
+        ],
+        mut events,
+    ) = build_priority_fixture_events(now_ms);
+    let proj = replay(&events);
+
+    let mine_opts = InboxOptions {
+        scope: InboxScope::Mine,
+        ..InboxOptions::default()
+    };
+    let mut cursor = BoardCursor::empty(&georg, now_ms);
+    let mine_plan = plan_board_inbox("main", &proj, &cursor, &georg, Some("beadroll"), mine_opts);
+    let delivered_threads: Vec<EventId> = mine_plan.items.iter().map(|it| it.thread_uid).collect();
+    assert_eq!(
+        delivered_threads,
+        vec![t_await, t_await, t_mentioned, t_replied, t_participated]
+    );
+    assert_eq!(mine_plan.total_unseen, 5);
+    assert!(!mine_plan.has_more);
+
+    cursor.apply_delivery_delta(&proj, &georg, &mine_plan.deltas["main"], now_ms);
+    let mine_again = plan_board_inbox("main", &proj, &cursor, &georg, Some("beadroll"), mine_opts);
+    assert!(mine_again.items.is_empty());
+    assert_eq!(mine_again.total_unseen, 0);
+
+    // ProjectChannel and Elsewhere threads remain unread for an unscoped inbox read.
+    let all_plan = plan_board_inbox(
+        "main",
+        &proj,
+        &cursor,
+        &georg,
+        Some("beadroll"),
+        InboxOptions::default(),
+    );
+    let remaining_threads: Vec<EventId> = all_plan.items.iter().map(|it| it.thread_uid).collect();
+    assert_eq!(remaining_threads, vec![t_project, t_elsewhere]);
+
+    // A later @mention on the skipped Elsewhere thread pulls in its earlier root in causal order.
+    let mention_reply = id_at(now_ms - 1_000, 99);
+    events.push(reply_ev(
+        mention_reply,
+        r,
+        vec![t_elsewhere],
+        actor("bob"),
+        t_elsewhere,
+        "looping in @georg",
+    ));
+    let updated_proj = replay(&events);
+    let catchup = plan_board_inbox(
+        "main",
+        &updated_proj,
+        &cursor,
+        &georg,
+        Some("beadroll"),
+        mine_opts,
+    );
+    assert_eq!(ids_of(&catchup), vec![t_elsewhere, mention_reply]);
+}
+
+#[test]
+fn count_thread_unseen_tracks_messages_and_standalone_asks_without_counting_own_writes() {
+    let r = rep("aaaaaaaa");
+    let now_ms = 12 * DAY_MS;
+    let georg = BoardCaller::by_handle("georg").unwrap();
+    let (
+        [
+            t_await,
+            _t_mentioned,
+            _t_replied,
+            t_participated,
+            _t_project,
+            t_elsewhere,
+        ],
+        proj,
+    ) = build_priority_fixture(now_ms);
+
+    let mut cursor = BoardCursor::empty(&georg, now_ms);
+    assert_eq!(
+        count_thread_unseen(&proj, &cursor, &georg, t_await),
+        ThreadUnseen {
+            messages: 1,
+            awaits: 1,
+        }
+    );
+    assert_eq!(
+        count_thread_unseen(&proj, &cursor, &georg, t_participated),
+        ThreadUnseen {
+            messages: 1,
+            awaits: 0,
+        }
+    );
+
+    let plan = plan_board_inbox(
+        "main",
+        &proj,
+        &cursor,
+        &georg,
+        Some("beadroll"),
+        InboxOptions {
+            scope: InboxScope::Mine,
+            ..InboxOptions::default()
+        },
+    );
+    cursor.apply_delivery_delta(&proj, &georg, &plan.deltas["main"], now_ms);
+    assert!(count_thread_unseen(&proj, &cursor, &georg, t_await).is_empty());
+    assert!(count_thread_unseen(&proj, &cursor, &georg, t_participated).is_empty());
+    assert_eq!(
+        count_thread_unseen(&proj, &cursor, &georg, t_elsewhere),
+        ThreadUnseen {
+            messages: 1,
+            awaits: 0,
+        }
+    );
+
+    // Retracted root hides the thread from unseen counts.
+    let retract_id = id_at(now_ms - 500, 77);
+    let retracted_proj = replay(&[
+        open_ev(
+            t_elsewhere,
+            r,
+            vec![],
+            actor("alice"),
+            "random",
+            "elsewhere",
+        ),
+        retract_ev(
+            retract_id,
+            r,
+            vec![t_elsewhere],
+            actor("alice"),
+            t_elsewhere,
+            RetractState::Retracted,
+        ),
+    ]);
+    assert!(count_thread_unseen(&retracted_proj, &cursor, &georg, t_elsewhere).is_empty());
 }

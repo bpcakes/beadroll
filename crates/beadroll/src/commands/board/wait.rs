@@ -292,13 +292,18 @@ fn seed_watch(
                 projection,
             }
         }
-        (WaitFilter::Inbox, _) => WatchBaseline::Inbox(beadroll_store::load_board_cursor_readonly(
-            store,
-            input.projection,
-            input.caller,
-            input.now_ms,
-        )?),
-        _ => WatchBaseline::Current(filter),
+        (other, _) => match other.inbox_scope() {
+            Some(scope) => WatchBaseline::InboxScoped(
+                beadroll_store::load_board_cursor_readonly(
+                    store,
+                    input.projection,
+                    input.caller,
+                    input.now_ms,
+                )?,
+                scope,
+            ),
+            None => WatchBaseline::Current(filter),
+        },
     };
     Ok(seed_board_watch_state(input, baseline))
 }

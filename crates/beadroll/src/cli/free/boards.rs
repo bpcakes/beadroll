@@ -218,6 +218,7 @@ fn read_board_counts(
         InboxOptions {
             limit: InboxLimit::from_cli(1),
             body_budget_bytes: 0,
+            ..InboxOptions::default()
         },
     );
     Some(BoardCounts {

@@ -127,6 +127,7 @@ fn session_cursor_seeds_strictly_from_handle_and_never_from_sibling_sessions() {
         InboxOptions {
             limit: InboxLimit::from_cli(1),
             body_budget_bytes: 32 * 1024,
+            ..InboxOptions::default()
         },
     );
     assert_eq!(plan_h.items.len(), 1);
@@ -260,6 +261,7 @@ fn first_ever_commit_preserves_plan_time_baseline_across_concurrent_offline_post
         InboxOptions {
             limit: InboxLimit::from_cli(1),
             body_budget_bytes: 32 * 1024,
+            ..InboxOptions::default()
         },
     );
     assert_eq!(

@@ -45,8 +45,8 @@ pub use coverage::ValidatedCoverage;
 pub(super) use encode::write_bounded_cursor;
 pub use flaws::resolve_flaw_thread;
 pub use inbox::{
-    AwaitKindTag, classify_standalone_await_tag, is_unseen_event, message_priority,
-    plan_board_inbox, plan_multi_board_inbox,
+    AwaitKindTag, ThreadUnseen, classify_standalone_await_tag, count_thread_unseen,
+    is_unseen_event, message_priority, plan_board_inbox, plan_multi_board_inbox,
 };
 
 pub const BOARD_CURSOR_VERSION: u64 = 1;
@@ -76,6 +76,13 @@ impl InboxPriority {
             Self::ProjectChannel => "project_channel",
             Self::Elsewhere => "elsewhere",
         }
+    }
+
+    pub const fn is_mine(self) -> bool {
+        matches!(
+            self,
+            Self::AwaitingYou | Self::Mentioned | Self::RepliedToYou | Self::Participated
+        )
     }
 }
 
@@ -143,10 +150,28 @@ impl Default for InboxLimit {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InboxScope {
+    #[default]
+    All,
+    /// Threads that ask, mention, or reply to the caller, or that the caller participated in.
+    Mine,
+}
+
+impl InboxScope {
+    pub const fn includes(self, highest_priority: InboxPriority) -> bool {
+        match self {
+            Self::All => true,
+            Self::Mine => highest_priority.is_mine(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InboxOptions {
     pub limit: InboxLimit,
     pub body_budget_bytes: usize,
+    pub scope: InboxScope,
 }
 
 impl Default for InboxOptions {
@@ -154,6 +179,7 @@ impl Default for InboxOptions {
         Self {
             limit: InboxLimit::default(),
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
+            scope: InboxScope::default(),
         }
     }
 }

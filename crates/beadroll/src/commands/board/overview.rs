@@ -137,6 +137,7 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         InboxOptions {
             limit: InboxLimit::from_cli(1),
             body_budget_bytes: 0,
+            ..InboxOptions::default()
         },
     );
     let unread_count = inbox_plan.total_unseen;

@@ -157,12 +157,19 @@ fn run_inner(
         InboxOptions {
             limit: InboxLimit::from_cli(notice::MAX_NOTICE_ITEMS),
             body_budget_bytes: usize::MAX,
+            scope: args.scope,
         },
     );
 
     // Phase 4: Format <= 512 B single-line untrusted metadata notice (zero bodies).
-    let line =
-        notice::format_notice_for_agent(args.agent, &alias, &binding.prefix, &projection, &plan)?;
+    let line = notice::format_notice_for_agent(
+        args.agent,
+        &alias,
+        &binding.prefix,
+        args.scope,
+        &projection,
+        &plan,
+    )?;
     // Phase 5: fstat(1)-guarded bounded stdout write without mutating fd 1 flags.
     write_hook_notice(&ctx.detached.git, line, run_lifetime);
     Some(())

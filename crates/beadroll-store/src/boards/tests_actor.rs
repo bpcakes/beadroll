@@ -127,13 +127,30 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
     let mut opts = default_opts(replica);
     opts.as_handle = Some(OsStr::new("as_user"));
     opts.actor_flag = Some(OsStr::new("flag_user"));
-    // Explicit handles skip nearest_harness ps probing.
-    let id = derive_board_actor(&s, opts, Deadline::Never, None, &|_| {
-        panic!("nearest_harness must not run when an explicit handle is provided")
+    // Explicit handles skip nearest_harness ps probing on reads, while writes still probe
+    // parent processes so env-stripped agent sessions remain agent-stamped.
+    let mut read_explicit = opts;
+    read_explicit.mode = BoardIdentityMode::Read;
+    let id = derive_board_actor(&s, read_explicit, Deadline::Never, None, &|_| {
+        panic!("nearest_harness must not run on reads when an explicit handle is provided")
     })
     .unwrap();
     assert_eq!(id.actor.name, "as_user");
     assert_eq!(id.caller.key(), "handle:as_user");
+
+    let envless_write =
+        derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(Some("claude"))).unwrap();
+    assert_eq!(envless_write.actor.name, "as_user");
+    assert_eq!(envless_write.actor.agent.as_deref(), Some("claude"));
+    assert_eq!(envless_write.caller.key(), "handle:as_user");
+
+    // Explicit handles remain the escape hatch when a non-harness ps probe exceeds the capture cap.
+    let capped_write = derive_board_actor(&s, opts, Deadline::Never, None, &|_| {
+        Err(Error::Config("truncated ps".to_owned()))
+    })
+    .unwrap();
+    assert_eq!(capped_write.actor.name, "as_user");
+    assert_eq!(capped_write.actor.agent, None);
 
     opts.as_handle = None;
     let id = identity(&s, opts).unwrap();

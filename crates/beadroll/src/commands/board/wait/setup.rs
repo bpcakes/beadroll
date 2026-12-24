@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use beadroll_core::board::watch::WaitFilter;
 use beadroll_core::board::{
-    BoardCaller, BoardProjection, TargetMatch, is_valid_board_prefix, looks_like_thread_id,
+    BoardCaller, BoardProjection, InboxScope, TargetMatch, is_valid_board_prefix,
+    looks_like_thread_id,
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
@@ -322,7 +323,8 @@ pub(super) fn resolve_wait_filter(
 ) -> Result<ResolvedFilter, Failure> {
     let filter = match &args.target {
         WaitTarget::All => WaitFilter::All,
-        WaitTarget::Inbox => WaitFilter::Inbox,
+        WaitTarget::Inbox(InboxScope::All) => WaitFilter::Inbox,
+        WaitTarget::Inbox(InboxScope::Mine) => WaitFilter::InboxMine,
         WaitTarget::Channel(ch) => WaitFilter::Channel(ch.clone()),
         WaitTarget::Thread(raw) => {
             let Some(board) = prepared.first() else {

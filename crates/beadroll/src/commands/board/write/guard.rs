@@ -4,7 +4,8 @@ use beadroll_core::board::{
 use beadroll_core::code::Code;
 use beadroll_store::{BoardBinding, BoardIdentity, BoardRequestScope};
 
-use super::{SelectedBoard, resolve_thread_in_tx};
+use super::super::{BoardCommandOutput, BoardContext, ReplyArgs, UnreadGuard};
+use super::{SelectedBoard, refuse_unread, resolve_thread_in_tx};
 use crate::commands::Failure;
 
 pub(crate) struct Request<'a> {
@@ -83,10 +84,10 @@ pub(super) fn ambiguous() -> Failure {
 }
 
 pub(crate) fn reviewed_reply(
-    ctx: &super::BoardContext,
-    args: &super::ReplyArgs,
+    ctx: &BoardContext,
+    args: &ReplyArgs,
     expected: &str,
-) -> Result<super::BoardCommandOutput, Failure> {
+) -> Result<BoardCommandOutput, Failure> {
     use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
     if args.write_mode == BoardWriteMode::Offline
         || args.await_mode != ReplyAwaitMode::Default
@@ -103,6 +104,17 @@ pub(crate) fn reviewed_reply(
         args.as_handle.as_deref(),
         BoardWriteMode::RequirePull,
         |projection, binding, identity, selected| {
+            if args.unread == UnreadGuard::Refuse {
+                refuse_unread(
+                    ctx,
+                    selected,
+                    projection,
+                    binding,
+                    identity,
+                    args.as_handle.as_deref(),
+                    &args.thread_id,
+                )?;
+            }
             let item = request(
                 selected,
                 projection,

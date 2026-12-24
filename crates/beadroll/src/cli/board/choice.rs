@@ -9,7 +9,7 @@ use crate::cli::{
     paint::{self, Color},
     parse::Namespace,
 };
-use crate::commands::board::{self, BoardCommandOutput, BoardContext, ChoiceArgs};
+use crate::commands::board::{self, BoardCommandOutput, BoardContext, ChoiceArgs, UnreadGuard};
 use crate::commands::{Failure, OutputMode};
 
 pub(super) fn validate_reply_flags(ns: &Namespace) -> Result<(), Failure> {
@@ -59,6 +59,11 @@ pub(super) fn choose(
         thread_id: required_text(ns, "thread_id", "THREAD_ID")?,
         reply_to: opt_text(ns, "reply_to", "--to")?,
         key: required_text(ns, "choose", "--choose")?,
+        unread: if ns.flag("expect_read") {
+            UnreadGuard::Refuse
+        } else {
+            UnreadGuard::Allow
+        },
     };
     let token = if let Some(expected) = opt_text(ns, "expect_request", "--expect-request")? {
         expected

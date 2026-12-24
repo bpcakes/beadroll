@@ -279,6 +279,7 @@ fn check_cursor_for_caller(proj: &BoardProjection, caller: &BoardCaller, now_ms:
     let opts = InboxOptions {
         limit: InboxLimit::from_cli(3),
         body_budget_bytes: 256,
+        ..InboxOptions::default()
     };
     let mut delivered_all: BTreeSet<(EventId, EventId)> = BTreeSet::new();
     let mut delivered_by_thread: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();

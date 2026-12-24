@@ -174,3 +174,35 @@ fn private_cursor_compacts_all_boards_without_shedding_coverage() {
         WatchCursorError::Invalid("wait cursor file exceeds maximum size of 1 bytes".to_owned())
     );
 }
+
+#[test]
+fn inbox_mine_filter_round_trips_and_rejects_unknown_scope() {
+    let caller = BoardCaller::by_handle("georg").unwrap();
+    let file = WaitCursorFile {
+        version: WAIT_CURSOR_VERSION,
+        caller_binding: caller.key().to_owned(),
+        filter: WaitFilter::InboxMine,
+        boards: BTreeMap::new(),
+    };
+    let (saved, bytes) = encode_wait_cursor_file(file).unwrap();
+    let raw = std::str::from_utf8(&bytes).unwrap();
+    assert!(raw.contains(r#""scope": "mine""#), "{raw}");
+    assert_eq!(decode_wait_cursor_file(&bytes).unwrap(), saved);
+    assert_eq!(saved.filter.describe(), "inbox:mine");
+
+    let explicit_all = raw.replace(r#""scope": "mine""#, r#""scope": "all""#);
+    assert_eq!(
+        decode_wait_cursor_file(explicit_all.as_bytes())
+            .unwrap()
+            .filter,
+        WaitFilter::Inbox
+    );
+
+    for bad_scope in [r#""bogus""#, "true", "42"] {
+        let bad = raw.replace(r#""scope": "mine""#, &format!(r#""scope": {bad_scope}"#));
+        assert_eq!(
+            decode_wait_cursor_file(bad.as_bytes()).unwrap_err(),
+            WatchCursorError::Invalid("wait cursor file has invalid inbox `scope`".to_owned())
+        );
+    }
+}

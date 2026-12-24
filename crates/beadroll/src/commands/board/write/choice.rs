@@ -6,12 +6,12 @@ use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
 use super::guard::{self, Request};
 use super::{
     BoardCommandOutput, BoardContext, ReplyPlanInput, execute_board_write, finish_reply,
-    plan_reply_in_tx, resolve_message_in_tx, select_board,
+    plan_reply_in_tx, refuse_unread, resolve_message_in_tx, select_board,
 };
 use crate::cli::visible;
 use crate::commands::board::{
-    ChoiceArgs, details::choice_fields, display_message_id, read::render_single_thread,
-    requests::read_for_review,
+    ChoiceArgs, UnreadGuard, details::choice_fields, display_message_id,
+    read::render_single_thread, requests::read_for_review,
 };
 use crate::commands::{Failure, Line, Tone};
 
@@ -56,6 +56,17 @@ pub(crate) fn review_choice(
     let board = select_board(ctx, args.board.as_deref())?;
     let (snap, viewer) = read_for_review(ctx, &board, args.as_handle.as_deref())?;
     let projection = &snap.projection;
+    if args.unread == UnreadGuard::Refuse {
+        refuse_unread(
+            ctx,
+            &board,
+            projection,
+            &snap.binding,
+            &viewer.identity,
+            args.as_handle.as_deref(),
+            &args.thread_id,
+        )?;
+    }
     let request = guard::request(
         &board,
         projection,
@@ -109,6 +120,17 @@ pub(crate) fn choose(
         args.as_handle.as_deref(),
         BoardWriteMode::RequirePull,
         |projection, binding, identity, selected| {
+            if args.unread == UnreadGuard::Refuse {
+                refuse_unread(
+                    ctx,
+                    selected,
+                    projection,
+                    binding,
+                    identity,
+                    args.as_handle.as_deref(),
+                    &args.thread_id,
+                )?;
+            }
             let request = guard::request(
                 selected,
                 projection,

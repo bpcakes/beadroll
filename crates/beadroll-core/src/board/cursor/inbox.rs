@@ -94,6 +94,9 @@ pub fn plan_multi_board_inbox(
             else {
                 continue;
             };
+            if !options.scope.includes(group.highest_priority) {
+                continue;
+            }
             total_unseen = total_unseen.saturating_add(group.ordered_events.len());
             ranked.push(group);
         }
@@ -378,6 +381,58 @@ fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, Ca
             },
         );
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadUnseen {
+    pub messages: usize,
+    pub awaits: usize,
+}
+
+impl ThreadUnseen {
+    pub const fn total(self) -> usize {
+        self.messages.saturating_add(self.awaits)
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.messages == 0 && self.awaits == 0
+    }
+}
+
+pub fn count_thread_unseen(
+    projection: &BoardProjection,
+    cursor: &BoardCursor,
+    caller: &BoardCaller,
+    thread_uid: EventId,
+) -> ThreadUnseen {
+    if projection.root_retracted(thread_uid) {
+        return ThreadUnseen::default();
+    }
+    let Some(thread) = projection.thread(thread_uid) else {
+        return ThreadUnseen::default();
+    };
+    let coverage = ValidatedCoverage::validate_with_projection(cursor, projection);
+    let ctx = ThreadContext::for_thread(projection, thread, caller, None);
+    let messages = thread
+        .message_order
+        .iter()
+        .filter(|&&msg_uid| {
+            projection.message(msg_uid).is_some_and(|msg| {
+                !msg.is_retracted()
+                    && !caller.owns(&msg.actor)
+                    && is_unseen_event(cursor, &coverage, thread_uid, msg_uid)
+            })
+        })
+        .count();
+    let awaits = thread
+        .await_ops
+        .iter()
+        .filter(|op| {
+            is_unseen_event(cursor, &coverage, thread_uid, op.event_id)
+                && classify_standalone_await_tag(thread, op, caller, ctx).is_some()
+        })
+        .count();
+    ThreadUnseen { messages, awaits }
 }
 
 pub fn is_unseen_event(

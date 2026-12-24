@@ -237,7 +237,7 @@ fn order_event_groups(events: Vec<WatchEvent>, filter: &WaitFilter) -> Vec<Watch
         .into_iter()
         .filter_map(|((alias, tid), items)| {
             let earliest = items.iter().map(|e| e.sort_event_id).min()?;
-            let priority = if *filter == WaitFilter::Inbox {
+            let priority = if filter.is_inbox() {
                 items
                     .iter()
                     .map(|e| e.sort_priority)

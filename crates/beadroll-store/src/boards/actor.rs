@@ -104,15 +104,19 @@ pub fn derive_board_actor(
     effective_settings.git.check()?;
 
     let explicit = explicit_handle_input(&effective_settings, options);
-    let probe = if explicit.is_some() {
-        // Explicit handles never fall back to the human registry default; still inspect
-        // BEAD_AGENT and harness env vars without spawning a 12-step ps walk.
+    let probe = if explicit.is_some() && options.mode == BoardIdentityMode::Read {
+        // Explicit handles never fall back to the human registry default; skip the
+        // 12-step ps walk on reads, where actor.agent is not published.
         HarnessProbe::Skip
     } else {
         options.harness_probe
     };
+    let fallback = match explicit {
+        Some(_) => ExplicitFallback::Allow,
+        None => ExplicitFallback::Deny,
+    };
     let (detected_agent, detected_thread) =
-        detect_board_agent(&effective_settings, options.mode, probe, nearest)?;
+        detect_board_agent(&effective_settings, options.mode, probe, fallback, nearest)?;
 
     if let Some((source, raw_explicit)) = explicit {
         let handle = resolve_explicit_handle(source, raw_explicit, options.mode)?;
@@ -210,10 +214,17 @@ fn derive_agent_identity(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExplicitFallback {
+    Allow,
+    Deny,
+}
+
 fn detect_board_agent(
     settings: &Settings,
     mode: BoardIdentityMode,
     probe: HarnessProbe,
+    fallback: ExplicitFallback,
     nearest: &HarnessLookup<'_>,
 ) -> Result<(Option<String>, Option<String>), Error> {
     let (agent, env_thread) = if let Some(raw) = settings.var("BEAD_AGENT") {
@@ -221,7 +232,15 @@ fn detect_board_agent(
     } else {
         let detected = detect_harness_env(settings);
         let nearest = if probe == HarnessProbe::Allow && detected.len() != 1 {
-            nearest(&settings.git)?
+            match nearest(&settings.git) {
+                Ok(found) => found,
+                // An explicit handle is the documented escape hatch when a non-harness parent
+                // command line exceeds the ps capture cap or times out.
+                Err(Error::Config(_) | Error::Timeout) if fallback == ExplicitFallback::Allow => {
+                    None
+                }
+                Err(err) => return Err(err),
+            }
         } else {
             None
         };

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use beadroll_core::board::{
     BoardCaller, BoardCursor, BoardInboxDelta, BoardInboxInput, INBOX_BODY_BUDGET_BYTES, InboxItem,
-    InboxItemKind, InboxLimit, InboxOptions, InboxPlan, InboxPriority, plan_multi_board_inbox,
+    InboxItemKind, InboxLimit, InboxOptions, InboxPlan, InboxPriority, InboxScope,
+    plan_multi_board_inbox,
 };
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
@@ -63,6 +64,7 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         InboxOptions {
             limit: args.limit,
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
+            scope: args.scope,
         },
     );
 
@@ -196,6 +198,9 @@ fn inbox_hint(
         BoardScope::Multi => "bead board inbox --all-boards".to_owned(),
         BoardScope::Single => format!("bead board inbox --board {alias}"),
     };
+    if args.scope == InboxScope::Mine {
+        rerun.push_str(" --mine");
+    }
     if let Some(handle) = explicit_handle {
         rerun.push_str(&format!(" --as {handle}"));
     }

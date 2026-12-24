@@ -1,7 +1,7 @@
 use crate::board::{AwaitKindTag, AwaitOpRecord, BoardMessage, Digest128, InboxPriority};
 use crate::id::EventId;
 
-use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
+use super::super::cursor_codec::WatchedThreadState;
 use super::diff::{Emitted, SeedState, StandaloneEmitted, ThreadScan};
 use super::{CollectedBoard, RetractionFrontier, WatchAdvance, WatchEventPayload};
 
@@ -73,7 +73,7 @@ fn maybe_emit_new_thread_self_await(
     standalone: StandaloneEmitted,
     out: &mut CollectedBoard,
 ) {
-    if *scan.input.filter != WaitFilter::Inbox
+    if !scan.input.filter.is_inbox()
         || scan.seed != SeedState::NeedsSeed
         || standalone.await_change != Emitted::No
         || !scan.curr.awaiting.caller_actionable

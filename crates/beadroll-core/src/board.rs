@@ -59,9 +59,10 @@ pub use cursor::{
     BoardInboxDelta, BoardInboxInput, CallerOwnership, CursorError, DEFAULT_INBOX_LIMIT,
     DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN, DeliveryCaps, DepDigest,
     HeadRef, INBOX_BODY_BUDGET_BYTES, InboxItem, InboxItemKind, InboxLimit, InboxOptions,
-    InboxPlan, InboxPriority, ThreadContext, ThreadCursor, ThreadDeliveryDelta, ValidatedCoverage,
-    caller_hash, classify_standalone_await_tag, is_unseen_event, maximal_ids, message_priority,
-    plan_board_inbox, plan_multi_board_inbox, resolve_flaw_thread, truncate_utf8_preview,
+    InboxPlan, InboxPriority, InboxScope, ThreadContext, ThreadCursor, ThreadDeliveryDelta,
+    ThreadUnseen, ValidatedCoverage, caller_hash, classify_standalone_await_tag,
+    count_thread_unseen, is_unseen_event, maximal_ids, message_priority, plan_board_inbox,
+    plan_multi_board_inbox, resolve_flaw_thread, truncate_utf8_preview,
 };
 pub use details::{MessageDetails, QuestionOption};
 pub use digest::Digest128;
