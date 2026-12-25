@@ -8,7 +8,7 @@ use beadroll_test_support::{Sandbox, built_bead};
 use super::{
     Acceptance, Judged, Receipt, RecognizedRetry, Settlement, SignatureMatch, judge, settle,
 };
-use crate::testing::{command_request, store};
+use crate::testing::{command_request, settings_in, store, workspace};
 use crate::tx::Deferred;
 
 const REPLICA: &str = "aaaa0001";
@@ -236,4 +236,45 @@ fn an_accepted_receipt_is_outdated_by_what_was_made_after_it_whatever_the_clock_
     let repeated = recognize(&ws, &actor, &release).finish().unwrap();
     assert!(!claim_receipt.exists() && release_receipt.exists());
     repeated.retire().unwrap();
+}
+
+#[test]
+fn no_receipt_is_recognized_while_an_accepted_attempt_cannot_be_read() {
+    let sandbox = Sandbox::new(built_bead());
+    let faults = "journal.read-attempt@nth(2)=errno(EIO)";
+    let settings = settings_in(&sandbox, &[("BEAD_FAILPOINTS", faults)]);
+    let ws = workspace(&settings, "receipt-unread", None);
+    let (actor, release) = command_request("unread", "release");
+    let (_, claim) = command_request("unread", "claim");
+    let (released, claimed) = (
+        "0190a8a2-5e9a-7000-8000-000000000001",
+        "0190a8a2-5e9a-7000-8000-000000000002",
+    );
+    let issue = id(1);
+    let made = |id: &str, op: &str, deps: &[&str]| {
+        let event = Event::new(id, op).replica(REPLICA).deps(deps);
+        encode_events([event.issue(&issue).json()]).unwrap()
+    };
+    let (release_attempt, release_receipt) = record_receipt(&ws, released, &release);
+    std::fs::write(release_attempt, made(released, "release", &[])).unwrap();
+    let (claim_attempt, claim_receipt) = record_receipt(&ws, claimed, &claim);
+    std::fs::write(&claim_attempt, made(claimed, "claim", &[released])).unwrap();
+
+    let settled = || {
+        let replica = writer_id(REPLICA);
+        settle(&ws, replica, &actor, &release, &[], &Deferred::new())
+    };
+    let Err(error) = settled() else {
+        panic!("which of the two came last is not known");
+    };
+    assert_eq!(error.code(), Code::Io);
+    let unread = claim_attempt.display().to_string();
+    assert!(error.to_string().contains(&unread), "{error}");
+    assert!(release_receipt.exists() && claim_receipt.exists());
+
+    let Ok(Settlement::New { obsolete, .. }) = settled() else {
+        panic!("the claim came after the release");
+    };
+    obsolete.retire().unwrap();
+    assert!(!release_receipt.exists() && claim_receipt.exists());
 }

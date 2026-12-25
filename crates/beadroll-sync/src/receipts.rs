@@ -9,8 +9,8 @@ use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_git::IoError;
 use beadroll_store::{
-    Actor, Workspace, ensure_pending_writable, json_text, layout, load_journal, receipt_files,
-    remove,
+    Actor, Workspace, ensure_pending_writable, json_text, layout, load_journal_strict_into,
+    receipt_files, remove,
 };
 
 use crate::error::Error;
@@ -50,7 +50,7 @@ impl Receipt {
             return Ok(Self::Foreign);
         }
         let twin = path.with_extension("json");
-        if twin.exists() && !confirmed_pending.iter().any(|confirmed| confirmed == &twin) {
+        if is_there(&twin)? && !confirmed_pending.iter().any(|confirmed| confirmed == &twin) {
             return Ok(Self::Pending);
         }
         let matched = if data == signature.as_bytes() {
@@ -71,14 +71,21 @@ pub(crate) enum Acceptance {
 }
 
 impl Acceptance {
-    fn read(claims: &Path, path: &Path) -> Self {
+    fn read(claims: &Path, path: &Path) -> Result<Self, Error> {
         let name = path.with_extension("json");
-        if claims.join(name.file_name().unwrap_or_default()).exists() {
+        let accepted = is_there(&claims.join(name.file_name().unwrap_or_default()))?;
+        Ok(if accepted {
             Self::Accepted
         } else {
             Self::Unaccepted
-        }
+        })
     }
+}
+
+fn is_there(path: &Path) -> Result<bool, Error> {
+    Ok(path
+        .try_exists()
+        .map_err(|error| IoError::at(&error, path))?)
 }
 
 fn attempt_id(receipt: &Path) -> Option<EventId> {
@@ -295,7 +302,7 @@ pub(crate) fn settle(
             Receipt::Malformed => obsolete.0.push(path),
             Receipt::Gone | Receipt::Foreign | Receipt::Pending => {}
             Receipt::Settled(matched) => {
-                let acceptance = Acceptance::read(&claims, &path);
+                let acceptance = Acceptance::read(&claims, &path)?;
                 if acceptance == Acceptance::Accepted {
                     accepted.extend(attempt_id(&path));
                 }
@@ -305,7 +312,8 @@ pub(crate) fn settle(
     }
     if accepted.len() > 1 {
         let mut journal = deferred.hold_any(Journal::new());
-        *journal = load_journal(ws)?;
+        // One that cannot be read may be the later one.
+        load_journal_strict_into(ws, &mut journal)?;
         let outdated = outdated(journal.settled_view(), &accepted);
         for (path, _, acceptance) in &mut settled {
             if attempt_id(path).is_some_and(|id| outdated.contains(&id)) {

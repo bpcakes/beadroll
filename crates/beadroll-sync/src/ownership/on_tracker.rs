@@ -12,8 +12,8 @@ use beadroll_store::{
 use super::attempt::{AttemptFiles, confirm};
 use super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::{
-    Mode, contended, drop_confirmed_pending, note_fetched_for, note_remote_published_with,
-    published, unresolved,
+    Mode, contended, drop_confirmed_pending, note_fetched_for, note_published,
+    note_remote_published_with, unresolved,
 };
 use crate::PublishMode;
 use crate::error::Error;
@@ -305,7 +305,7 @@ where
     }
 
     async fn note_published(&mut self, _lock: &Held<'w>) {
-        let _ = published(self.ws, &mut self.link);
+        note_published(self.ws, &mut self.link);
     }
 
     async fn read_accepted(&mut self, attempt: &AttemptFiles) -> Result<Vec<AttemptEvent>, Error> {

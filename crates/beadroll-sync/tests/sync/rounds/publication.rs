@@ -8,8 +8,8 @@ use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use super::{damage_during, damage_gates, set_title_and_claim};
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, shared_issue,
-    sync_at, text, tracker, workspace,
+    Gate, RestoreMode, actor, alongside, claim, claim_command, coordinated, coordinated_at,
+    sandbox, shared_issue, sync_at, text, tracker, workspace,
 };
 
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
@@ -243,6 +243,44 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     assert!(ran_builder, "coordinated proceeded to run its builder");
     assert!(!ws.wrote());
     assert!(pending_files(&ws).unwrap().is_empty());
+}
+
+#[test]
+fn an_accepted_claim_remembers_its_remote_even_when_what_was_published_cannot_be_counted() {
+    if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
+        return;
+    }
+    let (sandbox, a) = tracker();
+    let key = a.create("claimed at the mirror");
+    let mirror = sandbox.bare("mirror.git");
+    let before_tip = sandbox.journal_tip();
+    let confirmed = Gate::new(&sandbox, "claim-confirmed");
+    let faults = confirmed.at("ownership.after-confirm");
+    let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let actor = actor(&a);
+    let restore = RestoreMode(ws.events_dir.clone(), 0o700);
+    let (result, unlisted) = alongside(
+        || {
+            let remote = Some(mirror.as_os_str());
+            coordinated_at(&ws, &actor, remote, "claim-at-mirror", |tx, mode| {
+                claim(tx, mode, &key)
+            })
+        },
+        |done| {
+            confirmed.meet(done, || {
+                let unlistable = std::fs::Permissions::from_mode(0o000);
+                std::fs::set_permissions(&ws.events_dir, unlistable).unwrap();
+            })
+        },
+    );
+    drop(restore);
+    assert!(unlisted.is_some(), "the claim was never confirmed");
+    assert_eq!(result.expect("the claim stands"), Mode::Online);
+
+    assert_eq!(a.info()["remote"].as_str(), mirror.to_str());
+    assert!(a.show(&key).get("claim").is_some());
+    a.create("goes where the claim went");
+    assert_eq!(sandbox.journal_tip(), before_tip);
 }
 
 #[test]

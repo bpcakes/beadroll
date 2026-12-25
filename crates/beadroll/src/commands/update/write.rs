@@ -90,27 +90,31 @@ pub(super) fn write_update(
         } else {
             CoordinatedSync::Synced
         };
-        let (answer, accepted) = match done {
-            Coordinated::Built { answer, .. } => (answer, None),
-            Coordinated::Confirmed { answer, accepted } => (answer, Some(accepted)),
-            Coordinated::Recognized(accepted) => {
-                return Ok(WrittenUpdate {
-                    ended: Vec::new(),
-                    tracked: Vec::new(),
-                    status_changed: Vec::new(),
-                    targets: WrittenTargets::Recognized(accepted),
-                    written,
-                    notes,
-                    check_held,
-                    coordinated,
-                });
-            }
+        let (ended, tracked, status_changed, targets) = match done {
+            Coordinated::Built { answer, .. } => (
+                answer.ended,
+                answer.tracked,
+                answer.status_changed,
+                WrittenTargets::Built(answer.resolved, None),
+            ),
+            Coordinated::Confirmed { answer, accepted } => (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                WrittenTargets::Built(answer.resolved, Some(accepted)),
+            ),
+            Coordinated::Recognized(accepted) => (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                WrittenTargets::Recognized(accepted),
+            ),
         };
         return Ok(WrittenUpdate {
-            ended: answer.ended,
-            tracked: answer.tracked,
-            status_changed: answer.status_changed,
-            targets: WrittenTargets::Built(answer.resolved, accepted),
+            ended,
+            tracked,
+            status_changed,
+            targets,
             written,
             notes,
             check_held,

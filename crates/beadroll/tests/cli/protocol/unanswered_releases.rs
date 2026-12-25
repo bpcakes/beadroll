@@ -155,6 +155,31 @@ fn an_accepted_release_is_known_again_though_the_clock_went_back_since_the_claim
 }
 
 #[test]
+fn a_release_is_not_known_again_while_a_claim_made_since_cannot_be_read() {
+    let pair = claimed_target("unread", crate::this_build);
+    let PublishedPair { a, b, key, .. } = pair;
+    let release = ["release", key.as_str(), "--json"];
+    crash_after_confirm(a.cmd(release));
+    crash_after_confirm(a.cmd(["claim", &key]));
+    let attempts = a.store().join("events").join(a.id()).join("claims");
+    let attempts = std::fs::read_dir(attempts).unwrap().count();
+    assert_eq!(
+        attempts, 3,
+        "the first claim, the release and the second claim"
+    );
+
+    for unread in 1..=attempts {
+        let fault = format!("journal.read-attempt@nth({unread})=errno(EIO)");
+        let repeated = a.cmd(release).failpoints(&fault).run();
+        repeated.assert_exit(1).assert_error_code("IO");
+        assert!(a.show(&key).get("claim").is_some(), "{unread}");
+    }
+    a.cmd(release).run().assert_ok();
+    assert_released(&a, &b, &key);
+    assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
+}
+
+#[test]
 fn a_command_that_dies_after_its_acceptance_is_answered_for_when_it_is_repeated() {
     let pair = claimed_target("untold", crate::this_build);
     let PublishedPair { a, b, key, .. } = pair;
@@ -247,4 +272,26 @@ fn a_repeated_release_publishes_no_offline_write_whatever_is_still_pending() {
         sync_in_order(&[a, b]);
         b.run_json(["show", &offline]).assert_ok();
     }
+}
+
+#[test]
+fn a_closing_update_whose_answer_was_lost_publishes_nothing_written_meanwhile() {
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let [key, other] =
+        ["to be closed", "claimed, but never published"].map(|title| a.create(title));
+    let before = remote_kinds(&sandbox);
+    let between = Gate::new(&sandbox, "lost-answer");
+    let faults = format!("push.reply=fail-reply;{}", between.at("backoff"));
+    let update = a.cmd(["update", &key, "--claim", "--status", "closed", "--json"]);
+    let (updated, ()) = between.run_paused(update.failpoints(&faults), || {
+        crash_before_push(claim_by(&a, &other, Some("t-2")));
+        a.create_with("written offline", &["--offline", "--actor", "other"]);
+    });
+
+    updated.assert_ok();
+    let sent = ["claim", "fence"].map(str::to_owned);
+    assert_eq!(remote_kinds(&sandbox), [&before[..], &sent].concat());
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
+    assert_eq!(pending(&a).len(), 1, "the other thread's attempt");
+    assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
 }

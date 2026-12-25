@@ -186,11 +186,12 @@ fn unresolved(link: &Link<'_>) -> Error {
     ))
 }
 
-fn published(ws: &Workspace, link: &mut Link<'_>) -> Result<(), Error> {
-    let counts = link.published_counts()?;
-    ws.record_sync_meta(link.sync_meta(), &[("published", Value::from(counts))]);
+/// Without the counts, it still notes which remote the store now coordinates with.
+fn note_published(ws: &Workspace, link: &mut Link<'_>) {
+    let counts = link.published_counts().ok();
+    let published = counts.map(|counts| ("published", Value::from(counts)));
+    ws.record_sync_meta(link.sync_meta(), published.as_slice());
     ws.set_wrote(PublicationState::Published);
-    Ok(())
 }
 
 fn note_remote_published_with(
