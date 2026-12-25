@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 
 use beadroll_core::id::ReplicaId;
+use beadroll_core::json::Object;
 use beadroll_core::projection::Projection;
 use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
@@ -47,6 +48,9 @@ pub(super) struct OnTracker<'w, B> {
     pub(super) build: B,
     /// How much the remote had of each journal file when it was last fetched.
     pub(super) fetched: HashMap<String, usize>,
+    /// How much of each the version has that was last sent. It is counted before, since nothing
+    /// that fails later may keep an accepted version from being noted.
+    pub(super) sent: Object,
 }
 
 impl<'w, T, E, B> Effects for OnTracker<'w, B>
@@ -170,6 +174,7 @@ where
         tip: Option<&Oid>,
         merged: &Self::Merged<'_>,
     ) -> Result<PushOutcome, Error> {
+        self.sent = self.link.published_counts(None)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         let deferred = Some(&lock.deferred);
         let fence = PublishMode::Fence;
@@ -237,6 +242,9 @@ where
         let failpoints = &self.ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
+        let payload = change.prepared.ownership.payload()?;
+        let accepted = payload.confirmed(self.ws);
+        self.sent = self.link.published_counts(Some(accepted.path()))?;
         let projection: Option<&Projection> = (!change.appended)
             .then(|| {
                 change
@@ -248,7 +256,7 @@ where
         let published = self.link.publish_with_projection(
             tip,
             "claim",
-            Some(change.prepared.ownership.payload()?),
+            Some(payload),
             PublishMode::IfChanged,
             projection,
             Some(&lock.deferred),
@@ -305,7 +313,8 @@ where
     }
 
     async fn note_published(&mut self, _lock: &Held<'w>) {
-        note_published(self.ws, &mut self.link);
+        let sent = std::mem::take(&mut self.sent);
+        note_published(self.ws, self.link.sync_meta(), sent);
     }
 
     async fn read_accepted(&mut self, attempt: &AttemptFiles) -> Result<Vec<AttemptEvent>, Error> {

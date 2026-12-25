@@ -10,6 +10,7 @@ use beadroll_store::{
 };
 
 use crate::NetworkMode;
+use crate::counts::remote_published_counts;
 use crate::effects::{completed, suspended};
 use crate::error::Error;
 use crate::link::Link;
@@ -131,6 +132,7 @@ fn coordinate<T, E: From<Error>>(
         signature,
         build,
         fetched: HashMap::new(),
+        sent: Object::new(),
     };
     let done = match completed(protocol::coordinate(&mut on)) {
         Some(Ok(done)) => done,
@@ -186,20 +188,15 @@ fn unresolved(link: &Link<'_>) -> Error {
     ))
 }
 
-/// Without the counts, it still notes which remote the store now coordinates with.
-fn note_published(ws: &Workspace, link: &mut Link<'_>) {
-    let counts = link.published_counts().ok();
-    let published = counts.map(|counts| ("published", Value::from(counts)));
-    ws.record_sync_meta(link.sync_meta(), published.as_slice());
-    ws.set_wrote(PublicationState::Published);
-}
-
 fn note_remote_published_with(
     ws: &Workspace,
     sync_meta: &SyncMeta,
     counts: &HashMap<String, usize>,
 ) {
-    let published = crate::counts::remote_published_counts(counts);
+    note_published(ws, sync_meta, remote_published_counts(counts));
+}
+
+fn note_published(ws: &Workspace, sync_meta: &SyncMeta, published: Object) {
     ws.record_sync_meta(sync_meta, &[("published", Value::from(published))]);
     ws.set_wrote(PublicationState::Published);
 }

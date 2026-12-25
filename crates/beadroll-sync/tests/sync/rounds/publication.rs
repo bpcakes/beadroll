@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::code::Code;
@@ -245,25 +246,17 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     assert!(pending_files(&ws).unwrap().is_empty());
 }
 
-#[test]
-fn an_accepted_claim_remembers_its_remote_even_when_what_was_published_cannot_be_counted() {
-    if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
-        return;
-    }
-    let (sandbox, a) = tracker();
-    let key = a.create("claimed at the mirror");
-    let mirror = sandbox.bare("mirror.git");
-    let before_tip = sandbox.journal_tip();
-    let confirmed = Gate::new(&sandbox, "claim-confirmed");
+/// Claims at `remote`, where the store cannot be listed any more once the claim is confirmed.
+fn claim_with_the_store_unlistable(sandbox: &Sandbox, a: &Machine, key: &str, remote: &OsStr) {
+    let confirmed = Gate::new(sandbox, &format!("confirmed-{key}"));
     let faults = confirmed.at("ownership.after-confirm");
-    let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
-    let actor = actor(&a);
+    let ws = workspace(a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let actor = actor(a);
     let restore = RestoreMode(ws.events_dir.clone(), 0o700);
     let (result, unlisted) = alongside(
         || {
-            let remote = Some(mirror.as_os_str());
-            coordinated_at(&ws, &actor, remote, "claim-at-mirror", |tx, mode| {
-                claim(tx, mode, &key)
+            coordinated_at(&ws, &actor, Some(remote), "claim-unlisted", |tx, mode| {
+                claim(tx, mode, key)
             })
         },
         |done| {
@@ -276,11 +269,49 @@ fn an_accepted_claim_remembers_its_remote_even_when_what_was_published_cannot_be
     drop(restore);
     assert!(unlisted.is_some(), "the claim was never confirmed");
     assert_eq!(result.expect("the claim stands"), Mode::Online);
+}
+
+/// Everything there is was published with the claim, and the next offline write is not.
+#[track_caller]
+fn assert_only_later_writes_are_unpublished(a: &Machine) {
+    assert_eq!(a.info().get("unpublished"), None);
+    a.create_with("written offline", &["--offline"]);
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
+}
+
+#[test]
+fn an_accepted_claim_remembers_its_remote_though_the_store_cannot_be_listed_any_more() {
+    if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
+        return;
+    }
+    let (sandbox, a) = tracker();
+    let key = a.create("claimed at the mirror");
+    let mirror = sandbox.bare("mirror.git");
+    let before_tip = sandbox.journal_tip();
+    claim_with_the_store_unlistable(&sandbox, &a, &key, mirror.as_os_str());
 
     assert_eq!(a.info()["remote"].as_str(), mirror.to_str());
     assert!(a.show(&key).get("claim").is_some());
+    assert_only_later_writes_are_unpublished(&a);
     a.create("goes where the claim went");
     assert_eq!(sandbox.journal_tip(), before_tip);
+}
+
+#[test]
+fn a_claim_notes_what_it_published_though_the_store_cannot_be_listed_any_more() {
+    if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
+        return;
+    }
+    let sandbox = sandbox();
+    let [a] = sandbox.machines(["a"]);
+    a.bead(["init", "--prefix", "t", "--offline"]);
+    let first = a.create_with("claimed at once", &["--offline"]);
+    claim_with_the_store_unlistable(&sandbox, &a, &first, sandbox.origin().as_os_str());
+    assert_only_later_writes_are_unpublished(&a);
+
+    let second = a.create("claimed once there is something to compare with");
+    claim_with_the_store_unlistable(&sandbox, &a, &second, sandbox.origin().as_os_str());
+    assert_only_later_writes_are_unpublished(&a);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::metadata::{Counts, Metadata};
@@ -125,13 +125,21 @@ pub(crate) fn unpublished_with_remote(
     Ok(count.as_i64().unwrap_or(i64::MAX))
 }
 
-pub(crate) fn published_counts(ws: &Workspace, memo: &mut Memo) -> Result<Object, Error> {
+/// What a version comes to that holds all that the store does, and the attempt sent with it.
+pub(crate) fn published_counts(
+    ws: &Workspace,
+    memo: &mut Memo,
+    sent: Option<&Path>,
+) -> Result<Object, Error> {
     let mut counts = Object::new();
     for (path, name) in segment_stream(ws)? {
         let lines = memo.lines(&name, &path)? as i64;
         counts.insert(name, Value::from(lines));
     }
-    for path in claim_files(ws)?.iter() {
+    let recorded = claim_files(ws)?;
+    let mut claims: Vec<&Path> = recorded.iter().map(PathBuf::as_path).chain(sent).collect();
+    claims.sort();
+    for path in claims {
         let name = relative(ws, path);
         if JournalPath::is_canonical_attempt(&name) {
             counts.insert(name, Value::from(1));
@@ -293,7 +301,7 @@ mod tests {
         let mut memo = Memo::load(&ws);
         let empty = HashMap::new();
         assert_eq!(unpublished_with_remote(&ws, &mut memo, &empty).unwrap(), 3);
-        let counts = published_counts(&ws, &mut memo).unwrap();
+        let counts = published_counts(&ws, &mut memo, None).unwrap();
         let keys: Vec<&str> = counts.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
@@ -302,6 +310,11 @@ mod tests {
                 "events/aaaa0001/claims/0190a8a2-5e9a-7000-8000-000000000001.json",
             ]
         );
+
+        let sent = "events/aaaa0001/claims/0190a8a2-5e9a-7000-8000-000000000000.json";
+        let with_sent = published_counts(&ws, &mut memo, Some(&ws.dir.join(sent))).unwrap();
+        let with_sent: Vec<&str> = with_sent.keys().map(String::as_str).collect();
+        assert_eq!(with_sent, [keys[0], sent, keys[1]]);
     }
 
     #[test]

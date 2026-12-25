@@ -272,7 +272,7 @@ fn publish_merged(
                 Err(error) if error.interrupted() => (false, Some(error)),
                 Err(_) => (false, None),
             };
-            let counts = link.published_counts()?;
+            let counts = link.published_counts(None)?;
             Ok(Some(PublishedMerge {
                 pushed,
                 repacked,

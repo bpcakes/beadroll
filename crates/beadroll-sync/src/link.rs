@@ -31,7 +31,7 @@ pub(crate) use publish::check_publish_tree_budget_with_extras;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Object;
 use beadroll_git::{
@@ -370,9 +370,9 @@ impl<'a> Link<'a> {
         counts::unpublished_with_remote(ws, self.memo(), &merged.facts.remote_counts)
     }
 
-    pub(crate) fn published_counts(&mut self) -> Result<Object, Error> {
+    pub(crate) fn published_counts(&mut self, sent: Option<&Path>) -> Result<Object, Error> {
         let ws = self.ws;
-        counts::published_counts(ws, self.memo())
+        counts::published_counts(ws, self.memo(), sent)
     }
 }
 
