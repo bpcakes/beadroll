@@ -2,6 +2,7 @@ mod contracts;
 mod io_bounds;
 mod onboard_and_prime;
 mod pull_and_locks;
+mod scope;
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +19,7 @@ fn init_board(cli: &BoardCli<'_>, remote: &Path, alias: &str) {
     ]);
 }
 
-fn init_team_board_in_repo<'s>(
+pub(super) fn init_team_board_in_repo<'s>(
     sandbox: &'s Sandbox,
     root: &Path,
     remote_name: &str,

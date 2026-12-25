@@ -6,6 +6,8 @@ mod seed;
 mod tests;
 #[cfg(test)]
 mod tests_mine;
+#[cfg(test)]
+mod tests_mine_transitions;
 
 use crate::board::{
     AwaitAnswerKind, BoardCaller, BoardMessage, BoardProjection, BoardThread, Digest128,

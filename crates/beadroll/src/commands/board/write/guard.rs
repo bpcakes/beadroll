@@ -104,6 +104,15 @@ pub(crate) fn reviewed_reply(
         args.as_handle.as_deref(),
         BoardWriteMode::RequirePull,
         |projection, binding, identity, selected| {
+            let item = request(
+                selected,
+                projection,
+                binding,
+                identity,
+                &args.thread_id,
+                Some(expected),
+            )?
+            .ok_or_else(changed)?;
             if args.unread == UnreadGuard::Refuse {
                 refuse_unread(
                     ctx,
@@ -115,15 +124,6 @@ pub(crate) fn reviewed_reply(
                     &args.thread_id,
                 )?;
             }
-            let item = request(
-                selected,
-                projection,
-                binding,
-                identity,
-                &args.thread_id,
-                Some(expected),
-            )?
-            .ok_or_else(changed)?;
             if item.requires_choice(projection) {
                 if projection.question_for(item.thread, &item.tag).is_some() {
                     return Err(Failure::new(

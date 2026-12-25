@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::{
-    AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardProjection, BoardThread, HeadRef,
-    InboxScope, ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage,
-    classify_standalone_await_tag, is_unseen_event, maximal_ids, recompute_awaiting,
-    thread_is_mine,
+    AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardMessage, BoardProjection,
+    BoardThread, HeadRef, InboxScope, ThreadAwaiting, ThreadContext, ThreadCursor,
+    ValidatedCoverage, classify_standalone_await_tag, is_unseen_event, maximal_ids,
+    recompute_awaiting, thread_is_mine,
 };
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -190,14 +190,27 @@ pub fn seed_board_watch_state(
                 {
                     continue;
                 }
-                let thread_cursor = ThreadCursor::at_frontier(ancestry, thread);
+                let mut thread_cursor = ThreadCursor::at_frontier(ancestry, thread);
+                let mut state = snapshot_thread_state(input.projection, thread, input.caller);
+                if *filter == WaitFilter::InboxMine {
+                    for &msg_uid in &thread.message_order {
+                        if let Some(msg) = input.projection.message(msg_uid)
+                            && msg.is_retracted()
+                            && !input.caller.owns(&msg.actor)
+                        {
+                            thread_cursor.deferred_retracted.insert(msg_uid);
+                            state.retracted_messages.remove(&msg_uid);
+                        }
+                    }
+                    state.message_retract_frontiers.retain(|id, _| {
+                        state.known_active_messages.contains(id)
+                            || state.retracted_messages.contains(id)
+                    });
+                }
                 if !thread_cursor.is_empty() {
                     cursor.threads.insert(thread_uid, thread_cursor);
                 }
-                watched_threads.insert(
-                    thread_uid,
-                    snapshot_thread_state(input.projection, thread, input.caller),
-                );
+                watched_threads.insert(thread_uid, state);
             }
             cursor
         }
@@ -210,6 +223,37 @@ pub fn seed_board_watch_state(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SeedVisibility<'a> {
+    Full,
+    Inbox(&'a BoardCaller),
+    PersonalInbox(&'a BoardCaller),
+}
+
+pub(super) fn cursor_delivered_or_owned(
+    thread_uid: EventId,
+    msg: &BoardMessage,
+    cursor: &BoardCursor,
+    coverage: &ValidatedCoverage<'_>,
+    caller: &BoardCaller,
+) -> bool {
+    if caller.owns(&msg.actor) {
+        return true;
+    }
+    if is_unseen_event(cursor, coverage, thread_uid, msg.uid) {
+        return false;
+    }
+    if msg.is_retracted()
+        && cursor
+            .threads
+            .get(&thread_uid)
+            .is_some_and(|tc| tc.retracted_overflow_digest.is_some())
+    {
+        return false;
+    }
+    coverage.covers_by_thread_only(thread_uid, msg.uid)
+}
+
 impl WatchedThreadState {
     pub(super) fn retain_visible_messages(
         &mut self,
@@ -217,14 +261,33 @@ impl WatchedThreadState {
         thread_uid: EventId,
         cursor: &BoardCursor,
         coverage: &ValidatedCoverage<'_>,
-        inbox_caller: Option<&BoardCaller>,
+        visibility: SeedVisibility<'_>,
     ) {
-        self.known_active_messages.retain(|&id| {
-            projection.message(id).is_some_and(|msg| {
-                inbox_caller.is_some_and(|caller| caller.owns(&msg.actor))
-                    || !is_unseen_event(cursor, coverage, thread_uid, id)
-            })
-        });
+        match visibility {
+            SeedVisibility::Full => {
+                self.known_active_messages.retain(|&id| {
+                    projection.message(id).is_some()
+                        && !is_unseen_event(cursor, coverage, thread_uid, id)
+                });
+            }
+            SeedVisibility::Inbox(caller) => {
+                self.known_active_messages.retain(|&id| {
+                    projection.message(id).is_some_and(|msg| {
+                        caller.owns(&msg.actor)
+                            || !is_unseen_event(cursor, coverage, thread_uid, id)
+                    })
+                });
+            }
+            SeedVisibility::PersonalInbox(caller) => {
+                let keep = |&id: &EventId| {
+                    projection.message(id).is_some_and(|msg| {
+                        cursor_delivered_or_owned(thread_uid, msg, cursor, coverage, caller)
+                    })
+                };
+                self.known_active_messages.retain(keep);
+                self.retracted_messages.retain(keep);
+            }
+        }
         self.message_retract_frontiers.retain(|id, _| {
             self.known_active_messages.contains(id) || self.retracted_messages.contains(id)
         });
@@ -249,6 +312,62 @@ pub(super) fn seen_kind_frontier(
     )
 }
 
+fn thread_has_retracted_personal_history(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    cursor: &BoardCursor,
+    coverage: &ValidatedCoverage<'_>,
+    caller: &BoardCaller,
+) -> bool {
+    let delivered_retracted = |msg: &BoardMessage| {
+        msg.is_retracted() && cursor_delivered_or_owned(thread.uid, msg, cursor, coverage, caller)
+    };
+    let has_retracted_delivered = thread
+        .message_order
+        .iter()
+        .any(|&uid| projection.message(uid).is_some_and(delivered_retracted));
+    if !has_retracted_delivered {
+        return false;
+    }
+    let handle = caller.handle();
+    let message_involves_caller = thread.message_order.iter().any(|&uid| {
+        let Some(msg) = projection.message(uid) else {
+            return false;
+        };
+        if msg.is_retracted() && !delivered_retracted(msg) {
+            return false;
+        }
+        if caller.owns(&msg.actor)
+            || msg
+                .mentions
+                .iter()
+                .any(|mention| mention == handle || mention == "all")
+        {
+            return true;
+        }
+        msg.reply_to.is_some_and(|parent_uid| {
+            projection
+                .message(parent_uid)
+                .is_some_and(|parent| caller.owns(&parent.actor))
+        })
+    });
+    if message_involves_caller {
+        return true;
+    }
+    if thread
+        .await_ops
+        .iter()
+        .any(|op| matches!(op.kind, AwaitOpKind::ThreadAwait { .. }) && caller.owns(&op.actor))
+    {
+        return true;
+    }
+    let mut excluded = thread.excluded_await_ops(projection.messages());
+    excluded.retain(|&uid| !projection.message(uid).is_some_and(delivered_retracted));
+    recompute_awaiting(&thread.await_ops, &excluded, projection.ancestry())
+        .actionable_for(handle)
+        .is_actionable()
+}
+
 fn seed_inbox_baseline(
     input: &SeedBoardInput<'_>,
     cursor: BoardCursor,
@@ -257,7 +376,16 @@ fn seed_inbox_baseline(
 ) -> BoardCursor {
     let coverage = ValidatedCoverage::validate_with_projection(&cursor, input.projection);
     for (&thread_uid, thread) in input.projection.threads() {
-        if scope == InboxScope::Mine && !thread_is_mine(input.projection, thread, input.caller) {
+        if scope == InboxScope::Mine
+            && !thread_is_mine(input.projection, thread, input.caller)
+            && !thread_has_retracted_personal_history(
+                input.projection,
+                thread,
+                &cursor,
+                &coverage,
+                input.caller,
+            )
+        {
             continue;
         }
         let state = seed_inbox_thread_state(
@@ -265,6 +393,7 @@ fn seed_inbox_baseline(
             thread,
             input.caller,
             input.current_project,
+            scope,
             &cursor,
             &coverage,
         );
@@ -278,12 +407,17 @@ fn seed_inbox_thread_state(
     thread: &BoardThread,
     caller: &BoardCaller,
     current_project: Option<&str>,
+    scope: InboxScope,
     cursor: &BoardCursor,
     coverage: &ValidatedCoverage<'_>,
 ) -> WatchedThreadState {
     let ancestry = projection.ancestry();
     let mut state = snapshot_thread_state(projection, thread, caller);
-    state.retain_visible_messages(projection, thread.uid, cursor, coverage, Some(caller));
+    let visibility = match scope {
+        InboxScope::All => SeedVisibility::Inbox(caller),
+        InboxScope::Mine => SeedVisibility::PersonalInbox(caller),
+    };
+    state.retain_visible_messages(projection, thread.uid, cursor, coverage, visibility);
 
     if state.root_retracted {
         return state;

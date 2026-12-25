@@ -9,7 +9,9 @@ use crate::id::EventId;
 
 use super::super::cursor_codec::{BoardWatchState, WaitFilter, WatchedThreadState};
 use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
-use super::seed::{seen_kind_frontier, snapshot_thread_state};
+use super::seed::{
+    SeedVisibility, cursor_delivered_or_owned, seen_kind_frontier, snapshot_thread_state,
+};
 use super::{
     CollectBoardInput, CollectedBoard, MessageAdvance, RetractionFrontier, WatchAdvance,
     WatchEvent, WatchEventPayload,
@@ -69,7 +71,13 @@ impl ThreadScan<'_> {
             return None;
         }
         self.seed = SeedState::Seeded;
-        let is_inbox = self.input.filter.is_inbox();
+        let visibility = match self.input.filter {
+            WaitFilter::Inbox => SeedVisibility::Inbox(self.input.caller),
+            WaitFilter::InboxMine => SeedVisibility::PersonalInbox(self.input.caller),
+            WaitFilter::All | WaitFilter::Channel(_) | WaitFilter::Thread { .. } => {
+                SeedVisibility::Full
+            }
+        };
         let mut init = self.curr.clone();
         if init.kind_frontier.is_empty() {
             init.kind_frontier.extend(init.kind_winner_id);
@@ -79,7 +87,7 @@ impl ThreadScan<'_> {
             self.thread.uid,
             &self.state.cursor,
             self.coverage,
-            is_inbox.then_some(self.input.caller),
+            visibility,
         );
         Some(init)
     }
@@ -193,7 +201,11 @@ pub(super) fn collect_thread_events(
     let before_len = out.events.len();
     let track_silent = collect_changes(&mut scan, out);
     if track_silent && scan.prev.is_none() && out.events.len() == before_len {
-        out.silent_tracks.push((thread.uid, scan.curr));
+        let seeded = match input.filter {
+            WaitFilter::InboxMine => scan.take_initial().unwrap_or(scan.curr),
+            _ => scan.curr,
+        };
+        out.silent_tracks.push((thread.uid, seeded));
     }
 }
 
@@ -267,13 +279,16 @@ fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) -> bool 
         candidates.retain(|&msg_uid, candidate| {
             matches!(candidate, ThreadCandidate::Restore)
                 && scan.input.projection.message(msg_uid).is_some_and(|msg| {
-                    scan.input.caller.owns(&msg.actor)
-                        || !is_unseen_event(
-                            &scan.state.cursor,
-                            scan.coverage,
-                            scan.thread.uid,
-                            msg_uid,
-                        )
+                    cursor_delivered_or_owned(
+                        scan.thread.uid,
+                        msg,
+                        &scan.state.cursor,
+                        scan.coverage,
+                        scan.input.caller,
+                    ) || (msg.is_root()
+                        && scan
+                            .prev
+                            .is_some_and(|p| p.retracted_messages.contains(&msg_uid)))
                 })
         });
     }

@@ -22,7 +22,11 @@ mod tests_inbox;
 #[cfg(test)]
 mod tests_invariants;
 #[cfg(test)]
+mod tests_mine;
+#[cfg(test)]
 mod tests_overflow;
+#[cfg(test)]
+mod tests_unseen;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -32,11 +36,9 @@ use sha2::{Digest as _, Sha256};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::ancestry::BoardAncestry;
-use super::awaiting::AwaitOpKind;
 use super::digest::Digest128;
 use super::event::ActorMeta;
 use super::manifest::is_valid_board_handle;
-use super::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 
 pub use super::ancestry::maximal_ids;
@@ -50,6 +52,7 @@ pub use inbox::{
     is_unseen_event, message_priority, plan_board_inbox, plan_board_inbox_scoped,
     plan_multi_board_inbox, plan_multi_board_inbox_scoped, thread_is_mine,
 };
+pub use unseen::ThreadContext;
 
 pub const BOARD_CURSOR_VERSION: u64 = 1;
 pub const BASELINE_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -395,102 +398,4 @@ pub fn truncate_utf8_preview(body: &str, max_bytes: usize) -> (&str, bool) {
         .last()
         .unwrap_or(0);
     (&body[..end], true)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ThreadAwaitingState {
-    AwaitingCaller,
-    NotAwaitingCaller,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Participation {
-    Participated,
-    Observer,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChannelScope {
-    CurrentProject,
-    Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ThreadContext {
-    pub(super) awaiting: ThreadAwaitingState,
-    pub(super) participation: Participation,
-    pub(super) channel_scope: ChannelScope,
-}
-
-impl ThreadContext {
-    pub fn for_thread(
-        projection: &BoardProjection,
-        thread: &BoardThread,
-        caller: &BoardCaller,
-        current_project: Option<&str>,
-    ) -> Self {
-        Self {
-            awaiting: if thread
-                .awaiting
-                .actionable_for(caller.handle())
-                .is_actionable()
-            {
-                ThreadAwaitingState::AwaitingCaller
-            } else {
-                ThreadAwaitingState::NotAwaitingCaller
-            },
-            participation: if caller_participated(projection, thread, caller) {
-                Participation::Participated
-            } else {
-                Participation::Observer
-            },
-            channel_scope: if channel_matches_project(&thread.channel, current_project) {
-                ChannelScope::CurrentProject
-            } else {
-                ChannelScope::Other
-            },
-        }
-    }
-
-    pub const fn thread_priority(self) -> InboxPriority {
-        if matches!(self.awaiting, ThreadAwaitingState::AwaitingCaller) {
-            return InboxPriority::AwaitingYou;
-        }
-        if matches!(self.participation, Participation::Participated) {
-            return InboxPriority::Participated;
-        }
-        if matches!(self.channel_scope, ChannelScope::CurrentProject) {
-            return InboxPriority::ProjectChannel;
-        }
-        InboxPriority::Elsewhere
-    }
-}
-
-fn caller_participated(
-    projection: &BoardProjection,
-    thread: &BoardThread,
-    caller: &BoardCaller,
-) -> bool {
-    let in_messages = thread.message_order.iter().any(|&uid| {
-        projection
-            .message(uid)
-            .is_some_and(|msg| !msg.is_retracted() && caller.owns(&msg.actor))
-    });
-    if in_messages {
-        return true;
-    }
-    thread
-        .await_ops
-        .iter()
-        .any(|op| matches!(op.kind, AwaitOpKind::ThreadAwait { .. }) && caller.owns(&op.actor))
-}
-
-fn channel_matches_project(channel: &str, current_project: Option<&str>) -> bool {
-    let Some(project) = current_project else {
-        return false;
-    };
-    channel == project
-        || channel
-            .strip_prefix(project)
-            .is_some_and(|rest| rest.starts_with('/'))
 }

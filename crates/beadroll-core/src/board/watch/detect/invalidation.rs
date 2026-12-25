@@ -20,7 +20,9 @@ pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoar
         let was_visible = prev_state.known_active_messages.contains(&msg_uid)
             || (msg.is_root()
                 && !prev_state.root_retracted
-                && *scan.input.filter != WaitFilter::InboxMine);
+                && (*scan.input.filter != WaitFilter::InboxMine
+                    || !prev_state.known_active_messages.is_empty()
+                    || prev_state.awaiting.caller_actionable));
         if !was_visible {
             continue;
         }

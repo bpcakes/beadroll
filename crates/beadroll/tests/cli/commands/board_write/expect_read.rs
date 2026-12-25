@@ -333,3 +333,97 @@ fn explicit_as_board_writes_stamp_parent_harness_without_breaking_reviewed_token
     assert_eq!(msgs[2]["author"], Json::from("owner"));
     assert_eq!(msgs[2]["agent"], Json::Null);
 }
+
+#[test]
+fn reviewed_reply_and_choice_preserve_expectation_mismatch_when_root_is_retracted_with_expect_read()
+{
+    let sandbox = crate::sandbox();
+    let cli = init_board_env(&sandbox, sandbox.root(), "expect-read-retracted", "team");
+
+    let text_tid = cli.expect_json([
+        "board",
+        "post",
+        "ops",
+        "Can you verify?",
+        "--as",
+        "alice",
+        "--kind",
+        "question",
+        "--ask",
+        "bob",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let text_token = request_token(&cli, &text_tid, "bob");
+
+    let choice_tid = cli.expect_json([
+        "board",
+        "post",
+        "ops",
+        "Approve cutover?",
+        "--as",
+        "alice",
+        "--kind",
+        "decision",
+        "--ask",
+        "bob",
+        "--option",
+        "yes=Proceed",
+        "--option",
+        "no=Abort",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let choice_token = request_token(&cli, &choice_tid, "bob");
+
+    // Requester retracts both roots after Bob has reviewed and obtained request tokens.
+    cli.expect_json(["board", "retract", &text_tid, "withdrawn", "--as", "alice"]);
+    cli.expect_json([
+        "board",
+        "retract",
+        &choice_tid,
+        "withdrawn",
+        "--as",
+        "alice",
+    ]);
+
+    for base in [
+        &[
+            "board",
+            "reply",
+            &text_tid,
+            "Looks good",
+            "--as",
+            "bob",
+            "--expect-request",
+            &text_token,
+        ][..],
+        &[
+            "board",
+            "reply",
+            &choice_tid,
+            "--choose",
+            "yes",
+            "--as",
+            "bob",
+            "--expect-request",
+            &choice_token,
+        ][..],
+    ] {
+        let mut with_guard = base.to_vec();
+        with_guard.push("--expect-read");
+        let without_run = cli.cmd(base.iter().copied()).run_json();
+        without_run
+            .assert_exit(1)
+            .assert_error_code("EXPECTATION_MISMATCH");
+        let with_run = cli.cmd(with_guard.iter().copied()).run_json();
+        with_run
+            .assert_exit(1)
+            .assert_error_code("EXPECTATION_MISMATCH");
+        let without_err = parse_json(&without_run.stderr).unwrap();
+        let with_err = parse_json(&with_run.stderr).unwrap();
+        assert_eq!(with_err["error"], without_err["error"], "{with_guard:?}");
+    }
+}

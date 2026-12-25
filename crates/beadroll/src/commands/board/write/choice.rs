@@ -56,6 +56,15 @@ pub(crate) fn review_choice(
     let board = select_board(ctx, args.board.as_deref())?;
     let (snap, viewer) = read_for_review(ctx, &board, args.as_handle.as_deref())?;
     let projection = &snap.projection;
+    let request = guard::request(
+        &board,
+        projection,
+        &snap.binding,
+        &viewer.identity,
+        &args.thread_id,
+        None,
+    )?
+    .ok_or_else(|| Failure::new(Code::Validation, "no open request for this handle"))?;
     if args.unread == UnreadGuard::Refuse {
         refuse_unread(
             ctx,
@@ -67,15 +76,6 @@ pub(crate) fn review_choice(
             &args.thread_id,
         )?;
     }
-    let request = guard::request(
-        &board,
-        projection,
-        &snap.binding,
-        &viewer.identity,
-        &args.thread_id,
-        None,
-    )?
-    .ok_or_else(|| Failure::new(Code::Validation, "no open request for this handle"))?;
     let (question, option) = selection(args, projection, &snap.binding, &request)?;
     let uid = request.thread.uid;
     let mut lines = vec![Line::from(format!("Board {}  thread {uid}", board.alias))];
@@ -120,6 +120,15 @@ pub(crate) fn choose(
         args.as_handle.as_deref(),
         BoardWriteMode::RequirePull,
         |projection, binding, identity, selected| {
+            let request = guard::request(
+                selected,
+                projection,
+                binding,
+                identity,
+                &args.thread_id,
+                Some(expected),
+            )?
+            .ok_or_else(guard::changed)?;
             if args.unread == UnreadGuard::Refuse {
                 refuse_unread(
                     ctx,
@@ -131,15 +140,6 @@ pub(crate) fn choose(
                     &args.thread_id,
                 )?;
             }
-            let request = guard::request(
-                selected,
-                projection,
-                binding,
-                identity,
-                &args.thread_id,
-                Some(expected),
-            )?
-            .ok_or_else(guard::changed)?;
             let (question, option) = selection(args, projection, binding, &request)?;
             let body = question.answer(&option);
             plan_reply_in_tx(
