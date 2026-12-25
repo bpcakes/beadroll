@@ -123,7 +123,6 @@ pub fn derive_board_actor(
             &effective_settings,
             options.mode,
             HarnessProbe::Skip,
-            ExplicitFallback::Allow,
             nearest,
         )?;
         let handle = resolve_explicit_handle(source, raw_explicit, options.mode)?;
@@ -141,18 +140,20 @@ pub fn derive_board_actor(
         let event_actor = if options.mode == BoardIdentityMode::Write
             && options.harness_probe == HarnessProbe::Allow
         {
-            let (write_agent, write_thread) = detect_board_agent(
+            match detect_board_agent(
                 &effective_settings,
-                options.mode,
+                BoardIdentityMode::Read,
                 HarnessProbe::Allow,
-                ExplicitFallback::Allow,
                 nearest,
-            )?;
-            ActorMeta {
-                name: handle,
-                agent: write_agent,
-                thread: write_thread,
-                project: project.clone(),
+            ) {
+                Ok((write_agent, write_thread)) => ActorMeta {
+                    name: handle,
+                    agent: write_agent,
+                    thread: write_thread,
+                    project: project.clone(),
+                },
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => actor.clone(),
             }
         } else {
             actor.clone()
@@ -171,7 +172,6 @@ pub fn derive_board_actor(
         &effective_settings,
         options.mode,
         options.harness_probe,
-        ExplicitFallback::Deny,
         nearest,
     )?;
 
@@ -264,17 +264,10 @@ fn derive_agent_identity(
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExplicitFallback {
-    Allow,
-    Deny,
-}
-
 fn detect_board_agent(
     settings: &Settings,
     mode: BoardIdentityMode,
     probe: HarnessProbe,
-    fallback: ExplicitFallback,
     nearest: &HarnessLookup<'_>,
 ) -> Result<(Option<String>, Option<String>), Error> {
     let (agent, env_thread) = if let Some(raw) = settings.var("BEAD_AGENT") {
@@ -282,15 +275,7 @@ fn detect_board_agent(
     } else {
         let detected = detect_harness_env(settings);
         let nearest = if probe == HarnessProbe::Allow && detected.len() != 1 {
-            match nearest(&settings.git) {
-                Ok(found) => found,
-                // An explicit handle is the documented escape hatch when a non-harness parent
-                // command line exceeds the ps capture cap or times out.
-                Err(Error::Config(_) | Error::Timeout) if fallback == ExplicitFallback::Allow => {
-                    None
-                }
-                Err(err) => return Err(err),
-            }
+            nearest(&settings.git)?
         } else {
             None
         };

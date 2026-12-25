@@ -25,14 +25,10 @@ pub(crate) fn changed() -> Failure {
         .with_hint("Review the current thread and obtain a fresh request token from bead board pending --json.")
 }
 
-pub(crate) fn request<'a>(
+pub(crate) fn ensure_selected(
     selected: &SelectedBoard,
-    projection: &'a BoardProjection,
-    binding: &BoardBinding,
-    identity: &BoardIdentity,
-    thread_id: &str,
     expected: Option<&str>,
-) -> Result<Option<Request<'a>>, Failure> {
+) -> Result<(), Failure> {
     if !BoardRequestScope::still_selected(&selected.store, selected.registry_key)? {
         if expected.is_some() {
             return Err(changed());
@@ -43,6 +39,18 @@ pub(crate) fn request<'a>(
         )
         .with_hint("Check the selected board and retry the command."));
     }
+    Ok(())
+}
+
+pub(crate) fn request<'a>(
+    selected: &SelectedBoard,
+    projection: &'a BoardProjection,
+    binding: &BoardBinding,
+    identity: &BoardIdentity,
+    thread_id: &str,
+    expected: Option<&str>,
+) -> Result<Option<Request<'a>>, Failure> {
+    ensure_selected(selected, expected)?;
     let uid = resolve_thread_in_tx(projection, &binding.prefix, thread_id)?;
     let thread = projection.thread(uid).ok_or_else(changed)?;
     let handle = identity.caller.handle();

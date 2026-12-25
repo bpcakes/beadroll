@@ -88,7 +88,7 @@ fn record_silent_ended_state_diffs(
             || scan.curr.kind_winner_id != prev_state.kind_winner_id
             || scan.curr.kind_frontier != prev_state.kind_frontier)
     {
-        let heads: Vec<(EventId, Digest128)> = scan
+        let delivered_escalate_ops: Vec<(EventId, Digest128)> = scan
             .curr
             .kind_frontier
             .iter()
@@ -96,29 +96,15 @@ fn record_silent_ended_state_diffs(
             .filter(|&id| id != scan.thread.uid)
             .filter_map(|id| Some((id, scan.ancestry.ancestry_digest(id)?)))
             .collect();
-        if heads.is_empty() {
-            out.silent_advances.push(WatchAdvance::Escalate {
-                thread_uid: scan.thread.uid,
-                op_delivery: None,
-                compound_escalate_op: None,
-                kind: scan.curr.kind.clone(),
-                kind_winner_id: scan.curr.kind_winner_id,
-                kind_frontier: scan.curr.kind_frontier.clone(),
-                initial_thread_state: None,
-            });
-        } else {
-            for head in heads {
-                out.silent_advances.push(WatchAdvance::Escalate {
-                    thread_uid: scan.thread.uid,
-                    op_delivery: None,
-                    compound_escalate_op: Some(head),
-                    kind: scan.curr.kind.clone(),
-                    kind_winner_id: scan.curr.kind_winner_id,
-                    kind_frontier: scan.curr.kind_frontier.clone(),
-                    initial_thread_state: None,
-                });
-            }
-        }
+        out.silent_advances.push(WatchAdvance::Escalate {
+            thread_uid: scan.thread.uid,
+            op_delivery: None,
+            delivered_escalate_ops,
+            kind: scan.curr.kind.clone(),
+            kind_winner_id: scan.curr.kind_winner_id,
+            kind_frontier: scan.curr.kind_frontier.clone(),
+            initial_thread_state: None,
+        });
     }
     if scan.curr.status != prev_state.status
         || scan.curr.status_winner_id != prev_state.status_winner_id
@@ -186,7 +172,7 @@ fn maybe_emit_escalate_diff(
     let advance = WatchAdvance::Escalate {
         thread_uid: scan.thread.uid,
         op_delivery: None,
-        compound_escalate_op: None,
+        delivered_escalate_ops: Vec::new(),
         kind: scan.curr.kind.clone(),
         kind_winner_id: scan.curr.kind_winner_id,
         kind_frontier: scan.curr.kind_frontier.clone(),
@@ -315,20 +301,51 @@ fn attribute_await_change(
         .iter()
         .filter(|op| !covered(op.event_id))
         .map(await_attribution);
-    let retract_causes = prev_state
-        .retracted_messages
-        .symmetric_difference(&scan.curr.retracted_messages)
-        .copied()
-        .filter(|&uid| {
-            uid == scan.thread.uid || scan.thread.await_ops.iter().any(|op| op.event_id == uid)
-        })
-        .filter_map(|uid| scan.input.projection.message(uid))
-        .filter_map(BoardMessage::retract_winner)
-        .map(|(uid, head)| (uid, head.by.clone(), head.at_ms));
-
+    let retract_causes = retract_attribution_causes(scan, prev_state);
     let mut causes = new_ops.chain(retract_causes);
     let first = causes.next()?;
     causes.next().is_none().then_some(first)
+}
+
+fn retract_attribution_causes(
+    scan: &ThreadScan<'_>,
+    prev_state: &WatchedThreadState,
+) -> Vec<(EventId, String, u64)> {
+    let prev_frontier = &prev_state.awaiting.await_frontier;
+    if prev_frontier.is_empty() {
+        if *scan.input.filter == WaitFilter::InboxMine {
+            return Vec::new();
+        }
+        return prev_state
+            .retracted_messages
+            .symmetric_difference(&scan.curr.retracted_messages)
+            .copied()
+            .filter(|&uid| {
+                uid == scan.thread.uid || scan.thread.await_ops.iter().any(|op| op.event_id == uid)
+            })
+            .filter_map(|uid| scan.input.projection.message(uid))
+            .filter_map(BoardMessage::retract_winner)
+            .map(|(uid, head)| (uid, head.by.clone(), head.at_ms))
+            .collect();
+    }
+    let covered = |id: EventId| {
+        prev_frontier
+            .iter()
+            .any(|&head| scan.ancestry.reaches_or_eq(head, id))
+    };
+    scan.thread
+        .message_order
+        .iter()
+        .copied()
+        .filter(|&uid| uid == scan.thread.uid || scan.thread.await_op(uid).is_some())
+        .filter_map(|uid| scan.input.projection.message(uid))
+        .flat_map(|msg| {
+            msg.retract_heads
+                .iter()
+                .filter(|&(&op_id, _)| !covered(op_id))
+                .map(|(&op_id, head)| (op_id, head.by.clone(), head.at_ms))
+        })
+        .collect()
 }
 
 pub(super) fn emit_standalone_await(
@@ -356,7 +373,7 @@ pub(super) fn emit_standalone_await(
     if let Some(previous_kind) = previous_kind {
         // An ask cleared by a reply can become visible after this escalation is delivered.
         let asks_caller = op.is_standalone_ask_for(scan.input.caller.handle());
-        let compound_escalate_op = asks_caller.then_some((op_id, digest));
+        let delivered_escalate_ops = asks_caller.then_some((op_id, digest)).into_iter().collect();
         let mut initial_thread_state = scan.take_initial();
         if tag == AwaitKindTag::AwaitAndEscalate
             && let Some(init) = &mut initial_thread_state
@@ -373,7 +390,7 @@ pub(super) fn emit_standalone_await(
         let advance = WatchAdvance::Escalate {
             thread_uid: scan.thread.uid,
             op_delivery: (!asks_caller).then_some((op_id, digest)),
-            compound_escalate_op,
+            delivered_escalate_ops,
             kind: scan.curr.kind.clone(),
             kind_winner_id: scan.curr.kind_winner_id,
             kind_frontier: scan.curr.kind_frontier.clone(),

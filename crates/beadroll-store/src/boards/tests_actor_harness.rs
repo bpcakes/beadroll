@@ -276,3 +276,43 @@ fn explicit_handle_resolves_checkout_project_before_ps_timeout() {
     assert_eq!(resolved.event_actor().project.as_deref(), Some("dealsafe"));
     assert_eq!(resolved.event_actor().agent, None);
 }
+
+#[test]
+fn explicit_handle_write_tolerates_malformed_thread_and_ps_io_errors_but_propagates_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replica = ReplicaId::parse("55667788").unwrap();
+    let mut write_opts = default_opts(replica);
+    write_opts.as_handle = Some(OsStr::new("owner"));
+    let mut read_opts = write_opts;
+    read_opts.mode = BoardIdentityMode::Read;
+
+    // Under a ps-only harness with a malformed BEAD_THREAD, writes match reads by ignoring the
+    // malformed thread instead of failing after confirmation.
+    let bad_thread = settings_with(tmp.path(), &[("BEAD_THREAD", "bad@thread")]);
+    let read_id = identity(&bad_thread, read_opts).unwrap();
+    let write_id = derive_board_actor(&bad_thread, write_opts, Deadline::Never, None, &|_| {
+        Ok(Some("claude"))
+    })
+    .unwrap();
+    assert_eq!(write_id, read_id);
+    assert_eq!(write_id.event_actor().agent.as_deref(), Some("claude"));
+    assert_eq!(write_id.event_actor().thread, None);
+
+    // Non-Cancelled ps I/O failures degrade to the already-validated base actor.
+    let plain = settings_with(tmp.path(), &[("USER", "oslogin")]);
+    let io_fallback = derive_board_actor(&plain, write_opts, Deadline::Never, None, &|_| {
+        Err(Error::Io(beadroll_git::IoError::at(
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            "ps",
+        )))
+    })
+    .unwrap();
+    assert_eq!(io_fallback.event_actor().agent, None);
+
+    // Cancellation still propagates out of the write-time ps probe.
+    let cancelled = derive_board_actor(&plain, write_opts, Deadline::Never, None, &|_| {
+        Err(Error::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(cancelled, Error::Cancelled);
+}

@@ -7,7 +7,11 @@ mod tests;
 #[cfg(test)]
 mod tests_mine;
 #[cfg(test)]
+mod tests_mine_escalations;
+#[cfg(test)]
 mod tests_mine_history;
+#[cfg(test)]
+mod tests_mine_lifecycle;
 #[cfg(test)]
 mod tests_mine_transitions;
 
@@ -128,7 +132,7 @@ pub enum WatchAdvance {
     Escalate {
         thread_uid: EventId,
         op_delivery: Option<(EventId, Digest128)>,
-        compound_escalate_op: Option<(EventId, Digest128)>,
+        delivered_escalate_ops: Vec<(EventId, Digest128)>,
         kind: String,
         kind_winner_id: Option<EventId>,
         kind_frontier: Vec<EventId>,

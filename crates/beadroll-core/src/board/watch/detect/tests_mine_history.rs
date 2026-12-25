@@ -1,15 +1,14 @@
 use super::tests_mine::{
-    replay_slice, retract_op, roundtrip_watch_state, seed_mine_from_cursor, seed_mine_state,
-    step_mine_stream,
+    replay_slice, retract_op, roundtrip_watch_state, seed_mine_from_cursor, step_mine_stream,
 };
 use super::*;
 use crate::board::fixtures::{ev_id, msg_ev, open_ev, rep};
 use crate::board::{
     ActorMeta, BoardCursor, BoardEvent, BoardOp, ClearAwaiting, InboxOptions, InboxScope,
-    MessageAwaitDelta, RetractState, ThreadAwaitDelta, ThreadStatus, plan_board_inbox_scoped,
+    MessageAwaitDelta, RetractState, ThreadAwaitDelta, plan_board_inbox_scoped,
 };
 
-fn deliver_cursor(
+pub(super) fn deliver_cursor(
     proj: &BoardProjection,
     caller: &BoardCaller,
     scope: InboxScope,
@@ -322,108 +321,112 @@ fn personal_watch_fresh_seed_ignores_undelivered_retracted_ask_reply() {
     assert!(step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now).is_empty());
 }
 
+fn alice_ask_reply(
+    replica: crate::id::ReplicaId,
+    id: EventId,
+    dep: EventId,
+    root: EventId,
+    body: &str,
+    clear: ClearAwaiting,
+    ask: &[&str],
+) -> BoardEvent {
+    msg_ev(
+        id,
+        (replica, "alice"),
+        vec![dep],
+        root,
+        body,
+        None,
+        MessageAwaitDelta {
+            await_clear: clear,
+            await_add: ask.iter().map(|s| (*s).to_owned()).collect(),
+            ..MessageAwaitDelta::default()
+        },
+    )
+}
+
 #[test]
-fn personal_watch_suppressed_state_changes_stay_silent_when_participation_resumes() {
-    let caller = BoardCaller::by_handle("georg").unwrap();
-    let replica = rep("74747474");
+fn personal_watch_fresh_seed_retains_delivered_retracted_asks_until_actively_cleared() {
+    let caller = BoardCaller::by_handle("bob").unwrap();
+    let replica = rep("78787878");
     let now = 1_750_000_000_000;
-    let root = ev_id(now, 1);
-    let georg_reply = ev_id(now, 2);
+    let open = |id, body, ask| open_ev(id, (replica, "alice"), vec![], "ops", body, "fyi", ask);
+    let reply =
+        |id, dep, root, clear, ask| alice_ask_reply(replica, id, dep, root, "ask", clear, ask);
+    let ret = |id, dep, target, st| retract_op(id, (replica, "alice"), dep, target, st);
+
+    let (t1_root, t1_ret) = (ev_id(now, 1), ev_id(now, 10));
+    let (t2_root, t2_ask, t2_ret) = (ev_id(now, 2), ev_id(now, 3), ev_id(now, 11));
+    let (t3_root, t3_ask, t3_ret) = (ev_id(now, 4), ev_id(now, 5), ev_id(now, 12));
+    let (t4_root, t4_ask, t4_clear, t4_ret) =
+        (ev_id(now, 6), ev_id(now, 7), ev_id(now, 8), ev_id(now, 13));
+    let (t5_root, t5_clear, t5_ret_clear, t5_ret_root) = (
+        ev_id(now, 14),
+        ev_id(now, 15),
+        ev_id(now, 16),
+        ev_id(now, 17),
+    );
+
     let mut events = vec![
-        open_ev(
-            root,
-            (replica, "alice"),
-            vec![],
-            "eng",
-            "Thread root",
-            "fyi",
-            &[],
-        ),
-        msg_ev(
-            georg_reply,
-            (replica, "georg"),
-            vec![root],
-            root,
-            "My note",
-            None,
-            MessageAwaitDelta::default(),
-        ),
+        open(t1_root, "t1?", &["bob"]),
+        open(t2_root, "t2", &[]),
+        reply(t2_ask, t2_root, t2_root, ClearAwaiting::Keep, &["bob"]),
+        open(t3_root, "t3", &["carol"]),
+        reply(t3_ask, t3_root, t3_root, ClearAwaiting::Clear, &["bob"]),
+        open(t4_root, "t4", &[]),
+        reply(t4_ask, t4_root, t4_root, ClearAwaiting::Keep, &["bob"]),
+        open(t5_root, "t5?", &["bob"]),
     ];
-
-    let initial_proj = replay_slice(replica, &events);
-    let mut state = seed_mine_state(&initial_proj, &caller, now);
-    assert_eq!(
-        step_monotonic(&initial_proj, &caller, &mut state, now).len(),
-        1
+    let cursor = deliver_cursor(
+        &replay_slice(replica, &events),
+        &caller,
+        InboxScope::Mine,
+        8,
+        now,
     );
 
-    // Retract Georg's reply so involvement ends.
-    let retract_georg = ev_id(now, 3);
-    events.push(retract_op(
-        retract_georg,
-        (replica, "georg"),
-        georg_reply,
-        georg_reply,
-        RetractState::Retracted,
-    ));
-    assert_eq!(
-        step_monotonic(&replay_slice(replica, &events), &caller, &mut state, now).len(),
-        1
-    );
-
-    // While uninvolved, escalate, resolve, and add an unrelated awaiting handle.
-    let esc_id = ev_id(now, 4);
-    let res_id = ev_id(now, 5);
     events.extend([
-        BoardEvent {
-            id: esc_id,
-            replica,
-            deps: vec![retract_georg],
-            actor: ActorMeta::named("alice"),
-            op: BoardOp::ThreadAwait {
-                thread_uid: root,
-                delta: ThreadAwaitDelta {
-                    await_add: vec!["dave".to_owned()],
-                    kind: Some("blocker".to_owned()),
-                    ..ThreadAwaitDelta::default()
-                },
-            },
-        },
-        BoardEvent {
-            id: res_id,
-            replica,
-            deps: vec![esc_id],
-            actor: ActorMeta::named("alice"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: root,
-                status: ThreadStatus::Resolved,
-                reason: Some("settled".to_owned()),
-            },
-        },
+        reply(t4_clear, t4_ask, t4_root, ClearAwaiting::Clear, &[]),
+        reply(t5_clear, t5_root, t5_root, ClearAwaiting::Clear, &[]),
+        ret(t1_ret, t1_root, t1_root, RetractState::Retracted),
+        ret(t2_ret, t2_ask, t2_ask, RetractState::Retracted),
+        ret(t3_ret, t3_ask, t3_ask, RetractState::Retracted),
+        ret(t4_ret, t4_clear, t4_ask, RetractState::Retracted),
+        ret(t5_ret_clear, t5_clear, t5_clear, RetractState::Retracted),
+        ret(t5_ret_root, t5_ret_clear, t5_root, RetractState::Retracted),
     ]);
-    assert!(step_monotonic(&replay_slice(replica, &events), &caller, &mut state, now).is_empty());
-    state = roundtrip_watch_state(&caller, state);
+    let seeded = seed_mine_from_cursor(&replay_slice(replica, &events), &caller, cursor, now);
+    for tid in [t1_root, t2_root, t3_root, t5_root] {
+        assert!(seeded.watched_threads.contains_key(&tid), "missing {tid}");
+    }
+    assert!(!seeded.watched_threads.contains_key(&t4_root));
 
-    // Restoring Georg's reply resumes participation without resurfacing the suppressed Escalate,
-    // Status, or unrelated Await notifications.
-    events.push(retract_op(
-        ev_id(now, 6),
-        (replica, "georg"),
-        res_id,
-        georg_reply,
-        RetractState::Active,
-    ));
-    let resumed = step_monotonic(&replay_slice(replica, &events), &caller, &mut state, now);
-    assert!(
-        matches!(
-            resumed.as_slice(),
-            [WatchEvent {
-                kind,
-                status: ThreadStatus::Resolved,
-                payload: WatchEventPayload::Restore { msg_uid, .. },
-                ..
-            }] if *msg_uid == georg_reply && kind == "blocker"
-        ),
-        "{resumed:?}"
-    );
+    let mut state = roundtrip_watch_state(&caller, seeded);
+    for (seq, (dep, target)) in [
+        (t1_ret, t1_root),
+        (t2_ret, t2_ask),
+        (t3_ret, t3_ask),
+        (t4_ret, t4_ask),
+        (t5_ret_root, t5_root),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        events.push(ret(
+            ev_id(now, 20 + seq as u128),
+            dep,
+            target,
+            RetractState::Active,
+        ));
+    }
+    let emitted = step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now);
+    let restored: Vec<EventId> = emitted
+        .iter()
+        .filter_map(|ev| match ev.payload {
+            WatchEventPayload::Restore { msg_uid, .. } => Some(msg_uid),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(restored, vec![t1_root, t2_ask, t3_ask, t5_root]);
+    assert!(!emitted.iter().any(|ev| ev.thread_uid == t4_root));
 }

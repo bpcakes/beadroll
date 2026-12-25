@@ -1,6 +1,6 @@
 use crate::board::{
-    AwaitOpKind, BoardCaller, BoardCursor, BoardMessage, BoardProjection, BoardThread,
-    ValidatedCoverage, is_unseen_event,
+    AwaitOpKind, AwaitOpRecord, BoardCaller, BoardCursor, BoardMessage, BoardProjection,
+    BoardThread, ClearAwaiting, ValidatedCoverage, is_unseen_event, recompute_awaiting,
 };
 use crate::id::EventId;
 
@@ -82,5 +82,43 @@ pub(super) fn thread_has_retracted_personal_history(
     {
         return true;
     }
-    thread.awaiting.actionable_for(handle).is_actionable()
+    if thread.await_ops.is_empty() {
+        return false;
+    }
+    // Recompute current awaiting while un-excluding delivered/owned retracted asks (keeping
+    // mismatched choice answers and undelivered retractions excluded, and stripping retract-only
+    // clears/self-answers so a retracted reply neither clears an earlier ask nor hides its own
+    // `--ask`). Active clears/closes stay intact, so already-cleared asks are never reconstructed.
+    let mut excluded = projection.mismatched_answers(thread);
+    let mut ops: Vec<AwaitOpRecord> = Vec::with_capacity(thread.await_ops.len());
+    for op in &thread.await_ops {
+        let Some(msg) = projection.message(op.event_id) else {
+            ops.push(op.clone());
+            continue;
+        };
+        if !msg.is_retracted() {
+            ops.push(op.clone());
+            continue;
+        }
+        if !delivered_or_owned(msg) {
+            excluded.insert(op.event_id);
+            continue;
+        }
+        let mut adjusted = op.clone();
+        if let AwaitOpKind::MessageAdd {
+            await_clear,
+            await_answer,
+            ..
+        } = &mut adjusted.kind
+        {
+            *await_clear = ClearAwaiting::Keep;
+            if adjusted.actor.name == handle {
+                *await_answer = None;
+            }
+        }
+        ops.push(adjusted);
+    }
+    recompute_awaiting(&ops, &excluded, projection.ancestry())
+        .actionable_for(handle)
+        .is_actionable()
 }

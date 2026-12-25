@@ -161,6 +161,7 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
         write_mode,
         |proj, binding, identity, selected| {
             if args.unread == UnreadGuard::Refuse {
+                super::guard::ensure_selected(selected, None)?;
                 refuse_unread(
                     ctx,
                     selected,

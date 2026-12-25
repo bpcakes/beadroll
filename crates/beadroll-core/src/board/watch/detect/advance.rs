@@ -146,7 +146,7 @@ fn apply_thread_advance(
         WatchAdvance::Escalate {
             thread_uid,
             op_delivery,
-            compound_escalate_op,
+            delivered_escalate_ops,
             kind,
             kind_winner_id,
             kind_frontier,
@@ -158,7 +158,7 @@ fn apply_thread_advance(
                     mode,
                     tc,
                     ancestry,
-                    *compound_escalate_op,
+                    delivered_escalate_ops,
                     kind,
                     *kind_winner_id,
                     kind_frontier,
@@ -210,14 +210,15 @@ fn apply_escalate_state(
     mode: ApplyMode,
     tc: &mut WatchedThreadState,
     ancestry: &BoardAncestry,
-    compound_escalate_op: Option<(EventId, Digest128)>,
+    delivered_escalate_ops: &[(EventId, Digest128)],
     kind: &str,
     kind_winner_id: Option<EventId>,
     kind_frontier: &[EventId],
 ) {
-    // A stale first receipt still seeds visibility for later replies in the batch.
-    if let Some((id, digest)) = compound_escalate_op
-        && ancestry.ancestry_digest(id) != Some(digest)
+    // A stale receipt still seeds visibility for later replies in the batch.
+    if delivered_escalate_ops
+        .iter()
+        .any(|&(id, digest)| ancestry.ancestry_digest(id) != Some(digest))
     {
         return;
     }
@@ -232,10 +233,10 @@ fn apply_escalate_state(
             tc.kind_frontier = kind_frontier.to_vec();
         }
     }
-    if let Some((op_id, digest)) = compound_escalate_op
-        && tc.kind_frontier.contains(&op_id)
-    {
-        tc.delivered_escalate_ops.insert(op_id, Some(digest));
+    for &(op_id, digest) in delivered_escalate_ops {
+        if tc.kind_frontier.binary_search(&op_id).is_ok() {
+            tc.delivered_escalate_ops.insert(op_id, Some(digest));
+        }
     }
 }
 

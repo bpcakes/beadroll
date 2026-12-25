@@ -1,4 +1,4 @@
-use beadroll_test_support::parse_json;
+use beadroll_test_support::{Gate, parse_json};
 
 use super::{BoardCli, init_board_env};
 
@@ -386,4 +386,59 @@ fn reviewed_reply_and_choice_preserve_expectation_mismatch_when_root_is_retracte
         let with_err = parse_json(&with_run.stderr).unwrap();
         assert_eq!(with_err["error"], without_err["error"], "{with_guard:?}");
     }
+}
+
+#[test]
+fn reply_expect_read_rejects_concurrent_selection_change_after_pull() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("expect-read-selection");
+    let root = sandbox.root().join("expect-read-selection-change");
+    let cli = init_board_env(&sandbox, &root, "selection-change", "team");
+
+    let tid = cli.expect_json([
+        "board", "post", "ops", "Ready?", "--as", "alice", "--ask", "bob",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    cli.expect_json(["board", "inbox", "--board", "team", "--mine", "--as", "bob"]);
+
+    let gate = Gate::new(&sandbox, "expect-read-registry");
+    let (run, _) = gate.run_at(
+        "board.after-required-pull",
+        cli.pinned(
+            &machine,
+            [
+                "board",
+                "reply",
+                &tid,
+                "Looks ready",
+                "--as",
+                "bob",
+                "--expect-read",
+                "--json",
+            ],
+        ),
+        || cli.expect_json(["board", "config", "--handle", "alice"]),
+    );
+    run.assert_exit(1).assert_error_code("EXPECTATION_MISMATCH");
+    assert!(run.stderr.contains("retry"), "{run:?}");
+    assert!(!run.stderr.contains("token"), "{run:?}");
+    assert_eq!(
+        cli.expect_json(["board", "read", &tid, "--local"])["thread"]["total_messages"].as_i64(),
+        Some(1)
+    );
+
+    cli.expect_json([
+        "board",
+        "reply",
+        &tid,
+        "Looks ready",
+        "--as",
+        "bob",
+        "--expect-read",
+    ]);
+    assert_eq!(
+        cli.expect_json(["board", "read", &tid, "--local"])["thread"]["total_messages"].as_i64(),
+        Some(2)
+    );
 }

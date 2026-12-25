@@ -3,10 +3,10 @@ mod history;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::{
-    AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardProjection, BoardThread, HeadRef,
-    InboxScope, ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage,
-    classify_standalone_await_tag, is_unseen_event, maximal_ids, recompute_awaiting,
-    thread_is_mine,
+    AwaitKindTag, AwaitOpKind, BoardAncestry, BoardCaller, BoardCursor, BoardProjection,
+    BoardThread, HeadRef, InboxScope, ThreadAwaiting, ThreadContext, ThreadCursor,
+    ValidatedCoverage, classify_standalone_await_tag, is_unseen_event, maximal_ids,
+    recompute_awaiting, thread_is_mine,
 };
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -327,6 +327,20 @@ fn seed_inbox_baseline(
     cursor
 }
 
+pub(super) fn record_observed_kind_receipts(
+    state: &mut WatchedThreadState,
+    ancestry: &BoardAncestry,
+    thread_uid: EventId,
+) {
+    for &id in &state.kind_frontier {
+        if id != thread_uid
+            && let Some(digest) = ancestry.ancestry_digest(id)
+        {
+            state.delivered_escalate_ops.insert(id, Some(digest));
+        }
+    }
+}
+
 fn seed_inbox_thread_state(
     projection: &BoardProjection,
     thread: &BoardThread,
@@ -345,6 +359,9 @@ fn seed_inbox_thread_state(
     state.retain_visible_messages(projection, thread.uid, cursor, coverage, visibility);
 
     if state.root_retracted {
+        if scope == InboxScope::Mine {
+            record_observed_kind_receipts(&mut state, ancestry, thread.uid);
+        }
         return state;
     }
 
@@ -375,6 +392,8 @@ fn seed_inbox_thread_state(
         if let Some(kind) = state.kind_winner_id.and_then(|id| thread.kind_change(id)) {
             state.kind = kind.to_owned();
         }
+    } else if scope == InboxScope::Mine {
+        record_observed_kind_receipts(&mut state, ancestry, thread.uid);
     }
 
     if has_unseen_await {
