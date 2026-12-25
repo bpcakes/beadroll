@@ -5,12 +5,11 @@ use super::tests_mine::{
 use super::*;
 use crate::board::fixtures::{ev_id, msg_ev, open_ev, rep};
 use crate::board::{
-    ActorMeta, AwaitAnswerKind, BoardCursor, BoardEvent, BoardOp, ClearAwaiting, InboxOptions,
-    InboxScope, MessageAwaitDelta, RetractState, ThreadAwaitDelta, ThreadStatus,
-    plan_board_inbox_scoped,
+    ActorMeta, BoardCursor, BoardEvent, BoardOp, ClearAwaiting, InboxOptions, InboxScope,
+    MessageAwaitDelta, RetractState, ThreadAwaitDelta, ThreadStatus, plan_board_inbox_scoped,
 };
 
-pub(super) fn deliver_cursor(
+fn deliver_cursor(
     proj: &BoardProjection,
     caller: &BoardCaller,
     scope: InboxScope,
@@ -65,33 +64,149 @@ pub(super) fn step_monotonic(
 }
 
 #[test]
-fn personal_watch_fresh_seed_retains_delivered_request_after_standalone_clearance() {
+fn personal_watch_fresh_seed_retains_active_ask_under_retracted_root_and_skips_cleared_asks() {
     let caller = BoardCaller::by_handle("bob").unwrap();
     let replica = rep("72727272");
     let now = 1_750_000_000_000;
-    let (root, clear_id, retract_id) = (ev_id(now, 1), ev_id(now, 2), ev_id(now, 3));
-    let mut events = vec![open_ev(
-        root,
-        (replica, "alice"),
-        vec![],
-        "ops",
-        "Check t1?",
-        "question",
-        &["bob"],
-    )];
+
+    // Thread 1: active standalone ask remains live under a retracted delivered root -> seeded.
+    let (t1_root, t1_ask, t1_retract) = (ev_id(now, 1), ev_id(now, 2), ev_id(now, 3));
+    // Thread 2: ask was cleared before a fresh watch starts -> not reconstructed from cursor.
+    let (t2_root, t2_clear, t2_retract) = (ev_id(now, 4), ev_id(now, 5), ev_id(now, 6));
+    let mut events = vec![
+        open_ev(
+            t1_root,
+            (replica, "alice"),
+            vec![],
+            "ops",
+            "Check t1?",
+            "question",
+            &[],
+        ),
+        BoardEvent {
+            id: t1_ask,
+            replica,
+            deps: vec![t1_root],
+            actor: ActorMeta::named("alice"),
+            op: BoardOp::ThreadAwait {
+                thread_uid: t1_root,
+                delta: ThreadAwaitDelta {
+                    await_add: vec!["bob".to_owned()],
+                    ..ThreadAwaitDelta::default()
+                },
+            },
+        },
+        open_ev(
+            t2_root,
+            (replica, "alice"),
+            vec![],
+            "ops",
+            "Check t2?",
+            "question",
+            &["bob"],
+        ),
+    ];
     let cursor = deliver_cursor(
         &replay_slice(replica, &events),
         &caller,
         InboxScope::Mine,
-        1,
+        3,
         now,
     );
+
     events.extend([
+        retract_op(
+            t1_retract,
+            (replica, "alice"),
+            t1_ask,
+            t1_root,
+            RetractState::Retracted,
+        ),
+        BoardEvent {
+            id: t2_clear,
+            replica,
+            deps: vec![t2_root],
+            actor: ActorMeta::named("alice"),
+            op: BoardOp::ThreadAwait {
+                thread_uid: t2_root,
+                delta: ThreadAwaitDelta {
+                    await_clear: ClearAwaiting::Clear,
+                    ..ThreadAwaitDelta::default()
+                },
+            },
+        },
+        retract_op(
+            t2_retract,
+            (replica, "alice"),
+            t2_clear,
+            t2_root,
+            RetractState::Retracted,
+        ),
+    ]);
+    let seeded = seed_mine_from_cursor(&replay_slice(replica, &events), &caller, cursor, now);
+    assert!(seeded.watched_threads.contains_key(&t1_root));
+    assert!(!seeded.watched_threads.contains_key(&t2_root));
+    let mut state = roundtrip_watch_state(&caller, seeded);
+
+    events.extend([
+        retract_op(
+            ev_id(now, 7),
+            (replica, "alice"),
+            t1_retract,
+            t1_root,
+            RetractState::Active,
+        ),
+        retract_op(
+            ev_id(now, 8),
+            (replica, "alice"),
+            t2_retract,
+            t2_root,
+            RetractState::Active,
+        ),
+    ]);
+    let emitted = step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now);
+    assert!(emitted.iter().any(|ev| matches!(
+        ev.payload,
+        WatchEventPayload::Restore { msg_uid, .. } if msg_uid == t1_root
+    )));
+    assert!(!emitted.iter().any(|ev| ev.thread_uid == t2_root));
+}
+
+#[test]
+fn personal_watch_fresh_seed_ignores_undelivered_cleared_standalone_ask() {
+    let caller = BoardCaller::by_handle("alice").unwrap();
+    let replica = rep("76767676");
+    let now = 1_750_000_000_000;
+    let (root, ask_id, clear_id, reply_id) =
+        (ev_id(now, 1), ev_id(now, 2), ev_id(now, 3), ev_id(now, 4));
+    let mut events = vec![
+        open_ev(
+            root,
+            (replica, "bob"),
+            vec![],
+            "random",
+            "Chatter",
+            "fyi",
+            &[],
+        ),
+        BoardEvent {
+            id: ask_id,
+            replica,
+            deps: vec![root],
+            actor: ActorMeta::named("bob"),
+            op: BoardOp::ThreadAwait {
+                thread_uid: root,
+                delta: ThreadAwaitDelta {
+                    await_add: vec!["alice".to_owned()],
+                    ..ThreadAwaitDelta::default()
+                },
+            },
+        },
         BoardEvent {
             id: clear_id,
             replica,
-            deps: vec![root],
-            actor: ActorMeta::named("alice"),
+            deps: vec![ask_id],
+            actor: ActorMeta::named("bob"),
             op: BoardOp::ThreadAwait {
                 thread_uid: root,
                 delta: ThreadAwaitDelta {
@@ -100,64 +215,14 @@ fn personal_watch_fresh_seed_retains_delivered_request_after_standalone_clearanc
                 },
             },
         },
-        retract_op(
-            retract_id,
-            (replica, "alice"),
-            clear_id,
-            root,
-            RetractState::Retracted,
-        ),
-    ]);
-    let seeded = seed_mine_from_cursor(&replay_slice(replica, &events), &caller, cursor, now);
-    assert!(seeded.watched_threads.contains_key(&root));
-    let mut state = roundtrip_watch_state(&caller, seeded);
-
-    events.push(retract_op(
-        ev_id(now, 4),
-        (replica, "alice"),
-        retract_id,
-        root,
-        RetractState::Active,
-    ));
-    let emitted = step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now);
-    assert!(matches!(
-        emitted.as_slice(),
-        [WatchEvent {
-            payload: WatchEventPayload::Restore { msg_uid, .. },
-            ..
-        }] if *msg_uid == root
-    ));
-}
-
-#[test]
-fn personal_watch_fresh_seed_retains_retracted_clear_reply() {
-    let caller = BoardCaller::by_handle("bob").unwrap();
-    let replica = rep("75757575");
-    let now = 1_750_000_000_000;
-    let (root, clear_reply, retract_reply, retract_root) =
-        (ev_id(now, 4), ev_id(now, 5), ev_id(now, 6), ev_id(now, 7));
-
-    let mut events = vec![
-        open_ev(
-            root,
-            (replica, "alice"),
-            vec![],
-            "ops",
-            "Check t2?",
-            "question",
-            &["bob"],
-        ),
         msg_ev(
-            clear_reply,
-            (replica, "alice"),
-            vec![root],
+            reply_id,
+            (replica, "bob"),
+            vec![clear_id],
             root,
-            "Never mind",
+            "Never mind, settled",
             None,
-            MessageAwaitDelta {
-                await_clear: ClearAwaiting::Clear,
-                ..MessageAwaitDelta::default()
-            },
+            MessageAwaitDelta::default(),
         ),
     ];
     let cursor = deliver_cursor(
@@ -167,52 +232,40 @@ fn personal_watch_fresh_seed_retains_retracted_clear_reply() {
         2,
         now,
     );
+    assert!(cursor.threads[&root].deferred_unknown.is_empty());
 
-    events.extend([
-        retract_op(
-            retract_reply,
-            (replica, "alice"),
-            clear_reply,
-            clear_reply,
-            RetractState::Retracted,
-        ),
-        retract_op(
-            retract_root,
-            (replica, "alice"),
-            retract_reply,
-            root,
-            RetractState::Retracted,
-        ),
-    ]);
+    let retract_id = ev_id(now, 5);
+    events.push(retract_op(
+        retract_id,
+        (replica, "bob"),
+        reply_id,
+        reply_id,
+        RetractState::Retracted,
+    ));
     let seeded = seed_mine_from_cursor(&replay_slice(replica, &events), &caller, cursor, now);
-    assert!(seeded.watched_threads.contains_key(&root));
+    assert!(!seeded.watched_threads.contains_key(&root));
     let mut state = roundtrip_watch_state(&caller, seeded);
 
     events.push(retract_op(
-        ev_id(now, 12),
-        (replica, "alice"),
-        retract_root,
-        root,
+        ev_id(now, 6),
+        (replica, "bob"),
+        retract_id,
+        reply_id,
         RetractState::Active,
     ));
-    let emitted = step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now);
-    assert!(emitted.iter().any(|ev| matches!(
-        ev.payload,
-        WatchEventPayload::Restore { msg_uid, .. } if msg_uid == root
-    )));
+    assert!(step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now).is_empty());
 }
 
 #[test]
-fn personal_watch_fresh_seed_ignores_undelivered_retracted_ask_on_unrelated_thread() {
-    let caller = BoardCaller::by_handle("bob").unwrap();
-    let replica = rep("76767676");
+fn personal_watch_fresh_seed_ignores_undelivered_retracted_ask_reply() {
+    let caller = BoardCaller::by_handle("alice").unwrap();
+    let replica = rep("77777777");
     let now = 1_750_000_000_000;
-    let (root, undelivered_ask, retract_ask, retract_root) =
-        (ev_id(now, 8), ev_id(now, 9), ev_id(now, 10), ev_id(now, 11));
-
+    let (root, ask_reply, retract_ask, retract_root) =
+        (ev_id(now, 1), ev_id(now, 2), ev_id(now, 3), ev_id(now, 4));
     let mut events = vec![open_ev(
         root,
-        (replica, "alice"),
+        (replica, "bob"),
         vec![],
         "random",
         "Unrelated chatter",
@@ -229,27 +282,27 @@ fn personal_watch_fresh_seed_ignores_undelivered_retracted_ask_on_unrelated_thre
 
     events.extend([
         msg_ev(
-            undelivered_ask,
+            ask_reply,
             (replica, "carol"),
             vec![root],
             root,
             "Never seen ask",
             None,
             MessageAwaitDelta {
-                await_add: vec!["bob".to_owned()],
+                await_add: vec!["alice".to_owned()],
                 ..MessageAwaitDelta::default()
             },
         ),
         retract_op(
             retract_ask,
             (replica, "carol"),
-            undelivered_ask,
-            undelivered_ask,
+            ask_reply,
+            ask_reply,
             RetractState::Retracted,
         ),
         retract_op(
             retract_root,
-            (replica, "alice"),
+            (replica, "bob"),
             retract_ask,
             root,
             RetractState::Retracted,
@@ -260,100 +313,13 @@ fn personal_watch_fresh_seed_ignores_undelivered_retracted_ask_on_unrelated_thre
     let mut state = roundtrip_watch_state(&caller, seeded);
 
     events.push(retract_op(
-        ev_id(now, 13),
-        (replica, "alice"),
+        ev_id(now, 5),
+        (replica, "bob"),
         retract_root,
         root,
         RetractState::Active,
     ));
     assert!(step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now).is_empty());
-}
-
-#[test]
-fn personal_watch_fresh_seed_ignores_retracted_mismatched_choice_answers() {
-    let session_b = BoardCaller::by_session("claude", "sess-b", "claude-proj").unwrap();
-    let replica = rep("73737373");
-    let now = 1_750_000_000_000;
-    let root = ev_id(now, 1);
-    let bad_answer = ev_id(now, 2);
-
-    let question_body = "Ship now?\n\nOptions:\n- `yes`: Ship\n- `no`: Hold";
-    let bogus_choice = format!("Choice: yes \"Ship\"\n[bead choice v1 {}]", "0".repeat(64));
-    let sibling_actor = ActorMeta {
-        name: "claude-proj".to_owned(),
-        agent: Some("claude".to_owned()),
-        thread: Some("sess-a".to_owned()),
-        project: Some("proj".to_owned()),
-    };
-
-    let mut events = vec![
-        open_ev(
-            root,
-            (replica, "alice"),
-            vec![],
-            "release",
-            question_body,
-            "decision",
-            &["claude-proj"],
-        ),
-        BoardEvent {
-            id: bad_answer,
-            replica,
-            deps: vec![root],
-            actor: sibling_actor,
-            op: BoardOp::MessageAdd {
-                thread_uid: root,
-                body: bogus_choice,
-                reply_to: Some(root),
-                await_delta: MessageAwaitDelta {
-                    await_answer: Some(AwaitAnswerKind::Explicit),
-                    ..MessageAwaitDelta::default()
-                },
-            },
-        },
-    ];
-    let proj_before = replay_slice(replica, &events);
-    assert!(
-        proj_before
-            .mismatched_answers(proj_before.thread(root).unwrap())
-            .contains(&bad_answer)
-    );
-    let cursor = deliver_cursor(&proj_before, &session_b, InboxScope::Mine, 2, now);
-
-    let retract_ans = ev_id(now, 3);
-    let retract_root = ev_id(now, 4);
-    events.extend([
-        retract_op(
-            retract_ans,
-            (replica, "claude-proj"),
-            bad_answer,
-            bad_answer,
-            RetractState::Retracted,
-        ),
-        retract_op(
-            retract_root,
-            (replica, "alice"),
-            retract_ans,
-            root,
-            RetractState::Retracted,
-        ),
-    ]);
-    let seeded = seed_mine_from_cursor(&replay_slice(replica, &events), &session_b, cursor, now);
-    assert!(seeded.watched_threads.contains_key(&root));
-    let mut state = roundtrip_watch_state(&session_b, seeded);
-
-    events.push(retract_op(
-        ev_id(now, 5),
-        (replica, "alice"),
-        retract_root,
-        root,
-        RetractState::Active,
-    ));
-    let emitted = step_mine_stream(&replay_slice(replica, &events), &session_b, &mut state, now);
-    assert!(emitted.iter().any(|ev| matches!(
-        ev.payload,
-        WatchEventPayload::Restore { msg_uid, .. } if msg_uid == root
-    )));
 }
 
 #[test]

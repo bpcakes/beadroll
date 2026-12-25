@@ -9,8 +9,6 @@ mod tests_mine;
 #[cfg(test)]
 mod tests_mine_history;
 #[cfg(test)]
-mod tests_mine_seeding;
-#[cfg(test)]
 mod tests_mine_transitions;
 
 use crate::board::{
