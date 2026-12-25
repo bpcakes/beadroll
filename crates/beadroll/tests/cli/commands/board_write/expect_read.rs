@@ -266,14 +266,36 @@ fn explicit_as_board_writes_stamp_parent_harness_without_breaking_reviewed_token
         .expect_json();
     let tid = posted["id"].as_str().unwrap().to_owned();
 
-    // Token issued by `read --as owner` (which skips ps) must match `reply --as owner --expect-request`!
+    // Token issued by `read --as owner` (which skips ps) must match `reply --as owner --expect-request`
+    // for the same BEAD_THREAD, while rejecting a different or cleared BEAD_THREAD!
     let token = cli
         .cmd(["board", "read", &tid, "--as", "owner", "--local"])
         .env("PATH", prepend_path(&claude_ps))
+        .env("BEAD_THREAD", "sess-alpha")
         .expect_json()["thread"]["requests"][0]["token"]
         .as_str()
         .unwrap()
         .to_owned();
+
+    for wrong_thread in [Some("sess-beta"), None] {
+        let mut cmd = cli.cmd([
+            "board",
+            "reply",
+            &tid,
+            "Mismatched thread",
+            "--as",
+            "owner",
+            "--expect-request",
+            &token,
+        ]);
+        cmd = cmd.env("PATH", prepend_path(&claude_ps));
+        if let Some(t) = wrong_thread {
+            cmd = cmd.env("BEAD_THREAD", t);
+        }
+        cmd.run_json()
+            .assert_exit(1)
+            .assert_error_code("EXPECTATION_MISMATCH");
+    }
 
     cli.cmd([
         "board",
@@ -286,6 +308,7 @@ fn explicit_as_board_writes_stamp_parent_harness_without_breaking_reviewed_token
         &token,
     ])
     .env("PATH", prepend_path(&claude_ps))
+    .env("BEAD_THREAD", "sess-alpha")
     .expect_json();
 
     // Oversized non-harness `ps` output (>16 KiB) degrades gracefully to `agent: null` for explicit `--as`.

@@ -1,8 +1,8 @@
 use crate::board::{AwaitKindTag, AwaitOpRecord, BoardMessage, Digest128, InboxPriority};
 use crate::id::EventId;
 
-use super::super::cursor_codec::WatchedThreadState;
-use super::diff::{Emitted, SeedState, StandaloneEmitted, ThreadScan};
+use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
+use super::diff::{Emitted, SeedState, StandaloneEmitted, ThreadInvolvement, ThreadScan};
 use super::{CollectedBoard, RetractionFrontier, WatchAdvance, WatchEventPayload};
 
 pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoard) {
@@ -18,7 +18,9 @@ pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoar
             continue;
         }
         let was_visible = prev_state.known_active_messages.contains(&msg_uid)
-            || (msg.is_root() && !prev_state.root_retracted);
+            || (msg.is_root()
+                && !prev_state.root_retracted
+                && *scan.input.filter != WaitFilter::InboxMine);
         if !was_visible {
             continue;
         }
@@ -53,12 +55,21 @@ pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoar
 pub(super) fn collect_state_diffs(
     scan: &mut ThreadScan<'_>,
     standalone: StandaloneEmitted,
+    involvement: ThreadInvolvement,
     out: &mut CollectedBoard,
 ) {
     let Some(prev_state) = scan.prev else {
         maybe_emit_new_thread_self_await(scan, standalone, out);
         return;
     };
+    if involvement == ThreadInvolvement::Ended {
+        if standalone.await_change == Emitted::No
+            && (prev_state.awaiting.caller_actionable || scan.curr.awaiting.caller_actionable)
+        {
+            maybe_emit_await_diff(scan, prev_state, out);
+        }
+        return;
+    }
     if standalone.escalate == Emitted::No {
         maybe_emit_escalate_diff(scan, prev_state, out);
     }

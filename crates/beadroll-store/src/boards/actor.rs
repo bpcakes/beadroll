@@ -51,6 +51,7 @@ pub struct BoardActorOptions<'a> {
 pub struct BoardIdentity {
     pub actor: ActorMeta,
     event_actor: ActorMeta,
+    explicit_thread: Option<String>,
     pub caller: BoardCaller,
     pub project: Option<String>,
     project_source: ProjectSource,
@@ -63,6 +64,15 @@ impl BoardIdentity {
         &self.event_actor
     }
 
+    /// Thread bound into request review scopes, including an explicit `BEAD_THREAD` override
+    /// even when reads skip parent-process harness inspection.
+    pub fn review_thread(&self) -> Option<&str> {
+        self.actor
+            .thread
+            .as_deref()
+            .or(self.explicit_thread.as_deref())
+    }
+
     /// Recheck the checkout config observed during identity resolution without running Git.
     pub fn project_unchanged(&self) -> bool {
         self.project_source.unchanged()
@@ -72,7 +82,10 @@ impl BoardIdentity {
 // Reads can reuse the same project slug without probing its source again.
 impl PartialEq for BoardIdentity {
     fn eq(&self, other: &Self) -> bool {
-        self.actor == other.actor && self.caller == other.caller && self.project == other.project
+        self.actor == other.actor
+            && self.review_thread() == other.review_thread()
+            && self.caller == other.caller
+            && self.project == other.project
     }
 }
 
@@ -110,6 +123,11 @@ pub fn derive_board_actor(
     effective_settings.git = settings.git.tighten_limits(deadline, cancel);
     effective_settings.git.check()?;
 
+    let explicit_thread = parse_optional_thread(
+        effective_settings.var("BEAD_THREAD"),
+        BoardIdentityMode::Read,
+        "BEAD_THREAD",
+    )?;
     let explicit = explicit_handle_input(&effective_settings, options);
     if let Some((source, raw_explicit)) = explicit {
         // Keep review and request-token identity identical across reads and writes by skipping
@@ -156,6 +174,7 @@ pub fn derive_board_actor(
         return Ok(BoardIdentity {
             actor,
             event_actor,
+            explicit_thread,
             caller,
             project,
             project_source,
@@ -171,7 +190,13 @@ pub fn derive_board_actor(
     )?;
 
     if let Some(agent) = detected_agent {
-        return derive_agent_identity(&effective_settings, options, agent, detected_thread);
+        return derive_agent_identity(
+            &effective_settings,
+            options,
+            agent,
+            detected_thread,
+            explicit_thread,
+        );
     }
 
     // Human caller (no BEAD_AGENT, no harness env var, and nearest_harness found no harness).
@@ -194,6 +219,7 @@ pub fn derive_board_actor(
     Ok(BoardIdentity {
         event_actor: actor.clone(),
         actor,
+        explicit_thread,
         caller,
         project,
         project_source,
@@ -205,6 +231,7 @@ fn derive_agent_identity(
     options: BoardActorOptions<'_>,
     agent: String,
     detected_thread: Option<String>,
+    explicit_thread: Option<String>,
 ) -> Result<BoardIdentity, Error> {
     let (project, project_source) =
         resolve_agent_project(settings, options.explicit_project, &agent)?;
@@ -244,6 +271,7 @@ fn derive_agent_identity(
     Ok(BoardIdentity {
         event_actor: actor.clone(),
         actor,
+        explicit_thread,
         caller,
         project,
         project_source,

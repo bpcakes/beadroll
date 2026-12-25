@@ -553,4 +553,21 @@ fn explicit_handle_preserves_review_identity_under_nested_env_and_project_on_ps_
         Some("dealsafe")
     );
     assert_eq!(timed_out_ps.event_actor().agent, None);
+
+    // Explicit BEAD_THREAD binds into review_thread and BoardIdentity equality even when only ps finds the harness.
+    let s_alpha = settings_with(tmp.path(), &[("BEAD_THREAD", "alpha")]);
+    let s_beta = settings_with(tmp.path(), &[("BEAD_THREAD", "beta")]);
+    let read_alpha = identity(&s_alpha, read_opts).unwrap();
+    let write_alpha = derive_board_actor(&s_alpha, write_opts, Deadline::Never, None, &|_| {
+        Ok(Some("claude"))
+    })
+    .unwrap();
+    let write_beta = derive_board_actor(&s_beta, write_opts, Deadline::Never, None, &|_| {
+        Ok(Some("claude"))
+    })
+    .unwrap();
+    assert_eq!(read_alpha.review_thread(), Some("alpha"));
+    assert_eq!(read_alpha, write_alpha);
+    assert_ne!(read_alpha, write_beta);
+    assert_eq!(write_beta.event_actor().thread.as_deref(), Some("beta"));
 }

@@ -39,6 +39,12 @@ pub(super) enum Emitted {
     Yes,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThreadInvolvement {
+    Involved,
+    Ended,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct StandaloneEmitted {
     pub(super) escalate: Emitted,
@@ -258,13 +264,29 @@ fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) -> bool 
     }
 
     if !involves_caller {
-        candidates.retain(|_, candidate| matches!(candidate, ThreadCandidate::Restore));
+        candidates.retain(|&msg_uid, candidate| {
+            matches!(candidate, ThreadCandidate::Restore)
+                && scan.input.projection.message(msg_uid).is_some_and(|msg| {
+                    scan.input.caller.owns(&msg.actor)
+                        || !is_unseen_event(
+                            &scan.state.cursor,
+                            scan.coverage,
+                            scan.thread.uid,
+                            msg_uid,
+                        )
+                })
+        });
     }
 
     let standalone = emit_ordered_candidates(scan, candidates, out);
     if include_invalidations {
+        let involvement = if involves_caller {
+            ThreadInvolvement::Involved
+        } else {
+            ThreadInvolvement::Ended
+        };
         collect_retractions(scan, out);
-        collect_state_diffs(scan, standalone, out);
+        collect_state_diffs(scan, standalone, involvement, out);
     }
     true
 }
@@ -309,7 +331,6 @@ fn collect_standalone_await_candidates(
     if !pending.is_empty()
         && (*scan.input.filter != WaitFilter::InboxMine
             || any_mine
-            || scan.prev.is_some()
             || thread_is_mine(scan.input.projection, scan.thread, scan.input.caller))
     {
         scan.curr.kind_frontier.retain(|id| !pending.contains(id));

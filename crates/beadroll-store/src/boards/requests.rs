@@ -48,11 +48,19 @@ impl BoardRequestScope {
             identity.caller.key(),
             &identity.actor.name,
             identity.actor.agent.as_deref().unwrap_or_default(),
-            identity.actor.thread.as_deref().unwrap_or_default(),
+            identity.review_thread().unwrap_or_default(),
             identity.actor.project.as_deref().unwrap_or_default(),
         ] {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field);
+        }
+        if identity.review_thread().is_none()
+            && let Some(raw_thread) = settings.var("BEAD_THREAD").filter(|v| !v.is_empty())
+        {
+            let bytes = raw_thread.as_encoded_bytes();
+            hash.update(b"raw_bead_thread");
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
         }
         // An explicit handle can be shared by nested harness sessions.
         if settings.var("BEAD_AGENT").is_none() && settings.var("BEAD_THREAD").is_none() {

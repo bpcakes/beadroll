@@ -162,11 +162,15 @@ fn run_inner(
     );
 
     // Phase 4: Format <= 512 B single-line untrusted metadata notice (zero bodies).
+    let explicit_handle = explicit_handle_override(ctx).map(|_| caller.handle());
     let line = notice::format_notice_for_agent(
         args.agent,
-        &alias,
-        &binding.prefix,
-        args.scope,
+        notice::NoticeTarget {
+            board_alias: &alias,
+            prefix: &binding.prefix,
+            scope: args.scope,
+            explicit_handle,
+        },
         &projection,
         &plan,
     )?;

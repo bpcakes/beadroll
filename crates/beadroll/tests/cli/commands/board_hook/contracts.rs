@@ -480,3 +480,43 @@ fn board_hook_defaults_to_mine_scope_and_all_flag_includes_shared_chatter() {
         mine_run.stdout
     );
 }
+
+#[test]
+fn board_hook_explicit_actor_preserves_resolved_as_handle_in_inbox_hint() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("hook-explicit-actor-hint");
+    let (cli, _) = init_team_board_in_repo(&sandbox, &root, "explicit.git");
+
+    let explicit_ping =
+        cli.expect_json(["board", "post", "random", "Ping @georg", "--as", "alice"]);
+    let explicit_tid = explicit_ping["id"].as_str().unwrap();
+    let actor_hook = cli.run(["--actor", "georg", "board", "hook", "codex"]);
+    actor_hook.assert_ok();
+    assert!(
+        actor_hook.stdout.contains(explicit_tid)
+            && actor_hook
+                .stdout
+                .contains("(run `bead board inbox --board team --mine --as georg`)"),
+        "{:?}",
+        actor_hook.stdout
+    );
+    let env_hook = cli
+        .cmd(["board", "hook", "codex"])
+        .env("BEAD_ACTOR", "Georg")
+        .run();
+    env_hook.assert_ok();
+    assert!(
+        env_hook
+            .stdout
+            .contains("(run `bead board inbox --board team --mine --as georg`)"),
+        "{:?}",
+        env_hook.stdout
+    );
+    let drained = cli.expect_json([
+        "board", "inbox", "--board", "team", "--mine", "--as", "georg",
+    ]);
+    assert_eq!(drained["delivered"].as_i64(), Some(1));
+    let cleared_hook = cli.run(["--actor", "georg", "board", "hook", "codex"]);
+    cleared_hook.assert_ok();
+    assert!(cleared_hook.stdout.is_empty(), "{:?}", cleared_hook.stdout);
+}

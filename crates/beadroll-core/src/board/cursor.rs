@@ -7,6 +7,7 @@ mod encode;
 pub(super) mod fields;
 mod flaws;
 mod inbox;
+mod unseen;
 
 #[cfg(test)]
 mod tests;

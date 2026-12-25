@@ -4,6 +4,8 @@ mod invalidation;
 mod seed;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_mine;
 
 use crate::board::{
     AwaitAnswerKind, BoardCaller, BoardMessage, BoardProjection, BoardThread, Digest128,
