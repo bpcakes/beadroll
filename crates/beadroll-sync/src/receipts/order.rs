@@ -1,56 +1,102 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
-use beadroll_core::id::EventId;
-use beadroll_core::journal::SettledJournal;
+use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::journal::{Event, SettledJournal};
+use beadroll_core::json::Value;
 
-use super::Acceptance;
+/// Where an accepted attempt stands among all that its actor wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// All the rest is known to have been written before it.
+    Last,
+    /// Something is known to have been written after it.
+    Followed,
+    Unknown,
+}
 
-/// In which order an actor made its accepted attempts. Their names do not tell, since a clock may
-/// go back, but each one's causes hold all that its store could read then.
+/// In which order an actor wrote what the journal of one replica has of it. Names do not tell,
+/// since a clock may go back, but the causes of an event hold all that its store could read then.
 pub(crate) struct Order {
-    /// Those known to have been made before another of them.
-    outdated: BTreeSet<EventId>,
-    /// An event without trustworthy causes, which may be why another is not known to be.
+    followed: HashSet<EventId>,
+    /// What is not known to have been followed by anything. In a sound journal, only the last.
+    open: BTreeSet<EventId>,
+    /// An event without trustworthy causes, which may be why several are open.
     pub(crate) gap: Option<EventId>,
 }
 
 impl Order {
-    pub(crate) fn of(journal: SettledJournal<'_>, accepted: &BTreeSet<EventId>) -> Self {
+    /// `accepted` are all attempts on record in the replica. One that the journal lacks cannot be
+    /// read, so it may be the actor's. Those `elsewhere` do not count: another remote accepted
+    /// them, and this one has yet to be asked.
+    pub(crate) fn of(
+        journal: SettledJournal<'_>,
+        replica: ReplicaId,
+        actor: &Value,
+        accepted: &BTreeSet<EventId>,
+        elsewhere: &BTreeSet<EventId>,
+    ) -> Self {
+        let theirs = |event: &&Event| event.actor().is_none_or(|by| by == actor);
+        let written: HashSet<EventId> = journal.records().filter(theirs).map(Event::id).collect();
+        let events = journal.events().values();
+        let events = events
+            .filter(|event| event.replica() == replica.as_str() && written.contains(&event.id()));
+        // The events of an attempt stand or fall together.
+        let mut commands: BTreeMap<EventId, EventId> = events
+            .map(|event| (event.id(), attempt_of(event).unwrap_or(event.id())))
+            .collect();
+        let unread = accepted.iter().filter(|id| journal.event(**id).is_none());
+        commands.extend(unread.map(|id| (*id, *id)));
+        commands.retain(|_, command| !elsewhere.contains(command));
+
         let mut walk = Walk::new(journal);
-        for &id in accepted {
+        for &id in commands.keys() {
             walk.visit_from(id);
         }
-        let mut waiting: Vec<EventId> = accepted
-            .iter()
-            .flat_map(|id| walk.trusted(*id))
-            .copied()
-            .collect();
-        let mut seen = HashSet::new();
-        while let Some(id) = waiting.pop() {
-            if seen.insert(id) {
-                waiting.extend_from_slice(walk.trusted(id));
+        let mut followed = HashSet::new();
+        walk.reach(commands.keys().copied(), |id| {
+            for cause in walk.trusted(id) {
+                let earlier = commands.get(cause);
+                followed.extend(earlier.filter(|earlier| commands.get(&id) != Some(*earlier)));
             }
-        }
-        let outdated = accepted.iter().filter(|id| seen.contains(id));
+        });
+        let mut open: BTreeSet<EventId> = commands.values().copied().collect();
+        open.retain(|id| !followed.contains(id));
+        let mut gap = None;
+        let ends = commands
+            .iter()
+            .filter(|(_, command)| open.contains(command));
+        walk.reach(ends.map(|(id, _)| *id), |id| {
+            if gap.is_none() && walk.is_doubtful(id) {
+                gap = Some(id);
+            }
+        });
         Order {
-            outdated: outdated.copied().collect(),
-            gap: walk.gap,
+            followed,
+            open,
+            gap,
         }
     }
 
-    pub(crate) fn acceptance(&self, accepted: EventId) -> Acceptance {
-        if self.outdated.contains(&accepted) {
-            Acceptance::Outdated
+    pub(crate) fn place(&self, accepted: EventId) -> Place {
+        if self.followed.contains(&accepted) {
+            Place::Followed
+        } else if self.open.contains(&accepted) && self.open.len() == 1 {
+            Place::Last
         } else {
-            Acceptance::Accepted
+            Place::Unknown
         }
     }
+}
+
+/// The attempt whose file has the event.
+fn attempt_of(event: &Event) -> Option<EventId> {
+    EventId::parse(Path::new(event.origin()).file_stem()?.to_str()?)
 }
 
 struct Walk<'a> {
     journal: SettledJournal<'a>,
     doubtful: HashSet<EventId>,
-    gap: Option<EventId>,
     next_index: usize,
     index: HashMap<EventId, usize>,
     lowlink: HashMap<EventId, usize>,
@@ -66,7 +112,6 @@ impl<'a> Walk<'a> {
         Self {
             journal,
             doubtful: invalid.chain(quarantined).collect(),
-            gap: None,
             next_index: 0,
             index: HashMap::new(),
             lowlink: HashMap::new(),
@@ -92,10 +137,23 @@ impl<'a> Walk<'a> {
         self.deps(id)
     }
 
-    fn discover(&mut self, id: EventId) {
-        if self.journal.event(id).is_none() || self.doubtful.contains(&id) {
-            self.gap.get_or_insert(id);
+    fn is_doubtful(&self, id: EventId) -> bool {
+        self.journal.event(id).is_none() || self.doubtful.contains(&id) || self.cyclic.contains(&id)
+    }
+
+    /// Meets the events and all that is known to have come before them, once each.
+    fn reach(&self, events: impl IntoIterator<Item = EventId>, mut meet: impl FnMut(EventId)) {
+        let mut waiting: Vec<EventId> = events.into_iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = waiting.pop() {
+            if seen.insert(id) {
+                meet(id);
+                waiting.extend_from_slice(self.trusted(id));
+            }
         }
+    }
+
+    fn discover(&mut self, id: EventId) {
         let discovered = self.next_index;
         self.next_index += 1;
         self.index.insert(id, discovered);
@@ -104,6 +162,7 @@ impl<'a> Walk<'a> {
         self.on_stack.insert(id);
     }
 
+    /// Finds the events on cycles.
     fn visit_from(&mut self, root: EventId) {
         if self.index.contains_key(&root) {
             return;
@@ -116,7 +175,6 @@ impl<'a> Walk<'a> {
                 *next_dep += 1;
                 if dep == node {
                     self.cyclic.insert(node);
-                    self.gap.get_or_insert(node);
                 } else if !self.index.contains_key(&dep) {
                     self.discover(dep);
                     frames.push((dep, 0));
@@ -135,7 +193,6 @@ impl<'a> Walk<'a> {
                     self.stack.pop();
                     self.on_stack.remove(&node);
                 } else {
-                    self.gap.get_or_insert(node);
                     while let Some(member) = self.stack.pop() {
                         self.on_stack.remove(&member);
                         self.cyclic.insert(member);

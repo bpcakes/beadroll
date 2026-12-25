@@ -78,6 +78,28 @@ impl Failure {
             .with_hint(hint)
     }
 
+    /// The command was accepted, but whatever it did may have been undone since.
+    fn after_acceptance(self) -> Failure {
+        const ACCEPTED: &str =
+            "the remote has accepted this command, but it could not be completed";
+        let first = self.hint().unwrap_or(self.code.spec().default_hint);
+        let hint = format!(
+            "{first}; once that is settled, run this command again to learn whether what it did \
+             still stands"
+        );
+        let raw = self.raw.as_ref().map(|raw| {
+            let context = format!("{ACCEPTED}: ").into_bytes();
+            [context, raw.clone()].concat()
+        });
+        let message = format!("{ACCEPTED}: {}", self.message);
+        Failure {
+            message,
+            raw,
+            ..self
+        }
+        .with_hint(hint)
+    }
+
     pub(crate) fn with_details(mut self, details: Value) -> Failure {
         self.meta.get_or_insert_with(Default::default).details = Some(details);
         self
@@ -268,6 +290,9 @@ impl From<beadroll_sync::Error> for Failure {
             beadroll_sync::Error::Store(error) => error.into(),
             beadroll_sync::Error::IoContext { context, source } => {
                 os_failure(Some(context), &source)
+            }
+            beadroll_sync::Error::AfterAcceptance(source) => {
+                Failure::from(*source).after_acceptance()
             }
             beadroll_sync::Error::WithHint { source, hint } => {
                 Failure::from(*source).with_hint(hint)

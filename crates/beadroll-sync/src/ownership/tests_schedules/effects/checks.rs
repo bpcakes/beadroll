@@ -189,8 +189,15 @@ impl Simulated {
     }
 
     fn check_failure(&self, error: &Error) {
+        let (told, error) = match error {
+            Error::AfterAcceptance(error) => (true, &**error),
+            error => (false, error),
+        };
+        if told != (self.known.get() && !error.interrupted()) {
+            let why = format!("fails with {error}, told that it was accepted: {told}");
+            self.breaks(Property::AnswersWithWhatFailed, &why);
+        }
         let pushed = |mode, outcome| self.pushed == Some(Push { mode, outcome });
-        // Whoever knows that the command was accepted has to say so.
         let fence = match self.beside {
             Beside::Nothing => "the fence",
             Beside::Pending | Beside::Unpublished => "the standing fence",

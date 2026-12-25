@@ -32,11 +32,16 @@ pub(super) enum Settlement<E: Effects + ?Sized> {
     /// It ran before, and the remote accepted that attempt.
     Accepted(E::Retry),
     New {
-        /// Receipts that no command will ask for again.
-        obsolete: E::Receipts,
-        /// Those that this command makes obsolete once it succeeds.
+        /// Receipts that this command makes obsolete once it succeeds.
         superseded: E::Receipts,
     },
+}
+
+/// Whether the remote is known to have accepted what the command asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    Nothing,
+    Accepted,
 }
 
 pub(super) enum Done<E: Effects + ?Sized> {
@@ -195,11 +200,22 @@ enum Settled<E: Effects + ?Sized> {
     Ended(Round<E>),
 }
 
+/// Whatever fails once the command is known to be accepted, the error says so.
 pub(super) async fn coordinate<E: Effects>(on: &mut E) -> Result<Done<E>, Stopped<E::Refusal>> {
+    let mut known = Known::Nothing;
+    match rounds(on, &mut known).await {
+        Err(Stopped::Failed(error)) if known == Known::Accepted => {
+            Err(error.after_acceptance().into())
+        }
+        ended => ended,
+    }
+}
+
+async fn rounds<E: Effects>(on: &mut E, known: &mut Known) -> Result<Done<E>, Stopped<E::Refusal>> {
     let mut uncertain = None;
     let mut rebuild = Rebuild::Available;
     for number in 1..=ROUNDS {
-        match round(on, &mut uncertain).await {
+        match round(on, &mut uncertain, known).await {
             Ok(Round::Done(done)) => return Ok(done),
             Ok(Round::Landed(landed)) => {
                 let events = on.read_accepted(&landed.attempt).await?;
@@ -226,11 +242,12 @@ pub(super) async fn coordinate<E: Effects>(on: &mut E) -> Result<Done<E>, Stoppe
 async fn round<E: Effects>(
     on: &mut E,
     uncertain: &mut Option<Attempted<E>>,
+    known: &mut Known,
 ) -> Result<Round<E>, Stopped<E::Refusal>> {
     let lock = on.lock().await?;
     let tip = on.fetch(&lock).await?;
     let merged = on.merge(&lock, tip.as_ref()).await?;
-    let superseded = match settle(on, &lock, tip.as_ref(), &merged, uncertain).await? {
+    let superseded = match settle(on, &lock, tip.as_ref(), &merged, uncertain, known).await? {
         Settled::Clear { superseded } => superseded,
         Settled::Ended(round) => return Ok(round),
     };
@@ -261,7 +278,7 @@ async fn round<E: Effects>(
             Ok(Round::Again)
         }
         Err(PublishFailure::AfterPushStarted(error)) => Err(error.into()),
-        Ok(PushOutcome::Ok) => Ok(accepted(on, &lock, &change, attempted).await?),
+        Ok(PushOutcome::Ok) => Ok(accepted(on, &lock, &change, attempted, known).await?),
         Ok(PushOutcome::Rejected) => {
             on.drop_unlanded(&lock, attempted.attempt).await?;
             Ok(Round::Again)
@@ -282,8 +299,11 @@ async fn accepted<E: Effects>(
     lock: &E::Lock,
     change: &E::Change<'_>,
     attempted: Attempted<E>,
+    known: &mut Known,
 ) -> Result<Round<E>, Error> {
+    // Its own error says that the attempt was accepted, and what is to be done.
     on.confirm(lock, change).await?;
+    *known = Known::Accepted;
     let events = on.events(change, &attempted.attempt)?;
     let done = retire(on, lock, attempted, events).await?;
     on.note_published(lock).await;
@@ -298,8 +318,10 @@ async fn settle<E: Effects>(
     tip: Option<&Oid>,
     merged: &E::Merged<'_>,
     uncertain: &mut Option<Attempted<E>>,
+    known: &mut Known,
 ) -> Result<Settled<E>, Error> {
     if (uncertain.as_ref()).is_some_and(|uncertain| on.is_accepted(&uncertain.attempt)) {
+        *known = Known::Accepted;
         on.note_accepted(lock, merged).await;
         on.drop_accepted_pending(lock, merged).await?;
         let stands = stands(on, lock, tip).await?.is_continue();
@@ -310,6 +332,7 @@ async fn settle<E: Effects>(
     }
     let superseded = match on.settle_receipts(lock, merged).await {
         Ok(Settlement::Accepted(retry)) => {
+            *known = Known::Accepted;
             on.note_accepted(lock, merged).await;
             on.drop_accepted_pending(lock, merged).await?;
             return Ok(Settled::Ended(match stands(on, lock, tip).await? {
@@ -317,12 +340,9 @@ async fn settle<E: Effects>(
                 ControlFlow::Break(()) => Round::Again,
             }));
         }
-        Ok(Settlement::New {
-            obsolete,
-            superseded,
-        }) => {
+        Ok(Settlement::New { superseded }) => {
+            *known = Known::Nothing;
             on.drop_accepted_pending(lock, merged).await?;
-            on.retire(lock, obsolete).await?;
             superseded
         }
         Err(error) => {

@@ -154,13 +154,7 @@ where
         )?;
         Ok(match settled {
             receipts::Settlement::Accepted(retry) => Settlement::Accepted(retry),
-            receipts::Settlement::New {
-                obsolete,
-                superseded,
-            } => Settlement::New {
-                obsolete,
-                superseded,
-            },
+            receipts::Settlement::New { superseded } => Settlement::New { superseded },
         })
     }
 
@@ -173,7 +167,7 @@ where
     }
 
     async fn retire(&mut self, _lock: &Held<'w>, receipts: ReceiptFiles) -> Result<(), Error> {
-        receipts.retire(self.ws, self.actor)
+        receipts.retire()
     }
 
     async fn sweep(&mut self, lock: &Held<'w>) -> Result<SweptPending, Error> {

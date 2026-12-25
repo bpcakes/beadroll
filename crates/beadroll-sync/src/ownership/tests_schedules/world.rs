@@ -77,8 +77,6 @@ pub(super) enum Undone {
     Receipt,
     /// A repeated command is taken for a new one instead of being recognized.
     Recognize,
-    /// Receipts that go together then go one by one, while the others can still answer.
-    Together,
     /// A store then decides, and publishes, without what others have done.
     Merge,
     /// The remote then takes a push that was not made on its tip.
@@ -166,8 +164,8 @@ pub(super) struct Store {
     pub(super) tree: Tree,
     pub(super) pending: BTreeSet<EventId>,
     pub(super) receipts: BTreeSet<EventId>,
-    /// Those that no command is recognized by any more.
-    pub(super) blank: BTreeSet<EventId>,
+    /// Those that nobody can make out any more.
+    pub(super) damaged_receipts: BTreeSet<EventId>,
     /// What the store has noted as published.
     pub(super) noted: Tree,
     /// Damage to `sync.git` lasts until a command rebuilds it.
@@ -218,9 +216,13 @@ pub(super) struct World {
     /// attempt can never land.
     /// In the order in which they were made.
     pub(super) unanswered: [Vec<EventId>; ACTORS.len()],
-    /// Those before a later command that succeeded. Their receipts may be there still, and then
-    /// the latest of all may answer.
+    /// Those before a later command that succeeded, and those whose receipt was lost. If nothing
+    /// was written since, the latest of all may still answer.
     pub(super) outdated: [BTreeSet<EventId>; ACTORS.len()],
+    /// How many attempts had been made when the actor last wrote something else.
+    pub(super) commented: [usize; ACTORS.len()],
+    /// Whether the actor wrote something without knowing of all that it wrote before.
+    pub(super) unordered: [bool; ACTORS.len()],
     /// Whether the command that the actor runs has sent an attempt that may be accepted.
     pub(super) exposed: [bool; ACTORS.len()],
     pub(super) given_up: BTreeSet<EventId>,
@@ -282,6 +284,8 @@ impl World {
             stores,
             unanswered: Default::default(),
             outdated: Default::default(),
+            commented: Default::default(),
+            unordered: Default::default(),
             exposed: Default::default(),
             given_up: BTreeSet::new(),
             undone,
@@ -414,14 +418,14 @@ impl World {
         };
         let event = Event::new(&id, op)
             .replica(&writer)
-            .actor(self.actor(actor))
+            .actor(Self::actor(actor))
             .deps(&deps)
             .issue(&self.issue.to_string())
             .data(Value::from(data));
         (EventId::parse(&id).expect("a minted id"), event.json())
     }
 
-    fn actor(&self, actor: usize) -> Value {
+    pub(super) fn actor(actor: usize) -> Value {
         json!({"agent": "codex", "thread": (format!("t{actor}"))})
     }
 

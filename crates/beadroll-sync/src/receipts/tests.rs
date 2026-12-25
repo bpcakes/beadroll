@@ -5,15 +5,11 @@ use beadroll_store::{Actor, Workspace, encode_events, layout, pending_dir};
 use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Sandbox, built_bead};
 
-use super::{
-    Acceptance, Judged, Receipt, RecognizedRetry, Settlement, SignatureMatch, depends_on_order,
-    judge, settle,
-};
+use super::{Judged, Place, Receipt, RecognizedRetry, Settlement, judge, settle};
 use crate::testing::{command_request, settings_in, store, workspace};
 use crate::tx::Deferred;
 
 mod order;
-mod retire;
 
 const REPLICA: &str = "aaaa0001";
 
@@ -68,7 +64,7 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
     std::fs::remove_file(&newer).unwrap();
     std::fs::create_dir(&newer).unwrap();
     let error = recognized
-        .finish(&ws, &actor)
+        .finish()
         .expect_err("failing to retire newer receipt returns IO");
     assert_eq!(error.code(), Code::Io);
     assert!(
@@ -78,9 +74,7 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
 
     std::fs::remove_dir(&newer).unwrap();
     let recognized_again = recognize(&ws, &actor, &signature);
-    let kept = recognized_again
-        .finish(&ws, &actor)
-        .expect("cleanup succeeds");
+    let kept = recognized_again.finish().expect("cleanup succeeds");
     assert!(accepted.exists());
     kept.retire().expect("accepted receipt retires");
     assert!(!accepted.exists());
@@ -97,10 +91,11 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
 
     // Directory at the attempt path forces an OS read error with its path.
     std::fs::create_dir(&attempt).unwrap();
-    let recognized = recognize(&ws, &actor, &signature);
-    let io_err = recognized
-        .finish(&ws, &actor)
-        .expect_err("unreadable attempt fails with IO");
+    let replica = writer_id(REPLICA);
+    let unread = settle(&ws, replica, &actor, &signature, &[], &Deferred::new());
+    let Err(io_err) = unread else {
+        panic!("unreadable attempt fails with IO");
+    };
     assert_eq!(io_err.code(), Code::Io);
     assert!(
         io_err.to_string().contains(&attempt.display().to_string()),
@@ -132,7 +127,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
         std::fs::write(&attempt, bad).unwrap();
         let recognized = recognize(&ws, &actor, &signature);
         let err = recognized
-            .finish(&ws, &actor)
+            .finish()
             .expect_err("invalid attempt fails with Unresolved");
         assert_eq!(err.code(), Code::Unresolved, "{bad:?}: {err}");
         assert!(
@@ -145,7 +140,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
     // Restoring a valid attempt keeps the receipt until it is retired.
     std::fs::write(&attempt, valid_claim_attempt(accepted_id)).unwrap();
     let recognized = recognize(&ws, &actor, &signature);
-    let kept = recognized.finish(&ws, &actor).expect("valid attempt");
+    let kept = recognized.finish().expect("valid attempt");
     assert_eq!(kept.events().len(), 1);
     assert_eq!(kept.events()[0].issue.to_string(), id(1));
     assert!(
@@ -166,99 +161,45 @@ fn a_receipt_that_is_gone_is_ignored_and_another_matches_by_its_whole_text() {
     let receipt = pending.join("0190a8a2-5e9a-7000-8000-000000000003.command");
 
     assert!(
-        Receipt::read(&actor, &receipt, &signature, &[]).expect("missing receipt") == Receipt::Gone,
-        "a receipt unlinked before Receipt::read must be ignored as Gone"
+        Receipt::read(&actor, &receipt, &signature, &[]).unwrap() == Receipt::Elsewhere,
+        "a receipt unlinked before Receipt::read must be ignored"
     );
 
     std::fs::write(&receipt, signature.as_bytes()).unwrap();
-    let matched = Receipt::read(&actor, &receipt, &signature, &[]).expect("settled receipt");
-    assert!(matched == Receipt::Settled(SignatureMatch::Matches));
-    let other = Receipt::read(&actor, &receipt, "different", &[]).expect("other signature");
-    assert!(other == Receipt::Settled(SignatureMatch::Other));
+    let read = |signature: &str| Receipt::read(&actor, &receipt, signature, &[]).unwrap();
+    assert_eq!(read(&signature), Receipt::Same);
+    assert_eq!(read("different"), Receipt::Other);
+    let (someone_else, _) = command_request("another", "claim");
+    let theirs = Receipt::read(&someone_else, &receipt, &signature, &[]).unwrap();
+    assert_eq!(theirs, Receipt::Elsewhere);
+
+    // No command is recognized by a damaged one, not even by one that is just as damaged.
+    for damaged in ["{", "", "[]"] {
+        std::fs::write(&receipt, damaged).unwrap();
+        assert_eq!(read(damaged), Receipt::Other);
+    }
+    std::fs::write(receipt.with_extension("json"), "pending").unwrap();
+    assert_eq!(read(&signature), Receipt::Elsewhere);
 }
 
 #[test]
-fn a_receipt_answers_only_if_every_other_accepted_one_is_known_to_be_older() {
-    use Acceptance::{Accepted, Outdated, Unaccepted};
-    use SignatureMatch::{Matches, Other};
-    let numbered = |receipts: &[(SignatureMatch, Acceptance)]| -> Vec<_> {
-        let numbered = receipts.iter().zip(1..);
-        numbered.map(|(&(m, a), n)| (n, m, a)).collect()
-    };
-    let judged = |receipts: &[(SignatureMatch, Acceptance)]| judge(numbered(receipts));
-    let new = |obsolete, superseded| Judged::New {
-        obsolete,
-        superseded,
-    };
-    let repeats = |accepted, obsolete| Judged::Recognized { accepted, obsolete };
-    assert_eq!(judged(&[]), new(vec![], vec![]));
-    assert_eq!(
-        judged(&[(Matches, Unaccepted), (Other, Unaccepted)]),
-        new(vec![], vec![1, 2])
-    );
-    assert_eq!(
-        judged(&[(Matches, Outdated), (Other, Accepted)]),
-        new(vec![1], vec![2]),
-        "a later command has been accepted since"
-    );
-    assert_eq!(
-        judged(&[(Other, Outdated), (Matches, Accepted), (Other, Unaccepted)]),
-        repeats(2, vec![1, 3])
-    );
-    for neither_knew_of_the_other in [
-        [(Other, Accepted), (Matches, Accepted)],
-        [(Matches, Accepted), (Other, Accepted)],
+fn a_receipt_answers_only_for_what_its_actor_is_known_to_have_done_last() {
+    use Place::{Followed, Last, Unknown};
+    let recognized = |accepted, obsolete| Judged::Recognized { accepted, obsolete };
+    let new = |superseded| Judged::New { superseded };
+    assert_eq!(judge::<u8>(vec![], vec![]), new(vec![]));
+    assert_eq!(judge(vec![], vec![8, 9]), new(vec![8, 9]));
+    assert_eq!(judge(vec![(1, Last)], vec![9]), recognized(1, vec![9]));
+    assert_eq!(judge(vec![(1, Followed)], vec![9]), new(vec![9, 1]));
+    assert_eq!(judge(vec![(1, Unknown)], vec![]), Judged::Unordered);
+    for repeated in [
+        vec![(1, Followed), (2, Last)],
+        vec![(2, Last), (1, Followed)],
     ] {
-        assert_eq!(judged(&neither_knew_of_the_other), Judged::Unordered);
+        assert_eq!(judge(repeated, vec![]), recognized(2, vec![1]));
     }
-    assert_eq!(
-        judged(&[(Matches, Outdated), (Matches, Accepted)]),
-        repeats(2, vec![1]),
-        "an older matching receipt is retired once a later one supersedes it"
-    );
-    assert_eq!(
-        judged(&[(Matches, Accepted), (Matches, Outdated)]),
-        repeats(1, vec![2]),
-        "a newer matching receipt is recognized even if its name sorts earlier"
-    );
-    assert_eq!(
-        judged(&[(Matches, Accepted), (Matches, Accepted)]),
-        Judged::Unordered,
-        "two unordered matching receipts must not guess or leak either receipt"
-    );
-    assert_eq!(
-        judged(&[
-            (Matches, Accepted),
-            (Matches, Accepted),
-            (Matches, Outdated)
-        ]),
-        Judged::Unordered,
-        "an outdated receipt does not resolve two remaining unordered matching ones"
-    );
-    assert_eq!(
-        judged(&[(Matches, Outdated), (Other, Accepted), (Other, Accepted)]),
-        new(vec![1], vec![2, 3]),
-        "whichever came last, this command did not"
-    );
-
-    for (receipts, depends) in [
-        (&[(Matches, Accepted)][..], false),
-        (&[(Matches, Accepted), (Other, Unaccepted)], false),
-        (&[(Other, Accepted), (Other, Accepted)], false),
-        (
-            &[(Matches, Unaccepted), (Other, Accepted), (Other, Accepted)],
-            false,
-        ),
-        (&[(Matches, Accepted), (Other, Accepted)], true),
-        (&[(Matches, Accepted), (Matches, Accepted)], true),
-    ] {
-        assert_eq!(
-            depends_on_order(&numbered(receipts)),
-            depends,
-            "{}",
-            receipts.len()
-        );
-    }
+    let undecided = vec![(1, Unknown), (2, Followed), (3, Unknown)];
+    assert_eq!(judge(undecided, vec![9]), Judged::Unordered);
 }
 
 /// By their names, the claim came last of all.
@@ -266,9 +207,16 @@ const RELEASED: &str = "0190a8a2-5e9a-7000-8000-000000000001";
 const BETWEEN: &str = "0190a8a2-5e9a-7000-8000-000000000005";
 const CLAIMED: &str = "0190a8a2-5e9a-7000-8000-000000000009";
 
-fn made(event: &str, op: &str, deps: &[&str]) -> Vec<u8> {
+const THREAD: &str = "unanswered";
+
+fn by(actor: &Actor, event: &str, op: &str, deps: &[&str]) -> Event {
     let event = Event::new(event, op).replica(REPLICA).deps(deps);
-    encode_events([event.issue(&id(1)).json()]).unwrap()
+    event.actor(actor.value.clone()).issue(&id(1))
+}
+
+fn made(event: &str, op: &str, deps: &[&str]) -> Vec<u8> {
+    let (actor, _) = command_request(THREAD, op);
+    encode_events([by(&actor, event, op, deps).json()]).unwrap()
 }
 
 /// A release and a claim, both accepted and neither answered for.
@@ -283,8 +231,8 @@ impl Unanswered {
     fn new(sandbox: &Sandbox, name: &str, faults: &str) -> Self {
         let settings = settings_in(sandbox, &[("BEAD_FAILPOINTS", faults)]);
         let ws = workspace(&settings, name, None);
-        let (actor, release) = command_request(name, "release");
-        let (_, claim) = command_request(name, "claim");
+        let (actor, release) = command_request(THREAD, "release");
+        let (_, claim) = command_request(THREAD, "claim");
         let (claimed, claim_receipt) = record_receipt(&ws, CLAIMED, &claim);
         let (released, release_receipt) = record_receipt(&ws, RELEASED, &release);
         Self {

@@ -112,13 +112,15 @@ enum KeptEvent<'a> {
 fn plant_partial(machine: &Machine, deps: &[&str], kept: KeptEvent<'_>) -> PathBuf {
     let receipts = pending_receipts(machine);
     assert_eq!(receipts.len(), 1, "{receipts:?}");
+    let replaced = receipts[0].file_stem().and_then(|id| id.to_str());
+    let deps = [deps, &[replaced.expect("the attempt before it")]].concat();
     let event = match kept {
         KeptEvent::Claim(uid) => Event::claim(LATER_VALID_ID, "online", 1).issue(uid),
         KeptEvent::Release(uid) => Event::new(LATER_VALID_ID, "release").issue(uid),
     }
     .replica(&machine.id())
     .actor(json!({"agent": "codex", "thread": (machine.default_thread())}))
-    .deps(deps);
+    .deps(&deps);
     let bytes = beadroll_store::encode_events([event.json()]).expect("one event");
     let (_, receipt) = plant_matching_attempt(machine, &bytes);
     std::fs::remove_file(&receipts[0]).expect("replace original receipt");

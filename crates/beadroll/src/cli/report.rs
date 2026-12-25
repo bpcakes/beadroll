@@ -388,6 +388,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_after_acceptance_says_so_and_keeps_its_code_path_and_hint() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/store/\xff"));
+        let eio = beadroll_git::IoError::at(&std::io::Error::from_raw_os_error(5), path);
+        let eio = beadroll_sync::Error::Store(beadroll_store::Error::Io(eio));
+        let failed = Failure::from(beadroll_sync::Error::AfterAcceptance(Box::new(eio)));
+        assert_eq!(failed.code, Code::Io);
+        assert!(!failed.is_retryable());
+        let raw = failed.raw.as_deref().expect("the path as it is");
+        assert!(raw.starts_with(b"the remote has accepted this command, but"));
+        assert!(raw.ends_with(b": /store/\xff"));
+        assert!(failed.message.starts_with("the remote has accepted"));
+        let hint = failed.hint().expect("a hint");
+        assert!(hint.starts_with(Code::Io.spec().default_hint), "{hint}");
+        assert!(hint.ends_with("still stands"), "{hint}");
+    }
+
+    #[test]
     fn tracker_text_hints_when_retrying_or_a_hint_of_its_own_helps() {
         let shown = |failure: &Failure| {
             super::tracker_hint(failure)

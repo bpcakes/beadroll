@@ -3,6 +3,8 @@ mod faults;
 mod receipts;
 mod steps;
 
+use std::cell::Cell;
+
 use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
 use beadroll_git::{Oid, PushOutcome};
@@ -11,7 +13,6 @@ use super::super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::world::{ACTORS, Attempt, Lock, Property, Request, Shared, Tree, Undone, Verb, World};
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
-use crate::receipts::Step;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -42,7 +43,7 @@ pub(super) struct Merged {
 
 pub(super) struct Retry {
     accepted: EventId,
-    obsolete: Vec<Step<EventId>>,
+    obsolete: Vec<EventId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +89,8 @@ pub(super) struct Simulated {
     beside: Beside,
     /// Whether what was published could not be noted.
     unnoted: bool,
+    /// Whether the command was last told that what it asks for has been accepted.
+    known: Cell<bool>,
 }
 
 impl Simulated {
@@ -111,6 +114,7 @@ impl Simulated {
             sent_before: 0,
             beside: Beside::Nothing,
             unnoted: false,
+            known: Cell::new(false),
         }
     }
 
@@ -151,6 +155,7 @@ impl Simulated {
             request: self.request,
             unread: unread.is_some(),
         };
+        world.unordered[self.actor] |= attempt.unread;
         world.attempts.insert(id, attempt);
         Ok((Answer::Changed(id), Change::Ownership(id)))
     }
@@ -172,13 +177,15 @@ impl Effects for Simulated {
     type Refusal = Refusal;
     type Attempt = EventId;
     type Events = EventId;
-    type Receipts = Vec<Step<EventId>>;
+    type Receipts = Vec<EventId>;
     type Retry = Retry;
     type Accepted = EventId;
 
     fn is_accepted(&self, attempt: &EventId) -> bool {
         let world = self.shared.borrow();
-        world.stores[self.store].tree.attempts.contains(attempt)
+        let accepted = world.stores[self.store].tree.attempts.contains(attempt);
+        self.known.set(self.known.get() || accepted);
+        accepted
     }
 
     fn is_empty(&self, swept: &Vec<EventId>) -> bool {
@@ -249,7 +256,7 @@ impl Effects for Simulated {
         self.drop_accepted(merged).await
     }
 
-    async fn retire(&mut self, _lock: &Lock, receipts: Vec<Step<EventId>>) -> Result<(), Error> {
+    async fn retire(&mut self, _lock: &Lock, receipts: Vec<EventId>) -> Result<(), Error> {
         self.take_away(receipts).await
     }
 
@@ -331,7 +338,7 @@ impl Effects for Simulated {
         let mut world = self.shared.borrow_mut();
         world.journals[store].push(event);
         world.stores[store].tree.journals[store] += 1;
-        world.goes_on(actor);
+        world.comments(actor);
         self.commented = true;
         Ok(())
     }
@@ -378,6 +385,7 @@ impl Effects for Simulated {
         })
         .await?;
         self.settled.push(attempt);
+        self.known.set(true);
         Ok(())
     }
 

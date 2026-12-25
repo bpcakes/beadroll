@@ -76,10 +76,10 @@ fn written<T, E: From<Error>>(
         }
         let (mut prepared, retained) = tx.prepare(deferred);
         if prepared.has_writes() {
-            let receipts = actor_receipts(ws, actor)?;
+            let receipts = actor_receipts(ws, &actor.value)?;
             prepared.write_local(ws)?;
             ws.set_wrote(PublicationState::Unpublished);
-            receipts.retire(ws, actor)?;
+            receipts.retire()?;
         }
         out.keep(retained);
         Ok(result)

@@ -20,12 +20,13 @@ use crate::testing::tape::{Tape, shrink};
 
 const SCHEDULES: u64 = 5_000;
 
-const FAULTS: [&str; 24] = [
+const FAULTS: [&str; 26] = [
     "cancelled-in-pause",
     "cancelled-in-push",
     "conflicting-record",
     "crash",
     "damaged-in-place",
+    "damaged-receipt",
     "displaced",
     "failed-between-receipts",
     "failed-flush",
@@ -45,6 +46,7 @@ const FAULTS: [&str; 24] = [
     "rejected-in-place",
     "unreachable",
     "unread-attempt",
+    "unread-receipt",
 ];
 
 const ANSWERS: [&str; 8] = [
@@ -110,7 +112,6 @@ fn undoing_a_protection_does_the_harm_it_guards_against() {
         (Undone::UncertainAnswer, Property::AcceptedIsNotGivenUp),
         (Undone::Pending, Property::AnswersOnceNothingCanLand),
         (Undone::Receipt, Property::AcceptedOnce),
-        (Undone::Together, Property::AnswersWithWhatWasAccepted),
         (Undone::Merge, Property::AcceptedStays),
         (Undone::Lease, Property::AcceptedStays),
     ] {

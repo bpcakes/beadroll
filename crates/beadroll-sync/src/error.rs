@@ -51,6 +51,9 @@ pub enum Error {
     InvalidAcceptedAttempt(String),
     #[error("{} injected by the {point} failpoint", .code.as_str())]
     Injected { code: Code, point: &'static str },
+    /// Whatever kept the command from answering, which it does once it is repeated.
+    #[error("the remote has accepted this command, but it could not be completed: {0}")]
+    AfterAcceptance(#[source] Box<Error>),
     #[error("{source} ({hint})")]
     WithHint {
         #[source]
@@ -66,7 +69,7 @@ impl Error {
     pub(crate) fn interrupted(&self) -> bool {
         match self {
             Self::Store(beadroll_store::Error::Cancelled | beadroll_store::Error::Timeout) => true,
-            Self::WithHint { source, .. } => source.interrupted(),
+            Self::WithHint { source, .. } | Self::AfterAcceptance(source) => source.interrupted(),
             _ => false,
         }
     }
@@ -91,7 +94,15 @@ impl Error {
             Error::GitError(_) => Code::GitError,
             Error::Unresolved(_) | Error::InvalidAcceptedAttempt(_) => Code::Unresolved,
             Error::Injected { code, .. } => *code,
-            Error::WithHint { source, .. } => source.code(),
+            Error::WithHint { source, .. } | Error::AfterAcceptance(source) => source.code(),
+        }
+    }
+
+    /// An interruption stays one.
+    pub(crate) fn after_acceptance(self) -> Error {
+        match self.interrupted() {
+            true => self,
+            false => Error::AfterAcceptance(Box::new(self)),
         }
     }
 
@@ -108,7 +119,9 @@ impl Error {
             Error::IoContext { source: io, .. }
             | Error::Store(beadroll_store::Error::Io(io))
             | Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Io(io))) => io,
-            Error::WithHint { source, .. } => return source.os_error(),
+            Error::WithHint { source, .. } | Error::AfterAcceptance(source) => {
+                return source.os_error();
+            }
             _ => return None,
         };
         io.errno.map(|_| io.strerror.as_str())

@@ -386,25 +386,51 @@ fn an_accepted_release_is_known_again_though_its_pending_file_is_damaged() {
     }
 }
 
+/// What becomes of the receipts of a release and of the claim after it.
+#[derive(Clone, Copy, Debug)]
+enum Receipts {
+    /// The one of the claim is lost, as when a command dies while it removes both.
+    ClaimLost,
+    ClaimTruncated,
+    /// The one of the release cannot be read while the thread writes something else.
+    ReleaseUnreadable,
+}
+
 #[test]
-fn a_release_is_not_known_again_once_a_later_command_began_to_forget_it() {
-    let pair = claimed_target("forgotten", crate::this_build);
+fn a_release_is_not_known_again_after_a_claim_whatever_became_of_their_receipts() {
+    let pair = claimed_target("receipts", crate::this_build);
     let PublishedPair { a, b, key, .. } = pair;
-    for at in 0..2 {
+    for receipts in [
+        Receipts::ClaimLost,
+        Receipts::ClaimTruncated,
+        Receipts::ReleaseUnreadable,
+    ] {
         crash_after_confirm(a.cmd(["release", &key]));
+        let [release] = &pending_receipts(&a)[..] else {
+            panic!("{receipts:?}: not the receipt of the release alone");
+        };
         let claim = a.cmd(["claim", &key]);
         let claim = claim.failpoints("clock=offset(-1d);ownership.after-confirm=exit(97)");
         claim.run().assert_exit(97);
-        let receipts = pending_receipts(&a);
-        assert_eq!(receipts.len(), 2);
-        let name = receipts[at].file_name().unwrap().to_str().unwrap();
-        let dies = format!("atomic-written:{name}=exit(97)");
-        let comment = a.cmd(["comments", "add", &key, "something else"]);
-        comment.failpoints(&dies).run().assert_exit(97);
+        let both = pending_receipts(&a);
+        let claim = both.iter().find(|receipt| *receipt != release).unwrap();
+        match receipts {
+            Receipts::ClaimLost => std::fs::remove_file(claim).unwrap(),
+            Receipts::ClaimTruncated => std::fs::write(claim, "{").unwrap(),
+            Receipts::ReleaseUnreadable => {
+                let kept = std::fs::read(release).unwrap();
+                std::fs::remove_file(release).unwrap();
+                std::fs::create_dir(release).unwrap();
+                a.create_with("written since", &["--offline"]);
+                std::fs::remove_dir(release).unwrap();
+                std::fs::write(release, kept).unwrap();
+                assert!(!claim.exists());
+            }
+        }
 
         a.bead(["release", &key]);
         assert_released(&a, &b, &key);
-        assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
+        assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new(), "{receipts:?}");
         a.bead(["claim", &key]);
     }
 }

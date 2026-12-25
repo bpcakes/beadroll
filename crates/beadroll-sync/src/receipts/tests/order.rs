@@ -4,7 +4,7 @@ use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Sandbox, built_bead, json};
 
 use super::super::{Settlement, settle};
-use super::{BETWEEN, CLAIMED, RELEASED, REPLICA, Unanswered, made, recognize, record_receipt};
+use super::{BETWEEN, CLAIMED, RELEASED, REPLICA, Unanswered, by, made, recognize, record_receipt};
 use crate::testing::{command_request, store};
 use crate::tx::Deferred;
 
@@ -17,7 +17,7 @@ fn an_accepted_receipt_is_outdated_by_what_was_made_after_it_whatever_the_clock_
     std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
 
     let repeated = recognize(&store.ws, &store.actor, &store.release.2);
-    let repeated = repeated.finish(&store.ws, &store.actor).unwrap();
+    let repeated = repeated.finish().unwrap();
     assert_eq!(store.receipts(), (false, true));
     repeated.retire().unwrap();
 }
@@ -38,18 +38,18 @@ fn no_receipt_is_recognized_while_an_accepted_attempt_cannot_be_read() {
     assert!(error.to_string().contains(&unread), "{error}");
     assert_eq!(store.receipts(), (true, true));
 
-    let Ok(Settlement::New { obsolete, .. }) = store.repeat(&store.release.2) else {
+    let Ok(Settlement::New { .. }) = store.repeat(&store.release.2) else {
         panic!("the claim came after the release");
     };
-    obsolete.retire(&store.ws, &store.actor).unwrap();
-    assert_eq!(store.receipts(), (true, false));
 }
 
 #[test]
 fn no_receipt_is_recognized_while_an_event_is_missing_that_may_tell_of_a_later_one() {
     let sandbox = Sandbox::new(built_bead());
     let claim = made(CLAIMED, "claim", &[BETWEEN]);
-    let between = made(BETWEEN, "comment", &[RELEASED]);
+    let (someone_else, _) = command_request("someone-else", "comment");
+    let between = by(&someone_else, BETWEEN, "comment", &[RELEASED]);
+    let between = encode_events([between.json()]).unwrap();
     let without_causes = Event::new(BETWEEN, "comment").replica(REPLICA);
     let without_causes =
         encode_events([without_causes.with("deps", json!("lost")).json()]).unwrap();
@@ -75,7 +75,7 @@ fn no_receipt_is_recognized_while_an_event_is_missing_that_may_tell_of_a_later_o
         let Ok(Settlement::New { superseded, .. }) = store.repeat("another command") else {
             panic!("{name}: a new command does not depend on their order");
         };
-        superseded.retire(&store.ws, &store.actor).unwrap();
+        superseded.retire().unwrap();
         assert_eq!(store.receipts(), (false, false), "{name}");
     }
 }
@@ -109,16 +109,11 @@ fn a_command_that_repeats_no_accepted_one_does_not_read_in_which_order_they_were
         Code::Io
     );
     let settled = store.repeat("another command").unwrap();
-    let Settlement::New {
-        obsolete,
-        superseded,
-    } = settled
-    else {
+    let Settlement::New { superseded } = settled else {
         panic!("it repeats neither");
     };
-    obsolete.retire(&store.ws, &store.actor).unwrap();
     assert_eq!(store.receipts(), (true, true), "it has not succeeded yet");
-    superseded.retire(&store.ws, &store.actor).unwrap();
+    superseded.retire().unwrap();
     assert_eq!(store.receipts(), (false, false));
 }
 
@@ -129,23 +124,16 @@ fn a_missing_event_does_not_matter_once_the_order_of_the_receipts_is_known() {
     std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
     std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
     let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
-    repeated.finish(&store.ws, &store.actor).unwrap();
+    repeated.finish().unwrap();
     assert_eq!(store.receipts(), (true, false));
 
     let store = Unanswered::new(&sandbox, "receipt-future-claim", "");
     std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
-    let future = Event::claim(CLAIMED, "online", 1).replica(REPLICA);
-    let future = future
-        .deps(&[RELEASED])
-        .issue(&id(1))
-        .with("v", json!(2))
-        .json();
-    std::fs::write(&store.claim.0, encode_events([future]).unwrap()).unwrap();
-    let Ok(Settlement::New { obsolete, .. }) = store.repeat(&store.release.2) else {
+    let future = by(&store.actor, CLAIMED, "claim", &[RELEASED]).with("v", json!(2));
+    std::fs::write(&store.claim.0, encode_events([future.json()]).unwrap()).unwrap();
+    let Ok(Settlement::New { .. }) = store.repeat(&store.release.2) else {
         panic!("a claim in a later format still tells what came before it");
     };
-    obsolete.retire(&store.ws, &store.actor).unwrap();
-    assert_eq!(store.receipts(), (true, false));
 }
 
 #[test]
@@ -158,12 +146,8 @@ fn two_unordered_matching_receipts_keep_both_and_do_not_leak_for_a_later_command
     let (first_attempt, first_receipt) = record_receipt(&ws, first_id, &signature);
     let (second_attempt, second_receipt) = record_receipt(&ws, second_id, &signature);
     let make = |event_id, issue_num, deps: &[&str]| {
-        let event = Event::claim(event_id, "online", 1)
-            .replica(REPLICA)
-            .deps(deps)
-            .issue(&id(issue_num))
-            .json();
-        encode_events([event]).unwrap()
+        let event = by(&actor, event_id, "claim", deps).issue(&id(issue_num));
+        encode_events([event.json()]).unwrap()
     };
     std::fs::write(&first_attempt, make(first_id, 1, &[])).unwrap();
     std::fs::write(&second_attempt, make(second_id, 2, &[])).unwrap();
@@ -184,31 +168,24 @@ fn two_unordered_matching_receipts_keep_both_and_do_not_leak_for_a_later_command
     // Once the later attempt causally follows the earlier one, the earlier receipt is retired
     // instead of remaining on disk for a subsequent invocation.
     std::fs::write(&second_attempt, make(second_id, 2, &[first_id])).unwrap();
-    let recognized = recognize(&ws, &actor, &signature)
-        .finish(&ws, &actor)
-        .unwrap();
+    let recognized = recognize(&ws, &actor, &signature).finish().unwrap();
     assert_eq!(recognized.events()[0].issue.to_string(), id(2));
     assert!(!first_receipt.exists());
     assert!(second_receipt.exists());
     recognized.retire().unwrap();
     assert!(!second_receipt.exists());
 
-    let Ok(Settlement::New {
-        obsolete,
-        superseded,
-    }) = settle(
+    let Ok(Settlement::New { superseded }) = settle(
         &ws,
         writer_id(REPLICA),
         &actor,
         &signature,
         &[],
         &Deferred::new(),
-    )
-    else {
+    ) else {
         panic!("a later invocation must run anew once the delivered receipt is retired");
     };
-    obsolete.retire(&ws, &actor).unwrap();
-    superseded.retire(&ws, &actor).unwrap();
+    superseded.retire().unwrap();
 }
 
 #[test]
@@ -261,7 +238,7 @@ fn cyclic_dependencies_keep_accepted_receipts_instead_of_marking_them_outdated()
     std::fs::write(&store.release.0, made(RELEASED, "release", &[RELEASED])).unwrap();
     std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
     let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
-    repeated.finish(&store.ws, &store.actor).unwrap();
+    repeated.finish().unwrap();
     assert_eq!(store.receipts(), (true, false));
 
     // An unrelated cycle in the distant past does not prevent ordering clean attempts.
@@ -270,7 +247,7 @@ fn cyclic_dependencies_keep_accepted_receipts_instead_of_marking_them_outdated()
     std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
     std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
     let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
-    repeated.finish(&store.ws, &store.actor).unwrap();
+    repeated.finish().unwrap();
     assert_eq!(store.receipts(), (true, false));
 }
 
@@ -319,4 +296,101 @@ fn conflicting_records_of_an_event_do_not_tell_what_came_before_it() {
             assert_eq!(store.receipts(), (true, true), "{name}");
         }
     }
+}
+
+/// What there is besides the release of `Unanswered`.
+#[derive(Clone, Copy)]
+enum Since<'a> {
+    Claimed(&'a [u8]),
+    Wrote(&'a [u8]),
+}
+
+#[test]
+fn what_an_actor_did_last_is_told_by_the_journal_whatever_became_of_other_receipts() {
+    let sandbox = Sandbox::new(built_bead());
+    let (actor, _) = command_request("unanswered", "release");
+    let (someone_else, _) = command_request("someone-else", "claim");
+    let encoded = |event: Event| encode_events([event.json()]).unwrap();
+    let after = &[RELEASED];
+    let claim = encoded(by(&actor, CLAIMED, "claim", after));
+    let theirs = encoded(by(&someone_else, CLAIMED, "claim", after));
+    let comment = encoded(by(&actor, BETWEEN, "comment", after));
+    let apart = encoded(by(&actor, BETWEEN, "comment", &[]));
+    let another = encoded(by(&someone_else, BETWEEN, "comment", after));
+    for (name, since, expected) in [
+        ("claimed", Since::Claimed(&claim), Some("new")),
+        ("wrote", Since::Wrote(&comment), Some("new")),
+        ("wrote-apart", Since::Wrote(&apart), None),
+        ("unread-claim", Since::Claimed(b"{"), None),
+        (
+            "someone-claimed",
+            Since::Claimed(&theirs),
+            Some("recognized"),
+        ),
+        ("someone-wrote", Since::Wrote(&another), Some("recognized")),
+    ] {
+        for (n, receipt) in [None, Some("{"), Some("")].into_iter().enumerate() {
+            let store = Unanswered::new(&sandbox, &format!("{name}-{n}"), "");
+            std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+            match since {
+                Since::Claimed(attempt) => std::fs::write(&store.claim.0, attempt).unwrap(),
+                Since::Wrote(event) => store.between(event),
+            }
+            match receipt {
+                Some(damaged) => std::fs::write(&store.claim.1, damaged).unwrap(),
+                None => std::fs::remove_file(&store.claim.1).unwrap(),
+            }
+            let answer = match store.repeat(&store.release.2) {
+                Ok(Settlement::New { .. }) => Some("new"),
+                Ok(Settlement::Accepted(_)) => Some("recognized"),
+                Err(error) => {
+                    assert_eq!(error.code(), Code::Unresolved, "{name}: {error}");
+                    None
+                }
+            };
+            assert_eq!(answer, expected, "{name}, the other receipt: {receipt:?}");
+        }
+    }
+}
+
+#[test]
+fn the_events_of_one_attempt_do_not_count_as_written_after_it() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "receipt-two-events", "");
+    std::fs::remove_file(&store.claim.1).unwrap();
+    store.between(&made(BETWEEN, "comment", &[]));
+    let first = by(&store.actor, RELEASED, "release", &[BETWEEN]);
+    let second = by(&store.actor, CLAIMED, "release", &[RELEASED]).issue(&id(2));
+    let attempt = encode_events([first.json(), second.json()]).unwrap();
+    std::fs::write(&store.release.0, attempt).unwrap();
+    let recognized = recognize(&store.ws, &store.actor, &store.release.2);
+    assert_eq!(recognized.finish().unwrap().events().len(), 2);
+}
+
+#[test]
+fn an_attempt_that_only_another_remote_accepted_does_not_count_as_written_since() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "receipt-elsewhere", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    let pending = store.claim.1.with_extension("json");
+    std::fs::write(&pending, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    let release = &store.release.2;
+    recognize(&store.ws, &store.actor, release);
+
+    let replica = writer_id(REPLICA);
+    let confirmed = [pending];
+    let ws = &store.ws;
+    let since = settle(
+        ws,
+        replica,
+        &store.actor,
+        release,
+        &confirmed,
+        &Deferred::new(),
+    );
+    assert!(
+        matches!(since, Ok(Settlement::New { .. })),
+        "accepted here too"
+    );
 }

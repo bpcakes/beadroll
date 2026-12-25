@@ -19,6 +19,10 @@ pub(super) async fn write(shared: &Shared, actor: usize, id: usize) -> Result<()
         return Err(on.nothing_published());
     }
     on.append(&lock, &mut Change::Comment).await?;
-    let own = on.together(on.receipts());
+    let mut own = on.receipts();
+    if !own.is_empty() && shared.borrow_mut().fault("unread-receipt", 4) {
+        let which = shared.borrow_mut().tape.below(own.len());
+        own.remove(which);
+    }
     on.retire(&lock, own).await
 }

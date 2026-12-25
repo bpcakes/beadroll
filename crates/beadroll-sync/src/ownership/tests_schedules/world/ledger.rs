@@ -63,10 +63,29 @@ impl World {
         self.outdated[actor].extend(outdated);
     }
 
+    /// The actor has written something else, which its store has on record.
+    pub(in super::super) fn comments(&mut self, actor: usize) {
+        self.goes_on(actor);
+        self.commented[actor] = self.attempts.len();
+        let store = &self.stores[ACTORS[actor]];
+        let mut pending = store.pending.iter();
+        self.unordered[actor] |= pending.any(|id| self.attempts[id].actor == actor);
+    }
+
+    /// The command of the attempt cannot be recognized any more, so nobody is owed an answer. That
+    /// it was accepted still counts against older ones.
+    pub(in super::super) fn lose_receipt(&mut self, store: usize, attempt: EventId) {
+        self.stores[store].damaged_receipts.insert(attempt);
+        let actor = self.attempts[&attempt].actor;
+        self.unanswered[actor].retain(|other| *other != attempt);
+        self.outdated[actor].insert(attempt);
+    }
+
     pub(in super::super) fn latest_accepted(&self, actor: usize) -> Option<EventId> {
         let known = self.outdated[actor].iter().chain(&self.unanswered[actor]);
         let accepted = known.filter(|id| self.published(**id));
-        accepted.max_by_key(|id| self.attempts[id].made).copied()
+        let latest = accepted.max_by_key(|id| self.attempts[id].made).copied();
+        latest.filter(|id| self.attempts[id].made >= self.commented[actor])
     }
 
     pub(in super::super) fn tell(&mut self, actor: usize, attempt: EventId) {
@@ -104,7 +123,11 @@ impl World {
         let unknown = (0..ACTORS.len()).find_map(|actor| {
             let receipts = &self.stores[ACTORS[actor]].receipts;
             let mut owed = self.unanswered[actor].iter();
-            owed.find(|id| self.published(**id) && !receipts.contains(id))
+            owed.find(|id| {
+                let store = &self.stores[ACTORS[actor]];
+                let known = receipts.contains(id) && !store.damaged_receipts.contains(id);
+                self.published(**id) && !known
+            })
         });
         if let Some(attempt) = unknown {
             let why = format!("{attempt} was accepted, but only its command knows of it");

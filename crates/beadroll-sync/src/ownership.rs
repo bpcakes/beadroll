@@ -188,28 +188,20 @@ fn unresolved(link: &Link<'_>) -> Error {
     ))
 }
 
-/// It was accepted, but may have been undone since, for instance by a takeover.
 fn unresolved_standing(link: &Link<'_>) -> Error {
-    Error::WithHint {
-        source: Box::new(Error::Unresolved(format!(
-            "the remote has accepted this command, but an earlier push from this store could not \
-             be ruled out ({})",
-            link.last_error
-        ))),
-        hint: "run this command again to learn whether what it did still stands".to_owned(),
-    }
+    Error::Unresolved(format!(
+        "an earlier push from this store could not be ruled out ({})",
+        link.last_error
+    ))
 }
 
 fn refused_standing(link: &Link<'_>) -> Error {
     Error::WithHint {
         source: Box::new(Error::RemoteRefused(format!(
-            "the remote has accepted this command, but refuses bead's update of {} to rule out \
-             an earlier push from this store: {}",
+            "the remote refuses bead's update of {} to rule out an earlier push from this store: {}",
             link.ref_name, link.last_error
         ))),
-        hint: "report the refusal to a human; once the remote allows updates, run this command \
-               again to learn whether what it did still stands"
-            .to_owned(),
+        hint: "report the refusal to a human".to_owned(),
     }
 }
 
