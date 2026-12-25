@@ -318,3 +318,124 @@ fn personal_watch_suppresses_preexisting_escalations_when_participation_begins_o
         "joining participation must not emit bogus blocker->blocker escalate: {after_reply:?}"
     );
 }
+
+fn ended_participation_fixture(
+    replica: crate::id::ReplicaId,
+    caller: &BoardCaller,
+    now: u64,
+) -> (EventId, EventId, EventId, Vec<BoardEvent>, BoardWatchState) {
+    let (root, bob_reply, ret_bob) = (ev_id(now, 1), ev_id(now, 2), ev_id(now, 3));
+    let mut events = vec![
+        open_ev(root, (replica, "alice"), vec![], "ops", "root", "fyi", &[]),
+        msg_ev(
+            bob_reply,
+            (replica, "bob"),
+            vec![root],
+            root,
+            "joined",
+            None,
+            MessageAwaitDelta::default(),
+        ),
+    ];
+    let mut state = seed_mine_state(&replay_slice(replica, &events), caller, now);
+    assert_eq!(
+        step_monotonic(&replay_slice(replica, &events), caller, &mut state, now).len(),
+        1
+    );
+    events.push(retract_op(
+        ret_bob,
+        (replica, "bob"),
+        bob_reply,
+        bob_reply,
+        RetractState::Retracted,
+    ));
+    assert_eq!(
+        step_monotonic(&replay_slice(replica, &events), caller, &mut state, now).len(),
+        1
+    );
+    (root, bob_reply, ret_bob, events, state)
+}
+
+#[test]
+fn partial_stale_escalation_batch_preserves_valid_receipts_and_redelivers_replaced_head() {
+    let caller = BoardCaller::by_handle("bob").unwrap();
+    let replica = rep("86868686");
+    let now = 1_750_000_000_000;
+    let (root, bob_reply, ret_bob, base_events, persisted) =
+        ended_participation_fixture(replica, &caller, now);
+
+    // Test both when the replaced head is the higher winner (`esc_b`) and when the unchanged head
+    // is the winner (`esc_b`).
+    let (esc_a, esc_b) = (ev_id(now + 10, 10), ev_id(now + 20, 20));
+    for (unchanged, replaced) in [(esc_a, esc_b), (esc_b, esc_a)] {
+        let mut disk_state = roundtrip_watch_state(&caller, persisted.clone());
+        let mut events = base_events.clone();
+        events.extend([
+            escalate_op(esc_a, replica, ret_bob, root, "blocker"),
+            escalate_op(esc_b, replica, ret_bob, root, "blocker"),
+        ]);
+        let old_proj = replay_slice(replica, &events);
+        let batch = collect_board_events(
+            &CollectBoardInput {
+                alias: "main",
+                prefix: "msg",
+                projection: &old_proj,
+                caller: &caller,
+                current_project: None,
+                filter: &WaitFilter::InboxMine,
+                stream_mode: StreamMode::Stream,
+            },
+            &disk_state,
+            || Ok::<_, ()>(()),
+        )
+        .unwrap();
+        assert!(batch.events.is_empty());
+
+        // Replace `replaced` under the same EventId before monotonic disk persistence.
+        if let Some(ev) = events.iter_mut().find(|ev| ev.id == replaced) {
+            *ev = escalate_op(replaced, replica, ret_bob, root, "decision");
+        }
+        let fresh_proj = replay_slice(replica, &events);
+        apply_watch_advances_monotonic(
+            &mut disk_state,
+            &fresh_proj,
+            &caller,
+            &batch.silent_advances,
+            now,
+        );
+        disk_state = roundtrip_watch_state(&caller, disk_state);
+        assert!(
+            disk_state.watched_threads[&root]
+                .delivered_escalate_ops
+                .contains_key(&unchanged)
+        );
+        assert!(
+            !disk_state.watched_threads[&root]
+                .delivered_escalate_ops
+                .contains_key(&replaced)
+        );
+
+        // Restart watch after participation resumes: only the replaced head surfaces.
+        events.push(retract_op(
+            ev_id(now + 100, 1),
+            (replica, "bob"),
+            ret_bob,
+            bob_reply,
+            RetractState::Active,
+        ));
+        let resumed = step_monotonic(
+            &replay_slice(replica, &events),
+            &caller,
+            &mut disk_state,
+            now,
+        );
+        let escalated_uids: Vec<EventId> = resumed
+            .iter()
+            .filter_map(|ev| match ev.payload {
+                WatchEventPayload::Escalate { op_uid, .. } => op_uid,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(escalated_uids, vec![replaced], "{resumed:?}");
+    }
+}
