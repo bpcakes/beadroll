@@ -6,7 +6,8 @@ use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Sandbox, built_bead, json};
 
 use super::{
-    Acceptance, Judged, Receipt, RecognizedRetry, Settlement, SignatureMatch, judge, settle,
+    Acceptance, Judged, Receipt, RecognizedRetry, Settlement, SignatureMatch, depends_on_order,
+    judge, settle,
 };
 use crate::testing::{command_request, settings_in, store, workspace};
 use crate::tx::Deferred;
@@ -172,13 +173,14 @@ fn a_receipt_that_is_gone_is_ignored_and_another_matches_by_its_whole_text() {
 }
 
 #[test]
-fn an_outdated_receipt_cannot_answer_and_a_repeated_command_forgets_no_accepted_one() {
-    use Acceptance::{Accepted, Outdated, Unaccepted, Unordered};
+fn a_receipt_answers_only_if_every_other_accepted_one_is_known_to_be_older() {
+    use Acceptance::{Accepted, Outdated, Unaccepted};
     use SignatureMatch::{Matches, Other};
-    let judged = |receipts: &[(SignatureMatch, Acceptance)]| {
+    let numbered = |receipts: &[(SignatureMatch, Acceptance)]| -> Vec<_> {
         let numbered = receipts.iter().zip(1..);
-        judge(numbered.map(|(&(m, a), n)| (n, m, a)).collect())
+        numbered.map(|(&(m, a), n)| (n, m, a)).collect()
     };
+    let judged = |receipts: &[(SignatureMatch, Acceptance)]| judge(numbered(receipts));
     let new = |obsolete, superseded| Judged::New {
         obsolete,
         superseded,
@@ -198,29 +200,41 @@ fn an_outdated_receipt_cannot_answer_and_a_repeated_command_forgets_no_accepted_
         judged(&[(Other, Outdated), (Matches, Accepted), (Other, Unaccepted)]),
         repeats(2, vec![1, 3])
     );
-    assert_eq!(
-        judged(&[(Other, Accepted), (Matches, Accepted)]),
-        repeats(2, vec![]),
-        "neither knew of the other"
-    );
+    for neither_knew_of_the_other in [
+        [(Other, Accepted), (Matches, Accepted)],
+        [(Matches, Accepted), (Other, Accepted)],
+    ] {
+        assert_eq!(judged(&neither_knew_of_the_other), Judged::Unordered);
+    }
     assert_eq!(
         judged(&[(Matches, Accepted), (Matches, Accepted)]),
-        repeats(2, vec![])
-    );
-    assert_eq!(
-        judged(&[(Matches, Unordered), (Other, Unordered)]),
-        Judged::Unordered
-    );
-    assert_eq!(
-        judged(&[(Matches, Unordered), (Matches, Unordered)]),
         repeats(2, vec![]),
         "whichever came last, it was this command"
     );
     assert_eq!(
-        judged(&[(Matches, Outdated), (Other, Unordered), (Other, Unordered)]),
+        judged(&[(Matches, Outdated), (Other, Accepted), (Other, Accepted)]),
         new(vec![1], vec![2, 3]),
         "whichever came last, this command did not"
     );
+
+    for (receipts, depends) in [
+        (&[(Matches, Accepted)][..], false),
+        (&[(Matches, Accepted), (Other, Unaccepted)], false),
+        (&[(Other, Accepted), (Other, Accepted)], false),
+        (
+            &[(Matches, Unaccepted), (Other, Accepted), (Other, Accepted)],
+            false,
+        ),
+        (&[(Matches, Accepted), (Other, Accepted)], true),
+        (&[(Matches, Accepted), (Matches, Accepted)], true),
+    ] {
+        assert_eq!(
+            depends_on_order(&numbered(receipts)),
+            depends,
+            "{}",
+            receipts.len()
+        );
+    }
 }
 
 /// By their names, the claim came last of all.
@@ -349,6 +363,48 @@ fn no_receipt_is_recognized_while_an_event_is_missing_that_may_tell_of_a_later_o
         superseded.retire().unwrap();
         assert_eq!(store.receipts(), (false, false), "{name}");
     }
+}
+
+#[test]
+fn neither_of_two_accepted_commands_is_recognized_if_the_later_did_not_know_of_the_earlier() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "receipt-apart", "");
+    store.between(&made(BETWEEN, "comment", &[]));
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[BETWEEN])).unwrap();
+    for repeated in [&store.release.2, &store.claim.2] {
+        let Err(error) = store.repeat(repeated) else {
+            panic!("nothing tells whether it came last: {repeated}");
+        };
+        assert_eq!(error.code(), Code::Unresolved, "{error}");
+        assert!(!error.to_string().contains("damaged"), "{error}");
+        assert_eq!(store.receipts(), (true, true));
+    }
+}
+
+#[test]
+fn a_command_that_repeats_no_accepted_one_does_not_read_in_which_order_they_were_made() {
+    let sandbox = Sandbox::new(built_bead());
+    let faults = "journal.read-attempt@always=errno(EIO)";
+    let store = Unanswered::new(&sandbox, "receipt-unasked", faults);
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    assert_eq!(
+        store.repeat(&store.release.2).err().unwrap().code(),
+        Code::Io
+    );
+    let settled = store.repeat("another command").unwrap();
+    let Settlement::New {
+        obsolete,
+        superseded,
+    } = settled
+    else {
+        panic!("it repeats neither");
+    };
+    obsolete.retire().unwrap();
+    assert_eq!(store.receipts(), (true, true), "it has not succeeded yet");
+    superseded.retire().unwrap();
+    assert_eq!(store.receipts(), (false, false));
 }
 
 #[test]

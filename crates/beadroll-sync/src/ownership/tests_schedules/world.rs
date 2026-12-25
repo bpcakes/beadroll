@@ -108,6 +108,8 @@ pub(super) struct Attempt {
     pub(super) event: Value,
     pub(super) actor: usize,
     pub(super) request: Request,
+    /// Whether its command could not read all that its store held.
+    pub(super) unread: bool,
 }
 
 /// What a store holds, or a published version: of each machine's journal the first so many
@@ -218,6 +220,8 @@ pub(super) struct World {
     pub(super) faults: bool,
     /// What becomes of a push when no fault meets it.
     pub(super) pushes: Pushes,
+    /// Whether a command cannot read an attempt that its actor was not told of.
+    pub(super) overlooks: bool,
     pub(super) killed: bool,
     pub(super) trace: Vec<String>,
     pub(super) fired: BTreeMap<&'static str, u64>,
@@ -275,6 +279,7 @@ impl World {
             undone,
             faults: true,
             pushes: Pushes::Judged,
+            overlooks: false,
             killed: false,
             trace: Vec::new(),
             fired: BTreeMap::new(),
@@ -353,12 +358,16 @@ impl World {
         journal
     }
 
-    /// An event by `actor` on all that its store holds.
-    pub(super) fn event(&mut self, actor: usize, op: &str, data: Object) -> (EventId, Value) {
-        let machine = ACTORS[actor];
-        let tree = self.stores[machine].tree.clone();
-        let writer = replica(machine).to_string();
-        let causes = self.replay(&tree).causes_for(&writer).ids;
+    /// An event by `actor` on what it could read of its store.
+    pub(super) fn event(
+        &mut self,
+        actor: usize,
+        tree: &Tree,
+        op: &str,
+        data: Object,
+    ) -> (EventId, Value) {
+        let writer = replica(ACTORS[actor]).to_string();
+        let causes = self.replay(tree).causes_for(&writer).ids;
         let deps: Vec<String> = causes.iter().map(ToString::to_string).collect();
         self.minted += 1;
         // The clock of a machine may go back.
@@ -442,6 +451,10 @@ impl World {
             self.breaks(Property::AcceptedOnce, why);
         }
         self.end_before(actor, attempt);
+        // One made without knowing another may be at odds with it, and so may those after it.
+        if after.attempts.iter().any(|id| self.attempts[id].unread) {
+            return;
+        }
         let standing = self.claim_in(after).map(|(claim, _)| claim);
         let expected = (request.verb != Verb::Release).then_some(attempt);
         let projection = self.replay(after);

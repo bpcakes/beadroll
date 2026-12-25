@@ -12,7 +12,7 @@ use super::super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::world::{ACTORS, Attempt, Lock, Property, Request, Shared, Tree, Undone, Verb, World};
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
-use crate::receipts::{Acceptance, Judged, Order, SignatureMatch, judge};
+use crate::receipts::{Acceptance, Judged, Order, SignatureMatch, depends_on_order, judge};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -120,7 +120,11 @@ impl Simulated {
     }
 
     fn change(&self, world: &mut World) -> Result<(Answer, Change), Refusal> {
-        let tree = world.stores[self.store].tree.clone();
+        let mut tree = world.stores[self.store].tree.clone();
+        let mut untold = world.unanswered[self.actor].iter().rev();
+        let untold = untold.find(|id| tree.attempts.contains(id)).copied();
+        let unread = untold.filter(|_| world.overlooks || world.fault("unread-attempt", 4));
+        tree.attempts.retain(|id| Some(*id) != unread);
         if tree.journals[0] == 0 {
             return Err(Refusal::NoTracker);
         }
@@ -140,12 +144,13 @@ impl Simulated {
             }
             (Verb::Release, _) => return Err(Refusal::NotOwner),
         };
-        let (id, event) = world.event(self.actor, op, data);
+        let (id, event) = world.event(self.actor, &tree, op, data);
         let attempt = Attempt {
             made: world.attempts.len(),
             event,
             actor: self.actor,
             request: self.request,
+            unread: unread.is_some(),
         };
         world.attempts.insert(id, attempt);
         Ok((Answer::Changed(id), Change::Ownership(id)))
@@ -233,28 +238,40 @@ impl Effects for Simulated {
             let unsettled = store.pending.contains(receipt) && !merged.accepted.contains(receipt);
             world.attempts[receipt].actor == self.actor && !unsettled
         });
-        let settled: Vec<EventId> = settled.copied().collect();
-        let on_record = |receipt: &&EventId| readable.attempts.contains(receipt);
-        let accepted: BTreeSet<EventId> = settled.iter().filter(on_record).copied().collect();
-        let garbled = accepted.len() > 1 && world.fault("garbled-attempt", 4);
-        if garbled {
-            let which = world.tape.below(readable.attempts.len());
-            let which = readable.attempts.iter().nth(which).copied();
-            readable.attempts.retain(|attempt| Some(*attempt) != which);
-        }
-        let order = Order::of(world.journal(&readable).settled_view(), &accepted);
-        let read = settled.into_iter().map(|receipt| {
-            let matched = match world.attempts[&receipt].request == self.request {
+        let settled = settled.map(|receipt| {
+            let matched = match world.attempts[receipt].request == self.request {
                 true => SignatureMatch::Matches,
                 false => SignatureMatch::Other,
             };
-            let acceptance = match accepted.contains(&receipt) {
-                true => order.acceptance(receipt),
+            let acceptance = match store.tree.attempts.contains(receipt) {
+                true => Acceptance::Accepted,
                 false => Acceptance::Unaccepted,
             };
-            (receipt, matched, acceptance)
+            (*receipt, matched, acceptance)
         });
-        let judged = judge(read.collect());
+        let mut settled: Vec<(EventId, SignatureMatch, Acceptance)> = settled.collect();
+        // Whether anything happened that may leave their order unknown.
+        let mut excused = false;
+        if depends_on_order(&settled) {
+            let on_record = settled
+                .iter()
+                .filter(|found| found.2 == Acceptance::Accepted);
+            let accepted: BTreeSet<EventId> = on_record.map(|found| found.0).collect();
+            let garbled = world.fault("garbled-attempt", 4);
+            if garbled {
+                let which = world.tape.below(readable.attempts.len());
+                let which = readable.attempts.iter().nth(which).copied();
+                readable.attempts.retain(|attempt| Some(*attempt) != which);
+            }
+            excused = garbled || accepted.iter().any(|id| world.attempts[id].unread);
+            let order = Order::of(world.journal(&readable).settled_view(), &accepted);
+            for (receipt, _, acceptance) in &mut settled {
+                if accepted.contains(receipt) {
+                    *acceptance = order.acceptance(*receipt);
+                }
+            }
+        }
+        let judged = judge(settled);
         drop(world);
         match judged {
             Judged::Recognized { accepted, obsolete } => {
@@ -269,7 +286,7 @@ impl Effects for Simulated {
             }),
             Judged::Unordered => {
                 let error = Error::InvalidAcceptedAttempt("simulated".to_owned());
-                Err(match garbled {
+                Err(match excused {
                     true => self.gives(error),
                     false => error,
                 })
@@ -359,8 +376,9 @@ impl Effects for Simulated {
             Change::Comment => {}
         }
         let data = Object::from_iter([("text".into(), "simulated".into())]);
-        let (_, event) = self.shared.borrow_mut().event(actor, "comment", data);
         let store = self.store;
+        let tree = self.shared.borrow().stores[store].tree.clone();
+        let (_, event) = (self.shared.borrow_mut()).event(actor, &tree, "comment", data);
         self.turn("append a comment").await;
         if self.shared.borrow_mut().fault("failed-write", 80) {
             return Err(self.fails("append a comment"));

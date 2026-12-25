@@ -188,6 +188,43 @@ fn a_release_is_not_known_again_while_a_claim_made_since_cannot_be_read() {
 }
 
 #[test]
+fn a_release_is_not_known_again_if_a_claim_made_since_could_not_read_it() {
+    let pair = claimed_target("overlooked", crate::this_build);
+    let PublishedPair { a, b, key, .. } = pair;
+    let release = ["release", key.as_str(), "--json"];
+    crash_after_confirm(a.cmd(release));
+    let overlooks = "journal.read-attempt@always=errno(EIO);ownership.after-confirm=exit(97)";
+    let claim = a.cmd(["claim", &key]).failpoints(overlooks).run();
+    claim.assert_exit(97);
+
+    let repeated = a.cmd(release).run();
+    repeated.assert_exit(1).assert_error_code("UNRESOLVED");
+    assert!(repeated.stderr.contains("runs anew"), "{}", repeated.stderr);
+    assert!(a.show(&key).get("claim").is_some());
+    assert_eq!(pending_receipts(&a).len(), 2);
+
+    a.bead(["comments", "add", &key, "whichever came last"]);
+    a.cmd(release).run().assert_ok();
+    assert_released(&a, &b, &key);
+    assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_new_command_succeeds_though_the_order_of_unanswered_ones_cannot_be_read() {
+    let pair = claimed_target("unasked", crate::this_build);
+    let PublishedPair { a, b, key, .. } = pair;
+    crash_after_confirm(a.cmd(["release", &key]));
+    crash_after_confirm(a.cmd(["claim", &key]));
+    a.show(&key);
+
+    let unread = "journal.read-attempt@nth(1)=errno(EIO)";
+    let release = a.cmd(["release", &key, "--reason", "another command"]);
+    release.failpoints(unread).run().assert_ok();
+    assert_released(&a, &b, &key);
+    assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
+}
+
+#[test]
 fn a_command_that_dies_after_its_acceptance_is_answered_for_when_it_is_repeated() {
     let pair = claimed_target("untold", crate::this_build);
     let PublishedPair { a, b, key, .. } = pair;

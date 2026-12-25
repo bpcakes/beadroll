@@ -68,8 +68,6 @@ pub(crate) enum Acceptance {
     Accepted,
     /// Accepted, and so was an attempt that its actor made later.
     Outdated,
-    /// Accepted, but what would tell of a later attempt may be missing.
-    Unordered,
 }
 
 impl Acceptance {
@@ -95,11 +93,11 @@ fn attempt_id(receipt: &Path) -> Option<EventId> {
 }
 
 /// In which order an actor made its accepted attempts. Their names do not tell, since a clock may
-/// go back, but each one's causes hold all that its store knew.
+/// go back, but each one's causes hold all that its store could read then.
 pub(crate) struct Order {
-    /// Those made before another of them.
+    /// Those known to have been made before another of them.
     outdated: BTreeSet<EventId>,
-    /// An event without trustworthy causes, which may hide that another was.
+    /// An event without trustworthy causes, which may be why another is not known to be.
     gap: Option<EventId>,
 }
 
@@ -133,8 +131,6 @@ impl Order {
     pub(crate) fn acceptance(&self, accepted: EventId) -> Acceptance {
         if self.outdated.contains(&accepted) {
             Acceptance::Outdated
-        } else if self.gap.is_some() {
-            Acceptance::Unordered
         } else {
             Acceptance::Accepted
         }
@@ -335,7 +331,7 @@ pub(crate) fn settle(
         }
     }
     let mut gap = None;
-    if accepted.len() > 1 {
+    if depends_on_order(&settled) {
         let mut journal = deferred.hold_any(Journal::new());
         load_journal_strict_into(ws, &mut journal)?;
         let order = Order::of(journal.settled_view(), &accepted);
@@ -375,10 +371,12 @@ pub(crate) fn settle(
 }
 
 fn unordered(gap: Option<EventId>) -> Error {
-    let hidden = gap.map_or(String::new(), |gap| format!(": event {gap}"));
+    let hidden = gap.map_or(String::new(), |gap| {
+        format!(" (event {gap} is missing or damaged)")
+    });
     let unknown = Error::InvalidAcceptedAttempt(format!(
-        "this command was accepted before, but another one may have been accepted since, and what \
-         would tell is missing or damaged{hidden}"
+        "this command was accepted before, but so was another one, and nothing tells which came \
+         last{hidden}"
     ));
     Error::WithHint {
         source: Box::new(unknown),
@@ -398,30 +396,35 @@ pub(crate) enum Judged<N> {
         /// Obsolete once the command has succeeded.
         superseded: Vec<N>,
     },
-    /// It repeats one that another command may have come after.
+    /// It repeats one, but is not known to have come after another.
     Unordered,
+}
+
+/// Whether it matters in which order the accepted attempts were made. A command that repeats none
+/// of them is new, whichever came last.
+pub(crate) fn depends_on_order<N>(settled: &[(N, SignatureMatch, Acceptance)]) -> bool {
+    let mut accepted = settled
+        .iter()
+        .filter(|(_, _, acceptance)| *acceptance == Acceptance::Accepted);
+    let repeated = |(_, matched, _): &_| *matched == SignatureMatch::Matches;
+    accepted.clone().count() > 1 && accepted.any(repeated)
 }
 
 /// Judges receipts that have no pending attempt any more, given in the order of their names.
 pub(crate) fn judge<N>(settled: Vec<(N, SignatureMatch, Acceptance)>) -> Judged<N> {
     let mut recognized = None;
-    let mut other_may_be_last = false;
     let (mut unaccepted, mut obsolete, mut superseded) = (Vec::new(), Vec::new(), Vec::new());
     for (receipt, matched, acceptance) in settled {
         match (acceptance, matched) {
             (Acceptance::Unaccepted, _) => unaccepted.push(receipt),
             (Acceptance::Outdated, _) => obsolete.push(receipt),
             // If several match, and none is known to be the last, their names decide.
-            (_, SignatureMatch::Matches) => recognized = Some(receipt),
-            (_, SignatureMatch::Other) => {
-                other_may_be_last |= acceptance == Acceptance::Unordered;
-                superseded.push(receipt);
-            }
+            (Acceptance::Accepted, SignatureMatch::Matches) => recognized = Some(receipt),
+            (Acceptance::Accepted, SignatureMatch::Other) => superseded.push(receipt),
         }
     }
     match recognized {
-        Some(_) if other_may_be_last => Judged::Unordered,
-        // It only repeats an answer. Another that was accepted beside it is still owed its own.
+        Some(_) if !superseded.is_empty() => Judged::Unordered,
         Some(accepted) => {
             obsolete.append(&mut unaccepted);
             Judged::Recognized { accepted, obsolete }

@@ -185,6 +185,17 @@ fn die_twice(shared: &Shared) {
     }
 }
 
+/// Leaves an actor with two accepted attempts that it was not told of, of which the later was made
+/// without knowing of the earlier.
+fn overlook(shared: &Shared) {
+    let actor = shared.borrow_mut().tape.below(ACTORS.len());
+    drop(sent(shared, actor, COMMANDS, Verb::Claim, Pushes::Judged));
+    shared.borrow_mut().overlooks = true;
+    let id = COMMANDS + 1;
+    drop(sent(shared, actor, id, Verb::Takeover, Pushes::Judged));
+    shared.borrow_mut().overlooks = false;
+}
+
 /// A command waits, not having heard that its attempt was accepted, while another of the same
 /// store dies with its push still on its way.
 fn overlap(shared: &Shared, running: &mut BTreeMap<usize, Command>) {
@@ -199,6 +210,7 @@ fn begin(shared: &Shared, running: &mut BTreeMap<usize, Command>) {
     let start = shared.borrow_mut().tape.below(24);
     shared.borrow_mut().faults = false;
     match start {
+        19 => overlook(shared),
         20..=22 => die_twice(shared),
         23 => overlap(shared, running),
         _ => {}
