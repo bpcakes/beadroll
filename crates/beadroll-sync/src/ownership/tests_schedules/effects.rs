@@ -84,7 +84,7 @@ pub(super) struct Simulated {
     failed: Option<Error>,
     /// How many versions had been sent by the time of that fetch, by anyone.
     sent_before: usize,
-    /// What there was in the store when it made sure that its answer stands.
+    /// What there was in the store when this round made sure that its answer stands.
     beside: Beside,
     /// Whether what was published could not be noted.
     unnoted: bool,
@@ -221,6 +221,7 @@ impl Effects for Simulated {
         self.rounds += 1;
         self.check_rounds();
         self.failed = None;
+        self.beside = Beside::Nothing;
         Ok(self.fetch_tip().await?.map(faults::commit_oid))
     }
 
