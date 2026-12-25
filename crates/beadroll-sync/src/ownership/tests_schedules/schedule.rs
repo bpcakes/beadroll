@@ -185,6 +185,31 @@ fn die_twice(shared: &Shared) {
     }
 }
 
+/// An actor that was told neither of its claim nor of its release writes something else, and then
+/// asks for the claim again.
+fn go_on(shared: &Shared) {
+    let actor = shared.borrow_mut().tape.below(ACTORS.len());
+    drop(sent(shared, actor, COMMANDS, Verb::Claim, Pushes::Judged));
+    let id = COMMANDS + 1;
+    drop(sent(shared, actor, id, Verb::Release, Pushes::Judged));
+    let by_name = |verb| {
+        let wording = Wording::ByName;
+        Kind::Ownership(Request { verb, wording })
+    };
+    let comments = match shared.borrow_mut().tape.once_in(2) {
+        true => Kind::Offline,
+        false => by_name(Verb::Comment),
+    };
+    shared.borrow_mut().faults = true;
+    for (id, kind) in [(id + 1, comments), (id + 2, by_name(Verb::Claim))] {
+        let asking = command(Rc::clone(shared), actor, id, kind);
+        finish(
+            shared,
+            BTreeMap::from([(actor, Box::pin(asking) as Command)]),
+        );
+    }
+}
+
 /// Leaves an actor with two accepted attempts that it was not told of, of which the later was made
 /// without knowing of the earlier.
 fn overlook(shared: &Shared) {
@@ -210,6 +235,7 @@ fn begin(shared: &Shared, running: &mut BTreeMap<usize, Command>) {
     let start = shared.borrow_mut().tape.below(24);
     shared.borrow_mut().faults = false;
     match start {
+        17 | 18 => go_on(shared),
         19 => overlook(shared),
         20..=22 => die_twice(shared),
         23 => overlap(shared, running),
@@ -286,7 +312,7 @@ fn settle(shared: &Shared) {
         }
         world.say("settling".to_owned());
     }
-    let mut id = COMMANDS + 3;
+    let mut id = COMMANDS + 4;
     let mut alone = |actor: usize, kind: Kind| {
         let command = command(Rc::clone(shared), actor, id, kind);
         finish(

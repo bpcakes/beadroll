@@ -9,15 +9,18 @@ use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_git::IoError;
 use beadroll_store::{
-    Actor, Workspace, ensure_pending_writable, json_text, layout, load_journal_strict_into,
-    receipt_files, remove,
+    Actor, Workspace, json_text, layout, load_journal_strict_into, receipt_files, remove,
 };
 
 mod order;
+mod retire;
 
 use crate::error::Error;
 use crate::tx::Deferred;
 pub(crate) use order::Order;
+pub(crate) use retire::{ReceiptFiles, actor_receipts};
+#[cfg(test)]
+pub(crate) use retire::{Step, remove_each, retire_together};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SignatureMatch {
@@ -93,15 +96,6 @@ fn is_there(path: &Path) -> Result<bool, Error> {
 
 fn attempt_id(receipt: &Path) -> Option<EventId> {
     EventId::parse(receipt.file_stem()?.to_str()?)
-}
-
-#[derive(Default)]
-pub(crate) struct ReceiptFiles(Vec<PathBuf>);
-
-impl ReceiptFiles {
-    pub(crate) fn retire(self) -> Result<(), Error> {
-        forget(&self.0)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,9 +241,9 @@ impl RecognizedRetry {
     }
 
     #[cfg(test)]
-    pub(crate) fn finish(self) -> Result<Accepted, Error> {
+    pub(crate) fn finish(self, ws: &Workspace, actor: &Actor) -> Result<Accepted, Error> {
         let (accepted, obsolete) = self.read()?;
-        obsolete.retire()?;
+        obsolete.retire(ws, actor)?;
         Ok(accepted)
     }
 }
@@ -271,13 +265,13 @@ pub(crate) fn settle(
     confirmed_pending: &[PathBuf],
     deferred: &Deferred,
 ) -> Result<Settlement, Error> {
-    let mut obsolete = ReceiptFiles::default();
+    let mut obsolete = Vec::new();
     let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
     let mut settled = Vec::new();
     let mut accepted = BTreeSet::new();
     for path in receipt_files(ws)? {
         match Receipt::read(actor, &path, signature, confirmed_pending)? {
-            Receipt::Malformed => obsolete.0.push(path),
+            Receipt::Malformed => obsolete.push(path),
             Receipt::Gone | Receipt::Foreign | Receipt::Pending => {}
             Receipt::Settled(matched) => {
                 let acceptance = Acceptance::read(&claims, &path)?;
@@ -305,23 +299,23 @@ pub(crate) fn settle(
             accepted,
             obsolete: unaccepted,
         } => {
-            obsolete.0.extend(unaccepted);
+            obsolete.extend(unaccepted);
             let name = accepted.with_extension("json");
             let attempt = claims.join(name.file_name().unwrap_or_default());
             Ok(Settlement::Accepted(RecognizedRetry {
                 accepted,
                 attempt,
-                obsolete,
+                obsolete: ReceiptFiles::obsolete(obsolete),
             }))
         }
         Judged::New {
             obsolete: outdated,
             superseded,
         } => {
-            obsolete.0.extend(outdated);
+            obsolete.extend(outdated);
             Ok(Settlement::New {
-                obsolete,
-                superseded: ReceiptFiles(superseded),
+                obsolete: ReceiptFiles::obsolete(obsolete),
+                superseded: ReceiptFiles::superseded(superseded),
             })
         }
         Judged::Unordered => Err(unordered(gap)),
@@ -399,37 +393,6 @@ pub(crate) fn judge<N>(settled: Vec<(N, SignatureMatch, Acceptance)>) -> Judged<
             }
         }
     }
-}
-
-fn forget(receipts: &[PathBuf]) -> Result<(), Error> {
-    receipts.iter().try_for_each(|receipt| remove(receipt))?;
-    Ok(())
-}
-
-pub(crate) fn matching_actor_receipts(
-    ws: &Workspace,
-    actor: &Value,
-) -> Result<Vec<PathBuf>, Error> {
-    let mut matched = Vec::new();
-    for receipt in receipt_files(ws)? {
-        let Ok(data) = std::fs::read(&receipt) else {
-            continue;
-        };
-        let Ok(Value::Object(recorded)) = json_text(&data) else {
-            continue;
-        };
-        if recorded.get("actor") == Some(actor) {
-            matched.push(receipt);
-        }
-    }
-    if !matched.is_empty() {
-        ensure_pending_writable(ws)?;
-    }
-    Ok(matched)
-}
-
-pub(crate) fn retire_actor_receipts(receipts: &[PathBuf]) -> Result<(), Error> {
-    forget(receipts)
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use beadroll_store::{
 use super::deferred::{Kept, with_lock_keeping};
 use super::{Spent, Tx};
 use crate::error::{Error, OWN_CHAIN};
-use crate::receipts::{matching_actor_receipts, retire_actor_receipts};
+use crate::receipts::actor_receipts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriteResult {
@@ -76,10 +76,10 @@ fn written<T, E: From<Error>>(
         }
         let (mut prepared, retained) = tx.prepare(deferred);
         if prepared.has_writes() {
-            let receipts = matching_actor_receipts(ws, &actor.value)?;
+            let receipts = actor_receipts(ws, actor)?;
             prepared.write_local(ws)?;
             ws.set_wrote(PublicationState::Unpublished);
-            retire_actor_receipts(&receipts)?;
+            receipts.retire(ws, actor)?;
         }
         out.keep(retained);
         Ok(result)

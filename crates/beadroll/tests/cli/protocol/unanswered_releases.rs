@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Invocation, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, executable,
-    files_ending, sync_in_order, wait_until, within,
+    Gate, Invocation, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, files_ending,
+    sync_in_order, wait_until, within,
 };
 
 use crate::fixtures::{
@@ -342,56 +342,6 @@ fn a_closing_update_whose_answer_was_lost_publishes_nothing_written_meanwhile() 
 }
 
 #[test]
-fn a_repeated_claim_whose_standing_fence_fails_says_the_claim_stands() {
-    let (sandbox, a) = crate::this_build_tracker("standing-fence");
-    let [key, other] = ["claimed before crash", "other pending"].map(|title| a.create(title));
-    crash_after_confirm(a.cmd(["claim", &key]));
-    crash_before_push(claim_by(&a, &other, Some("t-2")));
-
-    let uncertain = a
-        .cmd(["claim", &key, "--json"])
-        .failpoints("push.reply=fail-reply")
-        .run();
-    uncertain.assert_exit(1).assert_error_code("UNRESOLVED");
-    assert!(
-        uncertain
-            .stderr
-            .contains("the remote accepted this, so it stands"),
-        "{}",
-        uncertain.stderr
-    );
-    assert!(
-        !uncertain.stderr.contains("counts for nothing"),
-        "{}",
-        uncertain.stderr
-    );
-    assert_eq!(pending_receipts(&a).len(), 2);
-
-    let hook = sandbox.origin().join("hooks").join("pre-receive");
-    executable(&hook, "#!/bin/sh\nexit 1\n");
-    let refused = a.cmd(["claim", &key, "--json"]).run();
-    std::fs::remove_file(&hook).unwrap();
-    refused.assert_exit(1).assert_error_code("REMOTE_REFUSED");
-    assert!(
-        refused
-            .stderr
-            .contains("the remote accepted this, so it stands"),
-        "{}",
-        refused.stderr
-    );
-    assert!(
-        !refused.stderr.contains("retrying will not help"),
-        "{}",
-        refused.stderr
-    );
-    assert_eq!(pending_receipts(&a).len(), 2);
-
-    a.run_json(["claim", &key]).assert_ok();
-    assert!(a.show(&key).get("claim").is_some());
-    assert_eq!(pending_receipts(&a).len(), 1, "only the other thread's");
-}
-
-#[test]
 fn a_claim_that_finds_nothing_to_do_outlives_a_release_whose_pending_file_is_damaged() {
     let names = ["damaged-a", "damaged-b"];
     let PublishedPair { sandbox, a, b, key } =
@@ -430,6 +380,29 @@ fn an_accepted_release_is_known_again_though_its_pending_file_is_damaged() {
         let before = pending_receipts(&a).len();
         a.run_json(["release", &key]).assert_ok();
         assert_eq!(before, 1, "synced first: {syncs_first}");
+        assert_released(&a, &b, &key);
+        assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
+        a.bead(["claim", &key]);
+    }
+}
+
+#[test]
+fn a_release_is_not_known_again_once_a_later_command_began_to_forget_it() {
+    let pair = claimed_target("forgotten", crate::this_build);
+    let PublishedPair { a, b, key, .. } = pair;
+    for at in 0..2 {
+        crash_after_confirm(a.cmd(["release", &key]));
+        let claim = a.cmd(["claim", &key]);
+        let claim = claim.failpoints("clock=offset(-1d);ownership.after-confirm=exit(97)");
+        claim.run().assert_exit(97);
+        let receipts = pending_receipts(&a);
+        assert_eq!(receipts.len(), 2);
+        let name = receipts[at].file_name().unwrap().to_str().unwrap();
+        let dies = format!("atomic-written:{name}=exit(97)");
+        let comment = a.cmd(["comments", "add", &key, "something else"]);
+        comment.failpoints(&dies).run().assert_exit(97);
+
+        a.bead(["release", &key]);
         assert_released(&a, &b, &key);
         assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
         a.bead(["claim", &key]);

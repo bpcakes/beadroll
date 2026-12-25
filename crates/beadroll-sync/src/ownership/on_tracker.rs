@@ -52,6 +52,22 @@ pub(super) struct OnTracker<'w, B> {
     pub(super) sent: Object,
 }
 
+impl<B> OnTracker<'_, B> {
+    /// A push that was sent may have landed, whatever then kept its answer away.
+    fn uncertain_once_sent(
+        &mut self,
+        published: Result<PushOutcome, PublishFailure>,
+    ) -> Result<PushOutcome, PublishFailure> {
+        match published {
+            Err(PublishFailure::AfterPushStarted(error)) if !error.interrupted() => {
+                self.link.last_error = error.to_string();
+                Ok(PushOutcome::Uncertain)
+            }
+            published => published,
+        }
+    }
+}
+
 impl<'w, T, E, B> Effects for OnTracker<'w, B>
 where
     B: FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
@@ -157,7 +173,7 @@ where
     }
 
     async fn retire(&mut self, _lock: &Held<'w>, receipts: ReceiptFiles) -> Result<(), Error> {
-        receipts.retire()
+        receipts.retire(self.ws, self.actor)
     }
 
     async fn sweep(&mut self, lock: &Held<'w>) -> Result<SweptPending, Error> {
@@ -169,7 +185,8 @@ where
     }
 
     async fn fence_off(&mut self, _lock: &Held<'w>, tip: &Oid) -> Result<PushOutcome, Error> {
-        Ok(self.link.publish_again(tip)?)
+        let published = self.link.publish_again(tip);
+        Ok(self.uncertain_once_sent(published)?)
     }
 
     async fn fence(
@@ -266,15 +283,11 @@ where
             Some(&lock.deferred),
         );
         match published {
-            Err(PublishFailure::AfterPushStarted(error)) if !error.interrupted() => {
-                self.link.last_error = error.to_string();
-                Ok(PushOutcome::Uncertain)
-            }
             Ok(PushOutcome::Ok) => {
                 self.ws.set_wrote(PublicationState::Published);
                 Ok(PushOutcome::Ok)
             }
-            published => published,
+            published => self.uncertain_once_sent(published),
         }
     }
 

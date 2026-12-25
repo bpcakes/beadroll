@@ -70,6 +70,8 @@ and apply them once upgraded.
   - `<ws>/pending/<id>.json` and `<id>.command`: pending attempt and command receipt. Receipts sign
     `{"actor": …, "args": …, "request": …}` with sorted keys, ASCII escapes, spaced separators, and
     no trailing newline (`parity::receipts` pins the bytes).
+    Several that go together are each rewritten first with `null` for `args` and `request`, which no
+    command signs, so that none left over answers for a later one.
   - `.beadroll.json` (in checkout): `indent=1` + `"\n"`, ASCII-escaped, preserving existing key
     order.
   - Disposable caches (`<ws>/projection`, `<ws>/projection-texts`, `<ws>/history`,

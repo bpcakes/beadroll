@@ -2,8 +2,6 @@
 
 use std::rc::Rc;
 
-use beadroll_core::id::EventId;
-
 use super::super::protocol::Effects;
 use super::effects::{Change, Simulated};
 use super::world::{Request, Shared, Verb, Wording};
@@ -21,6 +19,6 @@ pub(super) async fn write(shared: &Shared, actor: usize, id: usize) -> Result<()
         return Err(on.nothing_published());
     }
     on.append(&lock, &mut Change::Comment).await?;
-    let own: Vec<EventId> = on.receipts();
+    let own = on.together(on.receipts());
     on.retire(&lock, own).await
 }

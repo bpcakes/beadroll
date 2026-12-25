@@ -135,8 +135,7 @@ impl Simulated {
         });
         let kept: Vec<EventId> = mine.copied().collect();
         let pending = named.is_some_and(|attempt| store.pending.contains(&attempt));
-        let outdated = &world.outdated[self.actor];
-        let still_known = named.is_some_and(|attempt| outdated.contains(&attempt));
+        let still_known = named.is_some() && named == world.latest_accepted(self.actor);
         drop(world);
         if named != owed && !(owed.is_none() && still_known) {
             let why = format!("answers with {named:?}, but {owed:?} was accepted");
@@ -191,13 +190,22 @@ impl Simulated {
 
     fn check_failure(&self, error: &Error) {
         let pushed = |mode, outcome| self.pushed == Some(Push { mode, outcome });
+        // Whoever knows that the command was accepted has to say so.
+        let fence = match self.beside {
+            Beside::Nothing => "the fence",
+            Beside::Pending | Beside::Unpublished => "the standing fence",
+        };
         let caused = match error {
             Error::SyncConflict(_) => self.rounds == ROUNDS,
-            Error::RemoteRefused(what) if what == "the fence" || what == "the standing fence" => {
-                pushed(PublishMode::Fence, PushOutcome::Refused)
+            Error::RemoteRefused(what) if what == "the attempt" => {
+                pushed(PublishMode::IfChanged, PushOutcome::Refused)
             }
-            Error::RemoteRefused(_) => pushed(PublishMode::IfChanged, PushOutcome::Refused),
-            Error::Unresolved(_) => pushed(PublishMode::Fence, PushOutcome::Uncertain),
+            Error::RemoteRefused(what) => {
+                what == fence && pushed(PublishMode::Fence, PushOutcome::Refused)
+            }
+            Error::Unresolved(what) => {
+                what == fence && pushed(PublishMode::Fence, PushOutcome::Uncertain)
+            }
             error => self.failed.as_ref() == Some(error),
         };
         let mended = !matches!(error, Error::SyncRepoDamaged(_)) || self.rebuilt;

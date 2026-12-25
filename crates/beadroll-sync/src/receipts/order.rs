@@ -20,17 +20,15 @@ impl Order {
         for &id in accepted {
             walk.visit_from(id);
         }
-        // An event on a cycle cannot prove that another came before it, nor mark itself outdated.
         let mut waiting: Vec<EventId> = accepted
             .iter()
-            .filter(|id| !walk.cyclic.contains(id))
-            .flat_map(|id| walk.deps(*id))
+            .flat_map(|id| walk.trusted(*id))
             .copied()
             .collect();
         let mut seen = HashSet::new();
         while let Some(id) = waiting.pop() {
             if seen.insert(id) {
-                waiting.extend_from_slice(walk.deps(id));
+                waiting.extend_from_slice(walk.trusted(id));
             }
         }
         let outdated = accepted.iter().filter(|id| seen.contains(id));
@@ -78,8 +76,20 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Of an event with several records, nothing tells which of them names its causes.
     fn deps(&self, id: EventId) -> &'a [EventId] {
+        if self.journal.quarantined().contains_key(&id) {
+            return &[];
+        }
         self.journal.event(id).map_or(&[], |event| event.deps())
+    }
+
+    /// The causes of an event, unless it is on a cycle, where one of them has to be false.
+    fn trusted(&self, id: EventId) -> &'a [EventId] {
+        if self.cyclic.contains(&id) {
+            return &[];
+        }
+        self.deps(id)
     }
 
     fn discover(&mut self, id: EventId) {

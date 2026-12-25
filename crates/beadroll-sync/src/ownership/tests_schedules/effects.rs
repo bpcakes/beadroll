@@ -1,8 +1,7 @@
 mod checks;
 mod faults;
+mod receipts;
 mod steps;
-
-use std::collections::BTreeSet;
 
 use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
@@ -12,7 +11,7 @@ use super::super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::world::{ACTORS, Attempt, Lock, Property, Request, Shared, Tree, Undone, Verb, World};
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
-use crate::receipts::{Acceptance, Judged, Order, SignatureMatch, depends_on_order, judge};
+use crate::receipts::Step;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -43,7 +42,7 @@ pub(super) struct Merged {
 
 pub(super) struct Retry {
     accepted: EventId,
-    obsolete: Vec<EventId>,
+    obsolete: Vec<Step<EventId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +172,7 @@ impl Effects for Simulated {
     type Refusal = Refusal;
     type Attempt = EventId;
     type Events = EventId;
-    type Receipts = Vec<EventId>;
+    type Receipts = Vec<Step<EventId>>;
     type Retry = Retry;
     type Accepted = EventId;
 
@@ -203,11 +202,11 @@ impl Effects for Simulated {
     }
 
     fn unresolved(&self) -> Error {
-        Error::Unresolved("simulated".to_owned())
+        Error::Unresolved("the fence".to_owned())
     }
 
     fn unresolved_standing(&self) -> Error {
-        Error::Unresolved("simulated standing".to_owned())
+        Error::Unresolved("the standing fence".to_owned())
     }
 
     fn contended(&self) -> Error {
@@ -238,76 +237,7 @@ impl Effects for Simulated {
         _lock: &Lock,
         merged: &Self::Merged<'_>,
     ) -> Result<Settlement<Self>, Error> {
-        self.read("read receipts").await?;
-        let mut world = self.shared.borrow_mut();
-        let store = &world.stores[self.store];
-        let mut readable = store.tree.clone();
-        let settled = store.receipts.iter().filter(|receipt| {
-            let unsettled = store.pending.contains(receipt) && !merged.accepted.contains(receipt);
-            world.attempts[receipt].actor == self.actor && !unsettled
-        });
-        let settled = settled.map(|receipt| {
-            let matched = match world.attempts[receipt].request == self.request {
-                true => SignatureMatch::Matches,
-                false => SignatureMatch::Other,
-            };
-            let acceptance = match store.tree.attempts.contains(receipt) {
-                true => Acceptance::Accepted,
-                false => Acceptance::Unaccepted,
-            };
-            (*receipt, matched, acceptance)
-        });
-        let mut settled: Vec<(EventId, SignatureMatch, Acceptance)> = settled.collect();
-        // Whether anything happened that may leave their order unknown.
-        let mut excused = false;
-        if depends_on_order(&settled) {
-            let on_record = settled
-                .iter()
-                .filter(|found| found.2 == Acceptance::Accepted);
-            let accepted: BTreeSet<EventId> = on_record.map(|found| found.0).collect();
-            let garbled = world.fault("garbled-attempt", 4);
-            if garbled {
-                let which = world.tape.below(readable.attempts.len());
-                let which = readable.attempts.iter().nth(which).copied();
-                readable.attempts.retain(|attempt| Some(*attempt) != which);
-            }
-            excused = garbled || accepted.iter().any(|id| world.attempts[id].unread);
-            let order = Order::of(world.journal(&readable).settled_view(), &accepted);
-            for (receipt, _, acceptance) in &mut settled {
-                if accepted.contains(receipt) {
-                    *acceptance = order.acceptance(*receipt);
-                }
-            }
-        }
-        let judged = judge(settled);
-        let overlook_retry = world.undone == Some(Undone::Recognize);
-        drop(world);
-        let judged = match judged {
-            Judged::Recognized { accepted, obsolete } if overlook_retry => Judged::New {
-                obsolete,
-                superseded: vec![accepted],
-            },
-            judged => judged,
-        };
-        match judged {
-            Judged::Recognized { accepted, obsolete } => {
-                Ok(Settlement::Accepted(Retry { accepted, obsolete }))
-            }
-            Judged::New {
-                obsolete,
-                superseded,
-            } => Ok(Settlement::New {
-                obsolete,
-                superseded,
-            }),
-            Judged::Unordered => {
-                let error = Error::InvalidAcceptedAttempt("simulated".to_owned());
-                Err(match excused {
-                    true => self.gives(error),
-                    false => error,
-                })
-            }
-        }
+        self.judge_receipts(merged).await
     }
 
     async fn drop_accepted_pending(
@@ -318,14 +248,8 @@ impl Effects for Simulated {
         self.drop_accepted(merged).await
     }
 
-    async fn retire(&mut self, _lock: &Lock, receipts: Vec<EventId>) -> Result<(), Error> {
-        for receipt in receipts {
-            self.remove("retire a receipt", |store| {
-                store.receipts.remove(&receipt);
-            })
-            .await?;
-        }
-        Ok(())
+    async fn retire(&mut self, _lock: &Lock, receipts: Vec<Step<EventId>>) -> Result<(), Error> {
+        self.take_away(receipts).await
     }
 
     async fn sweep(&mut self, _lock: &Lock) -> Result<Vec<EventId>, Error> {

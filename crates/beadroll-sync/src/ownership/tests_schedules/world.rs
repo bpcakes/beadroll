@@ -1,3 +1,5 @@
+mod ledger;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::poll_fn;
@@ -75,6 +77,8 @@ pub(super) enum Undone {
     Receipt,
     /// A repeated command is taken for a new one instead of being recognized.
     Recognize,
+    /// Receipts that go together then go one by one, while the others can still answer.
+    Together,
     /// A store then decides, and publishes, without what others have done.
     Merge,
     /// The remote then takes a push that was not made on its tip.
@@ -162,6 +166,8 @@ pub(super) struct Store {
     pub(super) tree: Tree,
     pub(super) pending: BTreeSet<EventId>,
     pub(super) receipts: BTreeSet<EventId>,
+    /// Those that no command is recognized by any more.
+    pub(super) blank: BTreeSet<EventId>,
     /// What the store has noted as published.
     pub(super) noted: Tree,
     /// Damage to `sync.git` lasts until a command rebuilds it.
@@ -213,7 +219,7 @@ pub(super) struct World {
     /// In the order in which they were made.
     pub(super) unanswered: [Vec<EventId>; ACTORS.len()],
     /// Those before a later command that succeeded. Their receipts may be there still, and then
-    /// they may answer.
+    /// the latest of all may answer.
     pub(super) outdated: [BTreeSet<EventId>; ACTORS.len()],
     /// Whether the command that the actor runs has sent an attempt that may be accepted.
     pub(super) exposed: [bool; ACTORS.len()],
@@ -345,6 +351,36 @@ impl World {
 
     pub(super) fn journal(&self, tree: &Tree) -> Journal {
         let mut journal = Journal::new();
+        self.load(tree, &mut journal);
+        journal
+    }
+
+    /// With another record of one of the `accepted` attempts, which claims to have come after all
+    /// the others.
+    pub(super) fn journal_in_conflict(
+        &mut self,
+        tree: &Tree,
+        accepted: &BTreeSet<EventId>,
+    ) -> Journal {
+        let disputed = self.tape.below(accepted.len());
+        let disputed = accepted.iter().nth(disputed).expect("an accepted attempt");
+        let others = accepted.iter().filter(|id| *id != disputed);
+        let others: Vec<Value> = others.map(|id| Value::from(id.to_string())).collect();
+        let Attempt { event, actor, .. } = &self.attempts[disputed];
+        let Value::Object(event) = event else {
+            panic!("an event is an object");
+        };
+        let mut event = (**event).clone();
+        event.insert("deps".into(), Value::from(others));
+        let writer = replica(ACTORS[*actor]);
+        let mut journal = Journal::new();
+        let event = Value::from(event);
+        journal.add(event, writer.as_str(), "", JournalOrder::Sequenced);
+        self.load(tree, &mut journal);
+        journal
+    }
+
+    fn load(&self, tree: &Tree, journal: &mut Journal) {
         for (machine, held) in tree.journals.iter().enumerate() {
             for event in &self.journals[machine][..*held] {
                 let writer = replica(machine);
@@ -357,7 +393,6 @@ impl World {
             let event = attempt.event.clone();
             journal.add(event, writer.as_str(), "", JournalOrder::Attempt);
         }
-        journal
     }
 
     /// An event by `actor` on what it could read of its store.
@@ -413,116 +448,6 @@ impl World {
         Fields::new()
             .with("claim", claim.to_string().as_str())
             .into_object()
-    }
-
-    /// A push that is not made on the tip is no fast-forward, and never becomes one.
-    pub(super) fn may_land(&self, commit: usize) -> bool {
-        self.commits[commit].parent == self.tip
-    }
-
-    pub(super) fn land(&mut self, commit: usize) -> bool {
-        if !self.may_land(commit) && self.undone != Some(Undone::Lease) {
-            return false;
-        }
-        let (before, after) = (self.tree_at(self.tip), self.tree_at(Some(commit)));
-        self.tip = Some(commit);
-        if !after.holds(&before) {
-            let why = format!("version {commit} has {after:?} of {before:?}");
-            self.breaks(Property::AcceptedStays, why);
-        }
-        let new: Vec<EventId> = after
-            .attempts
-            .difference(&before.attempts)
-            .copied()
-            .collect();
-        for attempt in new {
-            self.check_accepted(attempt, &before, &after);
-        }
-        true
-    }
-
-    fn check_accepted(&mut self, attempt: EventId, before: &Tree, after: &Tree) {
-        let Attempt { actor, request, .. } = self.attempts[&attempt];
-        if self.given_up.contains(&attempt) {
-            let why = format!("{attempt} landed after its files were removed");
-            self.breaks(Property::GivenUpNeverLands, why);
-        }
-        let known = (self.unanswered[actor].iter().rev()).find(|id| before.attempts.contains(*id));
-        if let Some(known) = known.filter(|known| self.attempts[known].request == request) {
-            let why = format!("{attempt} repeats {known}, which nobody was told of");
-            self.breaks(Property::AcceptedOnce, why);
-        }
-        self.end_before(actor, attempt);
-        // One made without knowing another may be at odds with it, and so may those after it.
-        if after.attempts.iter().any(|id| self.attempts[id].unread) {
-            return;
-        }
-        let standing = self.claim_in(after).map(|(claim, _)| claim);
-        let expected = (request.verb != Verb::Release).then_some(attempt);
-        let projection = self.replay(after);
-        let doubts = projection.state().integrity().len();
-        if standing != expected || doubts > 0 {
-            let why = format!("{attempt} was accepted, but {standing:?} stands ({doubts} doubts)");
-            self.breaks(Property::AcceptedTakesEffect, why);
-        }
-    }
-
-    /// A command of the actor has succeeded that needed nothing accepted.
-    pub(super) fn goes_on(&mut self, actor: usize) {
-        let outdated = std::mem::take(&mut self.unanswered[actor]);
-        self.outdated[actor].extend(outdated);
-    }
-
-    pub(super) fn tell(&mut self, actor: usize, attempt: EventId) {
-        self.end_before(actor, attempt);
-        self.unanswered[actor].retain(|other| *other != attempt);
-        self.outdated[actor].clear();
-    }
-
-    fn end_before(&mut self, actor: usize, attempt: EventId) {
-        let made = |id: &EventId| self.attempts[id].made;
-        let ended = self.unanswered[actor].partition_point(|other| made(other) < made(&attempt));
-        self.unanswered[actor].drain(..ended);
-    }
-
-    pub(super) fn give_up(&mut self, attempt: EventId) {
-        if self.published(attempt) {
-            let why = format!("the remote has {attempt}, whose files are removed");
-            self.breaks(Property::AcceptedIsNotGivenUp, why);
-        }
-        self.given_up.insert(attempt);
-        let actor = self.attempts[&attempt].actor;
-        self.unanswered[actor].retain(|other| *other != attempt);
-    }
-
-    pub(super) fn check(&mut self) {
-        let unrecorded = self.flying.iter().find(|push| {
-            let store = &self.stores[push.store];
-            let recorded = push.attempt.is_none_or(|id| store.pending.contains(&id));
-            self.may_land(push.commit) && store.lock.get().is_none() && !recorded
-        });
-        if let Some(push) = unrecorded {
-            let why = format!("store {} forgot {:?}", push.store, push.attempt);
-            self.breaks(Property::PushIsOnRecord, why);
-        }
-        let unknown = (0..ACTORS.len()).find_map(|actor| {
-            let receipts = &self.stores[ACTORS[actor]].receipts;
-            let mut owed = self.unanswered[actor].iter();
-            owed.find(|id| self.published(**id) && !receipts.contains(id))
-        });
-        if let Some(attempt) = unknown {
-            let why = format!("{attempt} was accepted, but only its command knows of it");
-            self.breaks(Property::UnansweredIsOnRecord, why);
-        }
-        let remote = self.tree_at(self.tip);
-        let ahead = self
-            .stores
-            .iter()
-            .position(|store| !remote.holds(&store.noted));
-        if let Some(at) = ahead {
-            let why = format!("store {at} notes {:?} of {remote:?}", self.stores[at].noted);
-            self.breaks(Property::NotesOnlyWhatIsPublished, why);
-        }
     }
 
     pub(super) fn weather(&mut self) {
