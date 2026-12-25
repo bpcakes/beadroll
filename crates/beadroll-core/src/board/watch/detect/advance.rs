@@ -154,28 +154,15 @@ fn apply_thread_advance(
         } => {
             record_delivery(delta, *thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
-                // A stale first receipt still seeds visibility for later replies in the batch.
-                if let Some((id, digest)) = compound_escalate_op
-                    && ancestry.ancestry_digest(*id) != Some(*digest)
-                {
-                    return;
-                }
-                if mode == ApplyMode::InMemory
-                    || should_advance_frontier(ancestry, &tc.kind_frontier, kind_frontier)
-                {
-                    tc.kind = kind.clone();
-                    tc.kind_winner_id = *kind_winner_id;
-                    if tc.kind_frontier != *kind_frontier {
-                        tc.delivered_escalate_ops
-                            .retain(|id, _| kind_frontier.binary_search(id).is_ok());
-                        tc.kind_frontier.clone_from(kind_frontier);
-                    }
-                }
-                if let Some((op_id, digest)) = compound_escalate_op
-                    && tc.kind_frontier.contains(op_id)
-                {
-                    tc.delivered_escalate_ops.insert(*op_id, Some(*digest));
-                }
+                apply_escalate_state(
+                    mode,
+                    tc,
+                    ancestry,
+                    *compound_escalate_op,
+                    kind,
+                    *kind_winner_id,
+                    kind_frontier,
+                );
             });
         }
         WatchAdvance::Status {
@@ -210,6 +197,45 @@ fn apply_thread_advance(
             record_delivery(delta, *thread_uid, Some(receipt));
             message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
         }
+        WatchAdvance::SuppressedRestore {
+            thread_uid,
+            message,
+        } => {
+            message.clear_suppressed_retraction(mode, state, ancestry, *thread_uid);
+        }
+    }
+}
+
+fn apply_escalate_state(
+    mode: ApplyMode,
+    tc: &mut WatchedThreadState,
+    ancestry: &BoardAncestry,
+    compound_escalate_op: Option<(EventId, Digest128)>,
+    kind: &str,
+    kind_winner_id: Option<EventId>,
+    kind_frontier: &[EventId],
+) {
+    // A stale first receipt still seeds visibility for later replies in the batch.
+    if let Some((id, digest)) = compound_escalate_op
+        && ancestry.ancestry_digest(id) != Some(digest)
+    {
+        return;
+    }
+    if mode == ApplyMode::InMemory
+        || should_advance_frontier(ancestry, &tc.kind_frontier, kind_frontier)
+    {
+        tc.kind = kind.to_owned();
+        tc.kind_winner_id = kind_winner_id;
+        if tc.kind_frontier != kind_frontier {
+            tc.delivered_escalate_ops
+                .retain(|id, _| kind_frontier.binary_search(id).is_ok());
+            tc.kind_frontier = kind_frontier.to_vec();
+        }
+    }
+    if let Some((op_id, digest)) = compound_escalate_op
+        && tc.kind_frontier.contains(&op_id)
+    {
+        tc.delivered_escalate_ops.insert(op_id, Some(digest));
     }
 }
 
@@ -335,6 +361,31 @@ impl RetractionFrontier {
             .get(&self.msg_uid)
             .map_or(&[][..], Vec::as_slice);
         should_advance_frontier(ancestry, existing, &self.heads)
+    }
+
+    fn clear_suppressed_retraction(
+        &self,
+        mode: ApplyMode,
+        state: &mut BoardWatchState,
+        ancestry: &BoardAncestry,
+        thread_uid: EventId,
+    ) {
+        let Some(tc) = state.watched_threads.get_mut(&thread_uid) else {
+            return;
+        };
+        if !self.can_advance(mode, tc, ancestry) {
+            return;
+        }
+        if self.heads.is_empty() {
+            tc.message_retract_frontiers.remove(&self.msg_uid);
+        } else {
+            tc.message_retract_frontiers
+                .insert(self.msg_uid, self.heads.clone());
+        }
+        tc.retracted_messages.remove(&self.msg_uid);
+        if self.is_root {
+            tc.root_retracted = false;
+        }
     }
 
     fn set_visibility(&self, tc: &mut WatchedThreadState, target: RetractState) {

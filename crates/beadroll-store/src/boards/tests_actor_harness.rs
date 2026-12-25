@@ -215,14 +215,14 @@ fn explicit_handle_preserves_review_identity_under_nested_env_and_project_on_ps_
     assert_eq!(write_id.event_actor().agent.as_deref(), Some("claude"));
     assert_eq!(write_id.event_actor().thread.as_deref(), Some("claude-t"));
 
-    // A timed-out optional ps probe must not discard BEAD_PROJECT already configured for the write.
+    // Project resolution runs before any optional ps probe, so a timed-out probe preserves
+    // both BEAD_PROJECT and checkout configuration deterministically without relying on clocks.
     let project_only = settings_with(tmp.path(), &[("BEAD_PROJECT", "DealSafe")]);
-    let deadline = Deadline::after(Duration::from_millis(20));
-    let timed_out_ps = derive_board_actor(&project_only, write_opts, deadline, None, &|env| {
-        let _ = env.sleep_for(Duration::from_millis(50));
-        Err(Error::Timeout)
-    })
-    .unwrap();
+    let timed_out_ps =
+        derive_board_actor(&project_only, write_opts, Deadline::Never, None, &|_| {
+            Err(Error::Timeout)
+        })
+        .unwrap();
     assert_eq!(timed_out_ps.project.as_deref(), Some("dealsafe"));
     assert_eq!(timed_out_ps.actor.project.as_deref(), Some("dealsafe"));
     assert_eq!(
@@ -247,4 +247,32 @@ fn explicit_handle_preserves_review_identity_under_nested_env_and_project_on_ps_
     assert_eq!(read_alpha, write_alpha);
     assert_ne!(read_alpha, write_beta);
     assert_eq!(write_beta.event_actor().thread.as_deref(), Some("beta"));
+}
+
+#[test]
+fn explicit_handle_resolves_checkout_project_before_ps_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("checkout-before-ps");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    beadroll_test_support::git(["init"], Some(&repo_dir));
+    let config_path = repo_dir.join(".beadroll.json");
+    std::fs::write(&config_path, "{\"project\":\"DealSafe\"}\n").unwrap();
+    let checkout_settings = settings_with(&repo_dir, &[]);
+    let mut write_opts = default_opts(ReplicaId::parse("11223344").unwrap());
+    write_opts.as_handle = Some(OsStr::new("owner"));
+    let resolved = derive_board_actor(
+        &checkout_settings,
+        write_opts,
+        Deadline::Never,
+        None,
+        &|_| {
+            std::fs::remove_file(&config_path).unwrap();
+            Err(Error::Timeout)
+        },
+    )
+    .unwrap();
+    assert!(!config_path.exists());
+    assert_eq!(resolved.project.as_deref(), Some("dealsafe"));
+    assert_eq!(resolved.event_actor().project.as_deref(), Some("dealsafe"));
+    assert_eq!(resolved.event_actor().agent, None);
 }

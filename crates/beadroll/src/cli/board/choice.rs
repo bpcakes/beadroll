@@ -15,6 +15,12 @@ use crate::commands::{Failure, OutputMode};
 pub(super) fn validate_reply_flags(ns: &Namespace) -> Result<(), Failure> {
     let choosing = ns.text("choose").is_some();
     if !choosing && ns.text("expect_request").is_none() {
+        if ns.flag("expect_read") && ns.flag("offline") {
+            return Err(Failure::new(
+                Code::Usage,
+                "--expect-read cannot be used with --offline",
+            ));
+        }
         return Ok(());
     }
     if ["offline", "keep_awaiting", "clear_awaiting"]

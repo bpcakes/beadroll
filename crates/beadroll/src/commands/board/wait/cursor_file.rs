@@ -127,6 +127,7 @@ pub(super) struct BoardUpdates {
     pub(super) advances: Vec<WatchAdvance>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
     pub(super) owned_active_sync: Vec<(EventId, Vec<RetractionFrontier>)>,
+    pub(super) silent_advances: Vec<WatchAdvance>,
 }
 
 impl BoardUpdates {
@@ -294,6 +295,13 @@ impl BoundCursorFile {
             for (tid, owned_msgs) in &commit.updates.owned_active_sync {
                 apply_owned_active_sync_monotonic(entry, fresh_proj, *tid, owned_msgs);
             }
+            apply_watch_advances_monotonic(
+                entry,
+                fresh_proj,
+                &commit.caller,
+                &commit.updates.silent_advances,
+                now_ms,
+            );
             apply_watch_advances_monotonic(
                 entry,
                 fresh_proj,

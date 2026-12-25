@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, executable, parse_json, prepend_path};
+use beadroll_test_support::parse_json;
 
 use super::{BoardCli, init_board_env};
 
@@ -239,99 +239,59 @@ fn reply_expect_read_catches_asks_foreign_replies_and_hints_unfiltered_inbox_whe
 }
 
 #[test]
-fn explicit_as_board_writes_stamp_parent_harness_without_breaking_reviewed_tokens() {
-    let sandbox = crate::sandbox();
-    let root = sandbox.root().join("as-harness-stamp");
-    let cli = init_board_env(&sandbox, &root, "stamp", "team");
+fn reply_expect_read_fails_closed_on_unreachable_pull_and_rejects_offline() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("expect-read-pull");
+    let root = sandbox.root().join("expect-read-pull-closed");
+    let cli = init_board_env(&sandbox, &root, "pull-closed", "team");
 
-    let claude_ps = root.join("bin-claude-ps");
-    std::fs::create_dir_all(&claude_ps).unwrap();
-    executable(
-        claude_ps.join("ps"),
-        "#!/bin/sh\nprintf '1 /usr/local/bin/claude\\n'\n",
-    );
-
-    let posted = cli
-        .cmd([
-            "board",
-            "post",
-            "ops",
-            "Opened via --as",
-            "--as",
-            "alice",
-            "--ask",
-            "owner",
-        ])
-        .env("PATH", prepend_path(&claude_ps))
-        .expect_json();
-    let tid = posted["id"].as_str().unwrap().to_owned();
-
-    // Token issued by `read --as owner` (which skips ps) must match `reply --as owner --expect-request`
-    // for the same BEAD_THREAD, while rejecting a different or cleared BEAD_THREAD!
-    let token = cli
-        .cmd(["board", "read", &tid, "--as", "owner", "--local"])
-        .env("PATH", prepend_path(&claude_ps))
-        .env("BEAD_THREAD", "sess-alpha")
-        .expect_json()["thread"]["requests"][0]["token"]
+    let tid = cli.expect_json([
+        "board", "post", "ops", "Initial", "--as", "alice", "--ask", "bob",
+    ])["id"]
         .as_str()
         .unwrap()
         .to_owned();
+    cli.expect_json(["board", "inbox", "--board", "team", "--mine", "--as", "bob"]);
 
-    for wrong_thread in [Some("sess-beta"), None] {
-        let mut cmd = cli.cmd([
+    // Online `--expect-read` must fail closed when pre-write pull cannot reach the remote.
+    let unreachable = cli
+        .pinned(
+            &machine,
+            [
+                "board",
+                "reply",
+                &tid,
+                "Should not send on stale state",
+                "--as",
+                "bob",
+                "--expect-read",
+                "--json",
+            ],
+        )
+        .failpoints("fetch.result=error(REMOTE_UNREACHABLE)")
+        .run();
+    unreachable
+        .assert_exit(1)
+        .assert_error_code("REMOTE_UNREACHABLE");
+
+    // `--expect-read --offline` is rejected as a usage error.
+    let offline = cli
+        .cmd([
             "board",
             "reply",
             &tid,
-            "Mismatched thread",
+            "Should not send offline",
             "--as",
-            "owner",
-            "--expect-request",
-            &token,
-        ]);
-        cmd = cmd.env("PATH", prepend_path(&claude_ps));
-        if let Some(t) = wrong_thread {
-            cmd = cmd.env("BEAD_THREAD", t);
-        }
-        cmd.run_json()
-            .assert_exit(1)
-            .assert_error_code("EXPECTATION_MISMATCH");
-    }
+            "bob",
+            "--expect-read",
+            "--offline",
+        ])
+        .run_json();
+    offline.assert_exit(2).assert_error_code("USAGE");
 
-    cli.cmd([
-        "board",
-        "reply",
-        &tid,
-        "Reviewed via --as",
-        "--as",
-        "owner",
-        "--expect-request",
-        &token,
-    ])
-    .env("PATH", prepend_path(&claude_ps))
-    .env("BEAD_THREAD", "sess-alpha")
-    .expect_json();
-
-    // Oversized non-harness `ps` output (>16 KiB) degrades gracefully to `agent: null` for explicit `--as`.
-    let huge_ps = root.join("bin-huge-ps");
-    std::fs::create_dir_all(&huge_ps).unwrap();
-    let long_arg = "x".repeat(18_000);
-    executable(
-        huge_ps.join("ps"),
-        format!("#!/bin/sh\nprintf '1 /usr/bin/python3 {long_arg}\\n'\n"),
+    assert_eq!(
+        cli.expect_json(["board", "read", &tid, "--local"])["thread"]["total_messages"].as_i64(),
+        Some(1)
     );
-    cli.cmd(["board", "reply", &tid, "Fallback via --as", "--as", "owner"])
-        .env("PATH", prepend_path(&huge_ps))
-        .expect_json();
-
-    let read = cli.expect_json(["board", "read", &tid, "--local"]);
-    let msgs = read["thread"]["messages"].as_array().unwrap();
-    assert_eq!(msgs.len(), 3);
-    assert_eq!(msgs[0]["author"], Json::from("alice"));
-    assert_eq!(msgs[0]["agent"], Json::from("claude"));
-    assert_eq!(msgs[1]["author"], Json::from("owner"));
-    assert_eq!(msgs[1]["agent"], Json::from("claude"));
-    assert_eq!(msgs[2]["author"], Json::from("owner"));
-    assert_eq!(msgs[2]["agent"], Json::Null);
 }
 
 #[test]

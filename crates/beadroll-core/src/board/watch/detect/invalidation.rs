@@ -65,11 +65,7 @@ pub(super) fn collect_state_diffs(
         return;
     };
     if involvement == ThreadInvolvement::Ended {
-        if standalone.await_change == Emitted::No
-            && (prev_state.awaiting.caller_actionable || scan.curr.awaiting.caller_actionable)
-        {
-            maybe_emit_await_diff(scan, prev_state, out);
-        }
+        record_silent_ended_state_diffs(scan, prev_state, standalone, out);
         return;
     }
     if standalone.escalate == Emitted::No {
@@ -78,6 +74,77 @@ pub(super) fn collect_state_diffs(
     maybe_emit_status_diff(scan, prev_state, out);
     if standalone.await_change == Emitted::No {
         maybe_emit_await_diff(scan, prev_state, out);
+    }
+}
+
+fn record_silent_ended_state_diffs(
+    scan: &mut ThreadScan<'_>,
+    prev_state: &WatchedThreadState,
+    standalone: StandaloneEmitted,
+    out: &mut CollectedBoard,
+) {
+    if standalone.escalate == Emitted::No
+        && (scan.curr.kind != prev_state.kind
+            || scan.curr.kind_winner_id != prev_state.kind_winner_id
+            || scan.curr.kind_frontier != prev_state.kind_frontier)
+    {
+        let heads: Vec<(EventId, Digest128)> = scan
+            .curr
+            .kind_frontier
+            .iter()
+            .copied()
+            .filter(|&id| id != scan.thread.uid)
+            .filter_map(|id| Some((id, scan.ancestry.ancestry_digest(id)?)))
+            .collect();
+        if heads.is_empty() {
+            out.silent_advances.push(WatchAdvance::Escalate {
+                thread_uid: scan.thread.uid,
+                op_delivery: None,
+                compound_escalate_op: None,
+                kind: scan.curr.kind.clone(),
+                kind_winner_id: scan.curr.kind_winner_id,
+                kind_frontier: scan.curr.kind_frontier.clone(),
+                initial_thread_state: None,
+            });
+        } else {
+            for head in heads {
+                out.silent_advances.push(WatchAdvance::Escalate {
+                    thread_uid: scan.thread.uid,
+                    op_delivery: None,
+                    compound_escalate_op: Some(head),
+                    kind: scan.curr.kind.clone(),
+                    kind_winner_id: scan.curr.kind_winner_id,
+                    kind_frontier: scan.curr.kind_frontier.clone(),
+                    initial_thread_state: None,
+                });
+            }
+        }
+    }
+    if scan.curr.status != prev_state.status
+        || scan.curr.status_winner_id != prev_state.status_winner_id
+        || scan.curr.status_frontier != prev_state.status_frontier
+    {
+        out.silent_advances.push(WatchAdvance::Status {
+            thread_uid: scan.thread.uid,
+            status: scan.curr.status,
+            status_winner_id: scan.curr.status_winner_id,
+            status_frontier: scan.curr.status_frontier.clone(),
+            initial_thread_state: None,
+        });
+    }
+    if standalone.await_change == Emitted::No {
+        if prev_state.awaiting.caller_actionable || scan.curr.awaiting.caller_actionable {
+            maybe_emit_await_diff(scan, prev_state, out);
+        } else if !scan.curr.awaiting.same_state(&prev_state.awaiting)
+            || scan.curr.awaiting.await_frontier != prev_state.awaiting.await_frontier
+        {
+            out.silent_advances.push(WatchAdvance::Await {
+                thread_uid: scan.thread.uid,
+                op_delivery: None,
+                awaiting: scan.curr.awaiting.clone(),
+                initial_thread_state: None,
+            });
+        }
     }
 }
 

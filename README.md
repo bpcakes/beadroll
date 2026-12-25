@@ -630,7 +630,8 @@ a pull request merged.
   unread until a message or request involves you (at which point earlier unseen
   context on that thread is delivered in causal order). Pass `--expect-read` on
   `bead board reply` to refuse sending (`EXPECTATION_MISMATCH`) if the target
-  thread still has unread messages or standalone requests in your inbox cursor.
+  thread still has unread messages or standalone requests in your inbox cursor
+  (requires a fresh pull; cannot be combined with `--offline`).
 - **Previews and limits.** Human `read` lists and `pending` show up to 120
   terminal columns of the first line. Read a thread for the full text or use
   `--json` for complete list bodies. A list shows the 20 most recently active

@@ -7,6 +7,8 @@ mod tests;
 #[cfg(test)]
 mod tests_mine;
 #[cfg(test)]
+mod tests_mine_history;
+#[cfg(test)]
 mod tests_mine_transitions;
 
 use crate::board::{
@@ -148,6 +150,10 @@ pub enum WatchAdvance {
         message: RetractionFrontier,
         ancestry_digest: Digest128,
     },
+    SuppressedRestore {
+        thread_uid: EventId,
+        message: RetractionFrontier,
+    },
 }
 
 pub struct CollectBoardInput<'a> {
@@ -181,6 +187,7 @@ pub struct CollectedBoard {
     pub events: Vec<WatchEvent>,
     pub silent_tracks: Vec<(EventId, WatchedThreadState)>,
     pub owned_active_sync: Vec<(EventId, Vec<RetractionFrontier>)>,
+    pub silent_advances: Vec<WatchAdvance>,
 }
 
 fn thread_matches_filter(filter: &WaitFilter, board_key: &BoardKey, thread: &BoardThread) -> bool {
@@ -211,6 +218,7 @@ pub fn collect_board_events<E>(
         events: Vec::new(),
         silent_tracks: Vec::new(),
         owned_active_sync: Vec::new(),
+        silent_advances: Vec::new(),
     };
     for (idx, thread) in input.projection.threads().values().enumerate() {
         if idx % 32 == 0 {

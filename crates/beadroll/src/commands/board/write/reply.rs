@@ -5,7 +5,7 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_store::{BoardBinding, BoardIdentity, load_board_cursor_readonly};
-use beadroll_sync::{BoardTxPlan, plan_reply_await_delta};
+use beadroll_sync::{BoardTxPlan, BoardWriteMode, plan_reply_await_delta};
 
 use super::super::details::MessageView;
 use super::super::{
@@ -143,12 +143,22 @@ pub(super) fn refuse_unread(
 }
 
 pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandOutput, Failure> {
+    let write_mode = match (args.unread, args.write_mode) {
+        (UnreadGuard::Refuse, BoardWriteMode::Offline) => {
+            return Err(Failure::new(
+                Code::Usage,
+                "--expect-read cannot be used with --offline",
+            ));
+        }
+        (UnreadGuard::Refuse, BoardWriteMode::Online) => BoardWriteMode::RequirePull,
+        (_, mode) => mode,
+    };
     let extra_ask = validate_ask_handles(&args.ask, "--ask")?;
     let executed = execute_board_write(
         ctx,
         args.board.as_deref(),
         args.as_handle.as_deref(),
-        args.write_mode,
+        write_mode,
         |proj, binding, identity, selected| {
             if args.unread == UnreadGuard::Refuse {
                 refuse_unread(

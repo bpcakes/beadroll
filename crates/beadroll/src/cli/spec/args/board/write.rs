@@ -82,8 +82,9 @@ pub(super) const BOARD_REPLY: &[ArgSpec] = &[
         .exclusive_group("body_source")
         .help("answer the unique pending question using its option key (requires a fresh pull)"),
     EXPECT_REQUEST,
-    flag(&["--expect-read"], "expect_read")
-        .help("refuse to send when this thread has unread items in your inbox"),
+    flag(&["--expect-read"], "expect_read").help(
+        "refuse to send when this thread has unread items in your inbox (requires a fresh pull)",
+    ),
     THREAD_ID,
     BODY_TEXT,
     BOARD_OPT,

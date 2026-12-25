@@ -2,6 +2,7 @@ use super::tests_mine::{
     replay_slice, retract_op, roundtrip_watch_state, seed_mine_from_cursor, seed_mine_state,
     step_mine_stream,
 };
+use super::tests_mine_history::step_monotonic;
 use super::*;
 use crate::board::fixtures::{ev_id, msg_ev, open_ev, rep};
 use crate::board::{
@@ -367,5 +368,110 @@ fn personal_watch_stops_streaming_unrelated_state_changes_after_request_is_clear
             payload: WatchEventPayload::Retract { msg_uid, is_root: true, .. },
             ..
         }] if *msg_uid == root
+    ));
+}
+
+#[test]
+fn personal_watch_does_not_restore_undelivered_baseline_root_after_clearance() {
+    let caller = BoardCaller::by_handle("bob").unwrap();
+    let replica = rep("71717171");
+    let now = 1_750_000_000_000;
+    let two_days_ago = now - 2 * BASELINE_WINDOW_MS;
+    let root = ev_id(two_days_ago, 1);
+    let mut events = vec![open_ev(
+        root,
+        (replica, "alice"),
+        vec![],
+        "ops",
+        "old baseline-only question",
+        "question",
+        &["bob"],
+    )];
+
+    let initial_proj = replay_slice(replica, &events);
+    let initial_cursor = BoardCursor::seed_initial(&initial_proj, &caller, now);
+    let cov = ValidatedCoverage::validate_with_projection(&initial_cursor, &initial_proj);
+    assert!(cov.covers_by_baseline(root, root));
+    assert!(!cov.covers_by_thread_only(root, root));
+
+    let mut state = roundtrip_watch_state(
+        &caller,
+        seed_mine_from_cursor(&initial_proj, &caller, initial_cursor, now),
+    );
+    assert!(
+        state.watched_threads[&root]
+            .known_active_messages
+            .is_empty()
+    );
+    assert!(state.watched_threads[&root].awaiting.caller_actionable);
+
+    // Clear the ask and retract the old root between polls.
+    let clear_id = ev_id(now + 1_000, 2);
+    let retract_id = ev_id(now + 2_000, 3);
+    events.extend([
+        BoardEvent {
+            id: clear_id,
+            replica,
+            deps: vec![root],
+            actor: ActorMeta::named("alice"),
+            op: BoardOp::ThreadAwait {
+                thread_uid: root,
+                delta: ThreadAwaitDelta {
+                    await_clear: ClearAwaiting::Clear,
+                    ..ThreadAwaitDelta::default()
+                },
+            },
+        },
+        retract_op(
+            retract_id,
+            (replica, "alice"),
+            clear_id,
+            root,
+            RetractState::Retracted,
+        ),
+    ]);
+    let cleared = step_monotonic(&replay_slice(replica, &events), &caller, &mut state, now);
+    assert_eq!(cleared.len(), 2, "{cleared:?}");
+    state = roundtrip_watch_state(&caller, state);
+
+    // Restoring the never-delivered baseline-only root after clearance must emit nothing and clear
+    // its suppressed retraction so later involvement cannot leak a stale Restore.
+    let restore_id = ev_id(now + 3_000, 4);
+    events.push(retract_op(
+        restore_id,
+        (replica, "alice"),
+        retract_id,
+        root,
+        RetractState::Active,
+    ));
+    let after_restore = step_monotonic(&replay_slice(replica, &events), &caller, &mut state, now);
+    assert!(after_restore.is_empty(), "{after_restore:?}");
+    state = roundtrip_watch_state(&caller, state);
+    assert!(!state.watched_threads[&root].root_retracted);
+    assert!(state.watched_threads[&root].retracted_messages.is_empty());
+    assert!(
+        state.watched_threads[&root]
+            .known_active_messages
+            .is_empty()
+    );
+
+    // A later mention emits only the new message, never a stale Restore of the old baseline root.
+    let mention_id = ev_id(now + 4_000, 5);
+    events.push(msg_ev(
+        mention_id,
+        (replica, "carol"),
+        vec![restore_id],
+        root,
+        "cc @bob",
+        None,
+        MessageAwaitDelta::default(),
+    ));
+    let resumed = step_monotonic(&replay_slice(replica, &events), &caller, &mut state, now);
+    assert!(matches!(
+        resumed.as_slice(),
+        [WatchEvent {
+            payload: WatchEventPayload::Message { msg_uid, .. },
+            ..
+        }] if *msg_uid == mention_id
     ));
 }

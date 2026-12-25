@@ -20,7 +20,7 @@ use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::Fields;
 use beadroll_git::{Deadline, redact_urls_in_text};
-use beadroll_store::{BoardBinding, BoardIdentity, BoardIdentityMode};
+use beadroll_store::{BoardBinding, BoardIdentity};
 use beadroll_sync::{
     BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning,
     BoardWriteWarningKind, try_mutate_board,
@@ -32,8 +32,8 @@ pub(super) use super::read::{
     resolve_thread_id_or_fail as resolve_thread_in_tx,
 };
 use super::{
-    BoardCommandOutput, BoardContext, BoardWarnings, PostArgs, SelectedBoard, derive_identity,
-    display_thread_id, publication_name, select_board,
+    BoardCommandOutput, BoardContext, BoardWarnings, PostArgs, SelectedBoard,
+    derive_event_write_identity, display_thread_id, publication_name, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -112,8 +112,7 @@ pub(super) fn execute_board_write<T>(
     let selected = select_board(ctx, board_flag)?;
     let mut replica = selected.store.read_verified_binding()?.replica;
     for _ in 0..2 {
-        let identity =
-            derive_identity(ctx, &selected, replica, as_handle, BoardIdentityMode::Write)?;
+        let identity = derive_event_write_identity(ctx, &selected, replica, as_handle)?;
         let result = try_mutate_board(
             &selected.store,
             identity.event_actor(),

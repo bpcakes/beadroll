@@ -277,19 +277,28 @@ fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) -> bool 
 
     if !involves_caller {
         candidates.retain(|&msg_uid, candidate| {
-            matches!(candidate, ThreadCandidate::Restore)
-                && scan.input.projection.message(msg_uid).is_some_and(|msg| {
-                    cursor_delivered_or_owned(
-                        scan.thread.uid,
-                        msg,
-                        &scan.state.cursor,
-                        scan.coverage,
-                        scan.input.caller,
-                    ) || (msg.is_root()
-                        && scan
-                            .prev
-                            .is_some_and(|p| p.retracted_messages.contains(&msg_uid)))
-                })
+            if !matches!(candidate, ThreadCandidate::Restore) {
+                return false;
+            }
+            let Some(msg) = scan.input.projection.message(msg_uid) else {
+                return false;
+            };
+            if cursor_delivered_or_owned(
+                scan.thread.uid,
+                msg,
+                &scan.state.cursor,
+                scan.coverage,
+                scan.input.caller,
+            ) {
+                return true;
+            }
+            if include_invalidations {
+                out.silent_advances.push(WatchAdvance::SuppressedRestore {
+                    thread_uid: scan.thread.uid,
+                    message: RetractionFrontier::from(msg),
+                });
+            }
+            false
         });
     }
 
@@ -324,13 +333,19 @@ fn collect_standalone_await_candidates(
         if let Some((tag, priority)) =
             classify_standalone_await_tag(scan.thread, op, scan.input.caller, scan.ctx)
         {
+            let already_delivered_escalate = tag != AwaitKindTag::AwaitAdded
+                && scan
+                    .ancestry
+                    .ancestry_digest(op.event_id)
+                    .is_some_and(|digest| {
+                        scan.prev
+                            .is_some_and(|prev| prev.delivered_escalation(op.event_id, digest))
+                    });
+            if tag == AwaitKindTag::Escalated && already_delivered_escalate {
+                continue;
+            }
             any_mine |= priority.is_mine();
-            if tag != AwaitKindTag::AwaitAdded
-                && let Some(digest) = scan.ancestry.ancestry_digest(op.event_id)
-                && !scan
-                    .prev
-                    .is_some_and(|prev| prev.delivered_escalation(op.event_id, digest))
-            {
+            if tag != AwaitKindTag::AwaitAdded && !already_delivered_escalate {
                 pending.insert(op.event_id);
             }
             candidates.insert(

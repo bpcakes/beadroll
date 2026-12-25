@@ -1,4 +1,5 @@
 mod ack;
+mod as_harness;
 mod choices;
 mod expect_read;
 mod hardening;

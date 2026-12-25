@@ -86,6 +86,15 @@ pub(super) fn step_mine_stream(
         || Ok::<_, ()>(()),
     )
     .unwrap();
+    for (tid, thread_state) in batch.silent_tracks {
+        state.watched_threads.entry(tid).or_insert(thread_state);
+    }
+    for (tid, items) in &batch.owned_active_sync {
+        apply_owned_active_sync_in_memory(state, proj, *tid, items);
+    }
+    for advance in &batch.silent_advances {
+        apply_watch_advance(state, proj, caller, advance, now);
+    }
     for ev in &batch.events {
         apply_watch_advance(state, proj, caller, &ev.advance, now);
     }
@@ -336,6 +345,41 @@ fn read_mine_cursor(
     cursor
 }
 
+fn escalate_and_resolve(
+    replica: ReplicaId,
+    thread_uid: EventId,
+    after: EventId,
+    esc_id: EventId,
+    res_id: EventId,
+) -> [BoardEvent; 2] {
+    [
+        BoardEvent {
+            id: esc_id,
+            replica,
+            deps: vec![after],
+            actor: ActorMeta::named("alice"),
+            op: BoardOp::ThreadAwait {
+                thread_uid,
+                delta: ThreadAwaitDelta {
+                    kind: Some("blocker".to_owned()),
+                    ..ThreadAwaitDelta::default()
+                },
+            },
+        },
+        BoardEvent {
+            id: res_id,
+            replica,
+            deps: vec![esc_id],
+            actor: ActorMeta::named("alice"),
+            op: BoardOp::ThreadStatus {
+                thread_uid,
+                status: ThreadStatus::Resolved,
+                reason: None,
+            },
+        },
+    ]
+}
+
 #[test]
 fn personal_watch_seeded_during_initial_retraction_emits_restore_without_unrelated_noise() {
     let caller = BoardCaller::by_handle("georg").unwrap();
@@ -375,7 +419,6 @@ fn personal_watch_seeded_during_initial_retraction_emits_restore_without_unrelat
     ];
     let cursor = read_mine_cursor(&replay_slice(replica, &events), &caller, 3, now);
 
-    // Retract both personal mentions before the watcher starts.
     let (retract_direct, retract_reply) = (ev_id(now, 4), ev_id(now, 5));
     for (id, actor, target) in [
         (retract_direct, "alice", direct_root),
@@ -392,37 +435,19 @@ fn personal_watch_seeded_during_initial_retraction_emits_restore_without_unrelat
     let seeded = seed_mine_from_cursor(&replay_slice(replica, &events), &caller, cursor, now);
     let mut state = roundtrip_watch_state(&caller, seeded);
 
-    // Unrelated escalation and resolution on context_root while mention_reply stays retracted stay silent.
+    // Unrelated escalation and resolution while mention_reply stays retracted stay silent and
+    // do not resurface when involvement resumes.
     let (esc_id, res_id) = (ev_id(now, 6), ev_id(now, 7));
-    events.extend([
-        BoardEvent {
-            id: esc_id,
-            replica,
-            deps: vec![retract_reply],
-            actor: ActorMeta::named("alice"),
-            op: BoardOp::ThreadAwait {
-                thread_uid: context_root,
-                delta: ThreadAwaitDelta {
-                    kind: Some("blocker".to_owned()),
-                    ..ThreadAwaitDelta::default()
-                },
-            },
-        },
-        BoardEvent {
-            id: res_id,
-            replica,
-            deps: vec![esc_id],
-            actor: ActorMeta::named("alice"),
-            op: BoardOp::ThreadStatus {
-                thread_uid: context_root,
-                status: ThreadStatus::Resolved,
-                reason: None,
-            },
-        },
-    ]);
+    events.extend(escalate_and_resolve(
+        replica,
+        context_root,
+        retract_reply,
+        esc_id,
+        res_id,
+    ));
     assert!(step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now).is_empty());
+    state = roundtrip_watch_state(&caller, state);
 
-    // Restoring direct_root and mention_reply emits Restore for both previously read personal messages.
     for (id, actor, dep, target) in [
         (ev_id(now, 8), "alice", retract_direct, direct_root),
         (ev_id(now, 9), "carol", res_id, mention_reply),
@@ -438,9 +463,9 @@ fn personal_watch_seeded_during_initial_retraction_emits_restore_without_unrelat
     let emitted = step_mine_stream(&replay_slice(replica, &events), &caller, &mut state, now);
     let restored: Vec<EventId> = emitted
         .iter()
-        .filter_map(|ev| match &ev.payload {
-            WatchEventPayload::Restore { msg_uid, .. } => Some(*msg_uid),
-            _ => None,
+        .map(|ev| match &ev.payload {
+            WatchEventPayload::Restore { msg_uid, .. } => *msg_uid,
+            other => panic!("unexpected non-restore event after quiet period: {other:?}"),
         })
         .collect();
     assert_eq!(restored, vec![direct_root, mention_reply]);

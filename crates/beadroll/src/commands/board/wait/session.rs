@@ -212,6 +212,10 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
                 .or_default()
                 .owned_active_sync = collected.owned_active_sync;
         }
+        if !collected.silent_advances.is_empty() {
+            silent.entry(board.key.clone()).or_default().silent_advances =
+                collected.silent_advances;
+        }
     }
 
     let ordered = order_event_groups(all_events, &session.filter);
@@ -259,7 +263,7 @@ fn order_event_groups(events: Vec<WatchEvent>, filter: &WaitFilter) -> Vec<Watch
 }
 
 impl TrackedBoard {
-    fn apply_silent(&mut self, updates: &BoardUpdates) {
+    fn apply_silent(&mut self, updates: &BoardUpdates, now: u64) {
         updates.track_missing_threads(&mut self.watch_state);
         for (tid, items) in &updates.owned_active_sync {
             apply_owned_active_sync_in_memory(
@@ -267,6 +271,15 @@ impl TrackedBoard {
                 &self.last_projection,
                 *tid,
                 items,
+            );
+        }
+        for advance in &updates.silent_advances {
+            apply_watch_advance(
+                &mut self.watch_state,
+                &self.last_projection,
+                &self.caller,
+                advance,
+                now,
             );
         }
     }
@@ -292,7 +305,7 @@ pub(super) fn apply_silent_updates(
         let Some(update) = updates.remove(&board.key) else {
             continue;
         };
-        board.apply_silent(&update);
+        board.apply_silent(&update, now);
         if session.cursor_file.is_some() {
             disk_commits.push(board.commit(update));
         }
@@ -314,7 +327,7 @@ pub(super) fn commit_flushed_event(
         return Ok(());
     };
     let mut update = updates.remove(&board.key).unwrap_or_default();
-    board.apply_silent(&update);
+    board.apply_silent(&update, now);
     apply_watch_advance(
         &mut board.watch_state,
         &board.last_projection,
