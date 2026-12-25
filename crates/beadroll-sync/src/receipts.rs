@@ -275,6 +275,10 @@ pub(crate) fn settle(
             Receipt::Same | Receipt::Other => others.push(path),
         }
     }
+    let attempts: Vec<PathBuf> = repeated
+        .iter()
+        .map(|path| on_record.attempt(path))
+        .collect();
     let mut gap = None;
     let mut placed = Vec::new();
     // A command that repeats no accepted one is new, whatever came last.
@@ -307,7 +311,12 @@ pub(crate) fn settle(
         Judged::New { superseded } => Ok(Settlement::New {
             superseded: ReceiptFiles(superseded),
         }),
-        Judged::Unordered => Err(unordered(gap)),
+        Judged::Unordered => {
+            // If what it repeats is itself damaged, that is what to look at.
+            let mut damaged = attempts.iter().map(|path| read_validated_attempt(path));
+            let damaged = damaged.find_map(Result::err);
+            Err(damaged.unwrap_or_else(|| unordered(gap)))
+        }
     }
 }
 

@@ -36,8 +36,10 @@ impl Order {
         accepted: &BTreeSet<EventId>,
         elsewhere: &BTreeSet<EventId>,
     ) -> Self {
-        let theirs = |event: &&Event| event.actor().is_none_or(|by| by == actor);
-        let written: HashSet<EventId> = journal.records().filter(theirs).map(Event::id).collect();
+        let records = journal
+            .records()
+            .filter(|event| event.actor() == Some(actor));
+        let written: HashSet<EventId> = records.map(Event::id).collect();
         let events = journal.events().values();
         let events = events
             .filter(|event| event.replica() == replica.as_str() && written.contains(&event.id()));
@@ -54,7 +56,11 @@ impl Order {
             walk.visit_from(id);
         }
         let mut followed = HashSet::new();
+        let mut gap = None;
         walk.reach(commands.keys().copied(), |id| {
+            if gap.is_none() && walk.is_doubtful(id) {
+                gap = Some(id);
+            }
             for cause in walk.trusted(id) {
                 let earlier = commands.get(cause);
                 followed.extend(earlier.filter(|earlier| commands.get(&id) != Some(*earlier)));
@@ -62,15 +68,6 @@ impl Order {
         });
         let mut open: BTreeSet<EventId> = commands.values().copied().collect();
         open.retain(|id| !followed.contains(id));
-        let mut gap = None;
-        let ends = commands
-            .iter()
-            .filter(|(_, command)| open.contains(command));
-        walk.reach(ends.map(|(id, _)| *id), |id| {
-            if gap.is_none() && walk.is_doubtful(id) {
-                gap = Some(id);
-            }
-        });
         Order {
             followed,
             open,

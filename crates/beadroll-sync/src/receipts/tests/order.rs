@@ -303,6 +303,7 @@ fn conflicting_records_of_an_event_do_not_tell_what_came_before_it() {
 enum Since<'a> {
     Claimed(&'a [u8]),
     Wrote(&'a [u8]),
+    WroteOnAnotherMachine(&'a [u8]),
 }
 
 #[test]
@@ -316,6 +317,9 @@ fn what_an_actor_did_last_is_told_by_the_journal_whatever_became_of_other_receip
     let theirs = encoded(by(&someone_else, CLAIMED, "claim", after));
     let comment = encoded(by(&actor, BETWEEN, "comment", after));
     let apart = encoded(by(&actor, BETWEEN, "comment", &[]));
+    let machine = "aaaa0002";
+    let on_another = by(&actor, BETWEEN, "comment", after).replica(machine);
+    let on_another = encoded(on_another.actor(actor.value));
     let another = encoded(by(&someone_else, BETWEEN, "comment", after));
     for (name, since, expected) in [
         ("claimed", Since::Claimed(&claim), Some("new")),
@@ -328,6 +332,11 @@ fn what_an_actor_did_last_is_told_by_the_journal_whatever_became_of_other_receip
             Some("recognized"),
         ),
         ("someone-wrote", Since::Wrote(&another), Some("recognized")),
+        (
+            "wrote-on-another-machine",
+            Since::WroteOnAnotherMachine(&on_another),
+            Some("recognized"),
+        ),
     ] {
         for (n, receipt) in [None, Some("{"), Some("")].into_iter().enumerate() {
             let store = Unanswered::new(&sandbox, &format!("{name}-{n}"), "");
@@ -335,6 +344,11 @@ fn what_an_actor_did_last_is_told_by_the_journal_whatever_became_of_other_receip
             match since {
                 Since::Claimed(attempt) => std::fs::write(&store.claim.0, attempt).unwrap(),
                 Since::Wrote(event) => store.between(event),
+                Since::WroteOnAnotherMachine(event) => {
+                    let folder = store.ws.events_dir.join(machine);
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::write(folder.join("000001.jsonl"), event).unwrap();
+                }
             }
             match receipt {
                 Some(damaged) => std::fs::write(&store.claim.1, damaged).unwrap(),
