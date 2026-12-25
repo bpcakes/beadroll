@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use beadroll_core::code::Code;
 use beadroll_store::{Actor, Workspace, encode_events, layout, pending_dir};
 use beadroll_test_support::events::{Event, id, writer_id};
-use beadroll_test_support::{Sandbox, built_bead};
+use beadroll_test_support::{Sandbox, built_bead, json};
 
 use super::{
     Acceptance, Judged, Receipt, RecognizedRetry, Settlement, SignatureMatch, judge, settle,
@@ -173,68 +173,123 @@ fn a_receipt_that_is_gone_is_ignored_and_another_matches_by_its_whole_text() {
 
 #[test]
 fn an_outdated_receipt_cannot_answer_and_a_repeated_command_forgets_no_accepted_one() {
-    use Acceptance::{Accepted, Outdated, Unaccepted};
+    use Acceptance::{Accepted, Outdated, Unaccepted, Unordered};
     use SignatureMatch::{Matches, Other};
     let judged = |receipts: &[(SignatureMatch, Acceptance)]| {
         let numbered = receipts.iter().zip(1..);
-        let Judged {
-            recognized,
-            obsolete,
-            superseded,
-        } = judge(numbered.map(|(&(m, a), n)| (n, m, a)).collect());
-        (recognized, obsolete, superseded)
+        judge(numbered.map(|(&(m, a), n)| (n, m, a)).collect())
     };
-    assert_eq!(judged(&[]), (None, vec![], vec![]));
+    let new = |obsolete, superseded| Judged::New {
+        obsolete,
+        superseded,
+    };
+    let repeats = |accepted, obsolete| Judged::Recognized { accepted, obsolete };
+    assert_eq!(judged(&[]), new(vec![], vec![]));
     assert_eq!(
         judged(&[(Matches, Unaccepted), (Other, Unaccepted)]),
-        (None, vec![], vec![1, 2])
+        new(vec![], vec![1, 2])
     );
     assert_eq!(
         judged(&[(Matches, Outdated), (Other, Accepted)]),
-        (None, vec![1], vec![2]),
+        new(vec![1], vec![2]),
         "a later command has been accepted since"
     );
     assert_eq!(
         judged(&[(Other, Outdated), (Matches, Accepted), (Other, Unaccepted)]),
-        (Some(2), vec![1, 3], vec![])
+        repeats(2, vec![1, 3])
     );
     assert_eq!(
         judged(&[(Other, Accepted), (Matches, Accepted)]),
-        (Some(2), vec![], vec![]),
+        repeats(2, vec![]),
         "neither knew of the other"
     );
     assert_eq!(
         judged(&[(Matches, Accepted), (Matches, Accepted)]),
-        (Some(2), vec![], vec![])
+        repeats(2, vec![])
     );
+    assert_eq!(
+        judged(&[(Matches, Unordered), (Other, Unordered)]),
+        Judged::Unordered
+    );
+    assert_eq!(
+        judged(&[(Matches, Unordered), (Matches, Unordered)]),
+        repeats(2, vec![]),
+        "whichever came last, it was this command"
+    );
+    assert_eq!(
+        judged(&[(Matches, Outdated), (Other, Unordered), (Other, Unordered)]),
+        new(vec![1], vec![2, 3]),
+        "whichever came last, this command did not"
+    );
+}
+
+/// By their names, the claim came last of all.
+const RELEASED: &str = "0190a8a2-5e9a-7000-8000-000000000001";
+const BETWEEN: &str = "0190a8a2-5e9a-7000-8000-000000000005";
+const CLAIMED: &str = "0190a8a2-5e9a-7000-8000-000000000009";
+
+fn made(event: &str, op: &str, deps: &[&str]) -> Vec<u8> {
+    let event = Event::new(event, op).replica(REPLICA).deps(deps);
+    encode_events([event.issue(&id(1)).json()]).unwrap()
+}
+
+/// A release and a claim, both accepted and neither answered for.
+struct Unanswered {
+    ws: Workspace,
+    actor: Actor,
+    claim: (PathBuf, PathBuf, String),
+    release: (PathBuf, PathBuf, String),
+}
+
+impl Unanswered {
+    fn new(sandbox: &Sandbox, name: &str, faults: &str) -> Self {
+        let settings = settings_in(sandbox, &[("BEAD_FAILPOINTS", faults)]);
+        let ws = workspace(&settings, name, None);
+        let (actor, release) = command_request(name, "release");
+        let (_, claim) = command_request(name, "claim");
+        let (claimed, claim_receipt) = record_receipt(&ws, CLAIMED, &claim);
+        let (released, release_receipt) = record_receipt(&ws, RELEASED, &release);
+        Self {
+            ws,
+            actor,
+            claim: (claimed, claim_receipt, claim),
+            release: (released, release_receipt, release),
+        }
+    }
+
+    fn between(&self, event: &[u8]) {
+        let journal = self.ws.events_dir.join(REPLICA).join("000001.jsonl");
+        std::fs::write(journal, event).unwrap();
+    }
+
+    fn repeat(&self, signature: &str) -> Result<Settlement, crate::Error> {
+        let replica = writer_id(REPLICA);
+        settle(
+            &self.ws,
+            replica,
+            &self.actor,
+            signature,
+            &[],
+            &Deferred::new(),
+        )
+    }
+
+    fn receipts(&self) -> (bool, bool) {
+        (self.claim.1.exists(), self.release.1.exists())
+    }
 }
 
 #[test]
 fn an_accepted_receipt_is_outdated_by_what_was_made_after_it_whatever_the_clock_said() {
     let sandbox = Sandbox::new(built_bead());
-    let ws = store(&sandbox, "receipt-causes");
-    let (actor, claim) = command_request("causes", "claim");
-    let (_, release) = command_request("causes", "release");
-    // By their names, the release came first.
-    let (claimed, released, between) = (
-        "0190a8a2-5e9a-7000-8000-000000000009",
-        "0190a8a2-5e9a-7000-8000-000000000001",
-        "0190a8a2-5e9a-7000-8000-000000000005",
-    );
-    let issue = id(1);
-    let made = |id: &str, op: &str, deps: &[&str]| {
-        let event = Event::new(id, op).replica(REPLICA).deps(deps);
-        encode_events([event.issue(&issue).json()]).unwrap()
-    };
-    let (claim_attempt, claim_receipt) = record_receipt(&ws, claimed, &claim);
-    std::fs::write(claim_attempt, made(claimed, "claim", &[])).unwrap();
-    let journal = ws.events_dir.join(REPLICA).join("000001.jsonl");
-    std::fs::write(journal, made(between, "comment", &[claimed])).unwrap();
-    let (release_attempt, release_receipt) = record_receipt(&ws, released, &release);
-    std::fs::write(release_attempt, made(released, "release", &[between])).unwrap();
+    let store = Unanswered::new(&sandbox, "receipt-causes", "");
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[])).unwrap();
+    store.between(&made(BETWEEN, "comment", &[CLAIMED]));
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
 
-    let repeated = recognize(&ws, &actor, &release).finish().unwrap();
-    assert!(!claim_receipt.exists() && release_receipt.exists());
+    let repeated = recognize(&store.ws, &store.actor, &store.release.2);
+    let repeated = repeated.finish().unwrap();
+    assert_eq!(store.receipts(), (false, true));
     repeated.retire().unwrap();
 }
 
@@ -242,39 +297,82 @@ fn an_accepted_receipt_is_outdated_by_what_was_made_after_it_whatever_the_clock_
 fn no_receipt_is_recognized_while_an_accepted_attempt_cannot_be_read() {
     let sandbox = Sandbox::new(built_bead());
     let faults = "journal.read-attempt@nth(2)=errno(EIO)";
-    let settings = settings_in(&sandbox, &[("BEAD_FAILPOINTS", faults)]);
-    let ws = workspace(&settings, "receipt-unread", None);
-    let (actor, release) = command_request("unread", "release");
-    let (_, claim) = command_request("unread", "claim");
-    let (released, claimed) = (
-        "0190a8a2-5e9a-7000-8000-000000000001",
-        "0190a8a2-5e9a-7000-8000-000000000002",
-    );
-    let issue = id(1);
-    let made = |id: &str, op: &str, deps: &[&str]| {
-        let event = Event::new(id, op).replica(REPLICA).deps(deps);
-        encode_events([event.issue(&issue).json()]).unwrap()
-    };
-    let (release_attempt, release_receipt) = record_receipt(&ws, released, &release);
-    std::fs::write(release_attempt, made(released, "release", &[])).unwrap();
-    let (claim_attempt, claim_receipt) = record_receipt(&ws, claimed, &claim);
-    std::fs::write(&claim_attempt, made(claimed, "claim", &[released])).unwrap();
+    let store = Unanswered::new(&sandbox, "receipt-unread", faults);
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
 
-    let settled = || {
-        let replica = writer_id(REPLICA);
-        settle(&ws, replica, &actor, &release, &[], &Deferred::new())
-    };
-    let Err(error) = settled() else {
+    let Err(error) = store.repeat(&store.release.2) else {
         panic!("which of the two came last is not known");
     };
     assert_eq!(error.code(), Code::Io);
-    let unread = claim_attempt.display().to_string();
+    let unread = store.claim.0.display().to_string();
     assert!(error.to_string().contains(&unread), "{error}");
-    assert!(release_receipt.exists() && claim_receipt.exists());
+    assert_eq!(store.receipts(), (true, true));
 
-    let Ok(Settlement::New { obsolete, .. }) = settled() else {
+    let Ok(Settlement::New { obsolete, .. }) = store.repeat(&store.release.2) else {
         panic!("the claim came after the release");
     };
     obsolete.retire().unwrap();
-    assert!(!release_receipt.exists() && claim_receipt.exists());
+    assert_eq!(store.receipts(), (true, false));
+}
+
+#[test]
+fn no_receipt_is_recognized_while_an_event_is_missing_that_may_tell_of_a_later_one() {
+    let sandbox = Sandbox::new(built_bead());
+    let claim = made(CLAIMED, "claim", &[BETWEEN]);
+    let between = made(BETWEEN, "comment", &[RELEASED]);
+    let without_causes = Event::new(BETWEEN, "comment").replica(REPLICA);
+    let without_causes =
+        encode_events([without_causes.with("deps", json!("lost")).json()]).unwrap();
+    for (name, claim, between, missing) in [
+        ("garbled-claim", &b"{"[..], &between[..], CLAIMED),
+        ("empty-claim", b"", &between, CLAIMED),
+        ("garbled-between", &claim, b"{\n", BETWEEN),
+        ("nothing-between", &claim, b"", BETWEEN),
+        ("no-causes-between", &claim, &without_causes, BETWEEN),
+    ] {
+        let store = Unanswered::new(&sandbox, name, "");
+        std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+        std::fs::write(&store.claim.0, claim).unwrap();
+        store.between(between);
+
+        let Err(error) = store.repeat(&store.release.2) else {
+            panic!("{name}: the claim after the release was overlooked");
+        };
+        assert_eq!(error.code(), Code::Unresolved, "{name}: {error}");
+        assert!(error.to_string().contains(missing), "{name}: {error}");
+        assert_eq!(store.receipts(), (true, true), "{name}");
+
+        let Ok(Settlement::New { superseded, .. }) = store.repeat("another command") else {
+            panic!("{name}: a new command does not depend on their order");
+        };
+        superseded.retire().unwrap();
+        assert_eq!(store.receipts(), (false, false), "{name}");
+    }
+}
+
+#[test]
+fn a_missing_event_does_not_matter_once_the_order_of_the_receipts_is_known() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "receipt-older-gap", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
+    repeated.finish().unwrap();
+    assert_eq!(store.receipts(), (true, false));
+
+    let store = Unanswered::new(&sandbox, "receipt-future-claim", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    let future = Event::claim(CLAIMED, "online", 1).replica(REPLICA);
+    let future = future
+        .deps(&[RELEASED])
+        .issue(&id(1))
+        .with("v", json!(2))
+        .json();
+    std::fs::write(&store.claim.0, encode_events([future]).unwrap()).unwrap();
+    let Ok(Settlement::New { obsolete, .. }) = store.repeat(&store.release.2) else {
+        panic!("a claim in a later format still tells what came before it");
+    };
+    obsolete.retire().unwrap();
+    assert_eq!(store.receipts(), (true, false));
 }

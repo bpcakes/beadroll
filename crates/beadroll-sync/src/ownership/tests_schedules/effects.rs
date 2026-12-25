@@ -12,7 +12,7 @@ use super::super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::world::{ACTORS, Attempt, Lock, Property, Request, Shared, Tree, Undone, Verb, World};
 use crate::error::Error;
 use crate::link::{PublishFailure, PublishMode};
-use crate::receipts::{Acceptance, Judged, SignatureMatch, judge, outdated};
+use crate::receipts::{Acceptance, Judged, Order, SignatureMatch, judge};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -226,42 +226,55 @@ impl Effects for Simulated {
         merged: &Self::Merged<'_>,
     ) -> Result<Settlement<Self>, Error> {
         self.read("read receipts").await?;
-        let world = self.shared.borrow();
+        let mut world = self.shared.borrow_mut();
         let store = &world.stores[self.store];
+        let mut readable = store.tree.clone();
         let settled = store.receipts.iter().filter(|receipt| {
             let unsettled = store.pending.contains(receipt) && !merged.accepted.contains(receipt);
             world.attempts[receipt].actor == self.actor && !unsettled
         });
-        let settled: Vec<&EventId> = settled.collect();
-        let accepted = settled
-            .iter()
-            .filter(|receipt| store.tree.attempts.contains(receipt));
-        let accepted: BTreeSet<EventId> = accepted.map(|receipt| **receipt).collect();
-        let outdated = outdated(world.journal(&store.tree).settled_view(), &accepted);
+        let settled: Vec<EventId> = settled.copied().collect();
+        let on_record = |receipt: &&EventId| readable.attempts.contains(receipt);
+        let accepted: BTreeSet<EventId> = settled.iter().filter(on_record).copied().collect();
+        let garbled = accepted.len() > 1 && world.fault("garbled-attempt", 4);
+        if garbled {
+            let which = world.tape.below(readable.attempts.len());
+            let which = readable.attempts.iter().nth(which).copied();
+            readable.attempts.retain(|attempt| Some(*attempt) != which);
+        }
+        let order = Order::of(world.journal(&readable).settled_view(), &accepted);
         let read = settled.into_iter().map(|receipt| {
-            let matched = match world.attempts[receipt].request == self.request {
+            let matched = match world.attempts[&receipt].request == self.request {
                 true => SignatureMatch::Matches,
                 false => SignatureMatch::Other,
             };
-            let acceptance = match accepted.contains(receipt) {
-                true if outdated.contains(receipt) => Acceptance::Outdated,
-                true => Acceptance::Accepted,
+            let acceptance = match accepted.contains(&receipt) {
+                true => order.acceptance(receipt),
                 false => Acceptance::Unaccepted,
             };
-            (*receipt, matched, acceptance)
+            (receipt, matched, acceptance)
         });
-        let Judged {
-            recognized,
-            obsolete,
-            superseded,
-        } = judge(read.collect());
-        Ok(match recognized {
-            Some(accepted) => Settlement::Accepted(Retry { accepted, obsolete }),
-            None => Settlement::New {
+        let judged = judge(read.collect());
+        drop(world);
+        match judged {
+            Judged::Recognized { accepted, obsolete } => {
+                Ok(Settlement::Accepted(Retry { accepted, obsolete }))
+            }
+            Judged::New {
                 obsolete,
                 superseded,
-            },
-        })
+            } => Ok(Settlement::New {
+                obsolete,
+                superseded,
+            }),
+            Judged::Unordered => {
+                let error = Error::InvalidAcceptedAttempt("simulated".to_owned());
+                Err(match garbled {
+                    true => self.gives(error),
+                    false => error,
+                })
+            }
+        }
     }
 
     async fn drop_accepted_pending(

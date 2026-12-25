@@ -20,7 +20,7 @@ use crate::testing::tape::{Tape, shrink};
 
 const SCHEDULES: u64 = 5_000;
 
-const FAULTS: [&str; 20] = [
+const FAULTS: [&str; 21] = [
     "cancelled-in-pause",
     "cancelled-in-push",
     "crash",
@@ -32,6 +32,7 @@ const FAULTS: [&str; 20] = [
     "failed-read",
     "failed-removal",
     "failed-write",
+    "garbled-attempt",
     "held-push",
     "killed-in-push",
     "landed-late",

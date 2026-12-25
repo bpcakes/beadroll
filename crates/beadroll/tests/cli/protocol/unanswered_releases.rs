@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Invocation, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, sync_in_order,
-    wait_until, within,
+    Gate, Invocation, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, files_ending,
+    sync_in_order, wait_until, within,
 };
 
 use crate::fixtures::{
@@ -157,23 +157,31 @@ fn an_accepted_release_is_known_again_though_the_clock_went_back_since_the_claim
 #[test]
 fn a_release_is_not_known_again_while_a_claim_made_since_cannot_be_read() {
     let pair = claimed_target("unread", crate::this_build);
-    let PublishedPair { a, b, key, .. } = pair;
+    let PublishedPair { sandbox, a, b, key } = pair;
     let release = ["release", key.as_str(), "--json"];
     crash_after_confirm(a.cmd(release));
     crash_after_confirm(a.cmd(["claim", &key]));
     let attempts = a.store().join("events").join(a.id()).join("claims");
-    let attempts = std::fs::read_dir(attempts).unwrap().count();
-    assert_eq!(
-        attempts, 3,
-        "the first claim, the release and the second claim"
-    );
+    let attempts = files_ending(&attempts, ".json").unwrap();
+    let [_first_claim, _release, second_claim] = &attempts[..] else {
+        panic!("{attempts:?}");
+    };
 
-    for unread in 1..=attempts {
+    for unread in 1..=attempts.len() {
         let fault = format!("journal.read-attempt@nth({unread})=errno(EIO)");
         let repeated = a.cmd(release).failpoints(&fault).run();
         repeated.assert_exit(1).assert_error_code("IO");
         assert!(a.show(&key).get("claim").is_some(), "{unread}");
     }
+
+    let merged = Gate::new(&sandbox, "garbled-once-merged");
+    let garble = || std::fs::write(second_claim, "{").unwrap();
+    let (repeated, ()) = merged.run_at("journal.after-enumerate", a.cmd(release), garble);
+    repeated.assert_exit(1).assert_error_code("UNRESOLVED");
+    assert!(repeated.stderr.contains("runs anew"), "{}", repeated.stderr);
+    assert_eq!(pending_receipts(&a).len(), 2);
+
+    // It gets the file back from the remote first.
     a.cmd(release).run().assert_ok();
     assert_released(&a, &b, &key);
     assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
