@@ -116,7 +116,7 @@ pub(super) fn execute_board_write<T>(
             derive_identity(ctx, &selected, replica, as_handle, BoardIdentityMode::Write)?;
         let result = try_mutate_board(
             &selected.store,
-            &identity.actor,
+            identity.event_actor(),
             mode,
             Deadline::Never,
             |proj, binding| {

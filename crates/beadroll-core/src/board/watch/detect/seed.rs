@@ -4,6 +4,7 @@ use crate::board::{
     AwaitKindTag, AwaitOpKind, BoardCaller, BoardCursor, BoardProjection, BoardThread, HeadRef,
     InboxScope, ThreadAwaiting, ThreadContext, ThreadCursor, ValidatedCoverage,
     classify_standalone_await_tag, is_unseen_event, maximal_ids, recompute_awaiting,
+    thread_is_mine,
 };
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -184,6 +185,11 @@ pub fn seed_board_watch_state(
                 if !thread_matches_filter(filter, &input.key, thread) {
                     continue;
                 }
+                if *filter == WaitFilter::InboxMine
+                    && !thread_is_mine(input.projection, thread, input.caller)
+                {
+                    continue;
+                }
                 let thread_cursor = ThreadCursor::at_frontier(ancestry, thread);
                 if !thread_cursor.is_empty() {
                     cursor.threads.insert(thread_uid, thread_cursor);
@@ -251,17 +257,7 @@ fn seed_inbox_baseline(
 ) -> BoardCursor {
     let coverage = ValidatedCoverage::validate_with_projection(&cursor, input.projection);
     for (&thread_uid, thread) in input.projection.threads() {
-        if scope == InboxScope::Mine
-            && !cursor.threads.contains_key(&thread_uid)
-            && !ThreadContext::for_thread(
-                input.projection,
-                thread,
-                input.caller,
-                input.current_project,
-            )
-            .thread_priority()
-            .is_mine()
-        {
+        if scope == InboxScope::Mine && !thread_is_mine(input.projection, thread, input.caller) {
             continue;
         }
         let state = seed_inbox_thread_state(

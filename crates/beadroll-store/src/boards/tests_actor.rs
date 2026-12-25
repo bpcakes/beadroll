@@ -138,20 +138,6 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
     assert_eq!(id.actor.name, "as_user");
     assert_eq!(id.caller.key(), "handle:as_user");
 
-    let envless_write =
-        derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(Some("claude"))).unwrap();
-    assert_eq!(envless_write.actor.name, "as_user");
-    assert_eq!(envless_write.actor.agent.as_deref(), Some("claude"));
-    assert_eq!(envless_write.caller.key(), "handle:as_user");
-
-    // Explicit handles remain the escape hatch when a non-harness ps probe exceeds the capture cap.
-    let capped_write = derive_board_actor(&s, opts, Deadline::Never, None, &|_| {
-        Err(Error::Config("truncated ps".to_owned()))
-    })
-    .unwrap();
-    assert_eq!(capped_write.actor.name, "as_user");
-    assert_eq!(capped_write.actor.agent, None);
-
     opts.as_handle = None;
     let id = identity(&s, opts).unwrap();
     assert_eq!(id.actor.name, "flag_user");
@@ -504,4 +490,67 @@ fn run_ps_in_env_terminates_hung_and_chatty_children_on_cancel_timeout_and_cap()
         nearest_harness_in_env(1234, &big_parent_env, &run_ps_in_env),
         Err(Error::Config(_))
     ));
+}
+
+#[test]
+fn explicit_handle_preserves_review_identity_under_nested_env_and_project_on_ps_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replica = ReplicaId::parse("12345678").unwrap();
+    let plain = settings_with(tmp.path(), &[("USER", "oslogin")]);
+    let mut write_opts = default_opts(replica);
+    write_opts.as_handle = Some(OsStr::new("owner"));
+    let mut read_opts = write_opts;
+    read_opts.mode = BoardIdentityMode::Read;
+
+    let envless_read = identity(&plain, read_opts).unwrap();
+    let envless_write = derive_board_actor(&plain, write_opts, Deadline::Never, None, &|_| {
+        Ok(Some("claude"))
+    })
+    .unwrap();
+    assert_eq!(envless_write, envless_read);
+    assert_eq!(envless_write.actor.agent, None);
+    assert_eq!(envless_write.event_actor().agent.as_deref(), Some("claude"));
+    let capped_write = derive_board_actor(&plain, write_opts, Deadline::Never, None, &|_| {
+        Err(Error::Config("truncated ps".to_owned()))
+    })
+    .unwrap();
+    assert_eq!(capped_write.event_actor().agent, None);
+
+    let nested = settings_with(
+        tmp.path(),
+        &[
+            ("CODEX_THREAD_ID", "codex-t"),
+            ("CLAUDE_CODE_SESSION_ID", "claude-t"),
+            ("BEAD_PROJECT", "DealSafe"),
+        ],
+    );
+
+    let read_id = derive_board_actor(&nested, read_opts, Deadline::Never, None, &|_| {
+        panic!("explicit read must skip ps")
+    })
+    .unwrap();
+    let write_id = derive_board_actor(&nested, write_opts, Deadline::Never, None, &|_| {
+        Ok(Some("claude"))
+    })
+    .unwrap();
+    assert_eq!(read_id, write_id);
+    assert_eq!(write_id.actor.agent.as_deref(), Some("codex"));
+    assert_eq!(write_id.event_actor().agent.as_deref(), Some("claude"));
+    assert_eq!(write_id.event_actor().thread.as_deref(), Some("claude-t"));
+
+    // A timed-out optional ps probe must not discard BEAD_PROJECT already configured for the write.
+    let project_only = settings_with(tmp.path(), &[("BEAD_PROJECT", "DealSafe")]);
+    let deadline = Deadline::after(Duration::from_millis(20));
+    let timed_out_ps = derive_board_actor(&project_only, write_opts, deadline, None, &|env| {
+        let _ = env.sleep_for(Duration::from_millis(50));
+        Err(Error::Timeout)
+    })
+    .unwrap();
+    assert_eq!(timed_out_ps.project.as_deref(), Some("dealsafe"));
+    assert_eq!(timed_out_ps.actor.project.as_deref(), Some("dealsafe"));
+    assert_eq!(
+        timed_out_ps.event_actor().project.as_deref(),
+        Some("dealsafe")
+    );
+    assert_eq!(timed_out_ps.event_actor().agent, None);
 }

@@ -113,7 +113,7 @@ pub(super) fn format_notice_for_agent(
 mod tests {
     use beadroll_core::board::{
         ActorMeta, BoardCaller, BoardCursor, BoardEvent, BoardJournal, BoardOp, InboxLimit,
-        InboxOptions, plan_board_inbox,
+        InboxOptions, plan_board_inbox_scoped,
     };
     use beadroll_core::id::ReplicaId;
     use beadroll_core::json::Value;
@@ -167,16 +167,16 @@ mod tests {
         let projection = journal.replay();
         let caller = BoardCaller::by_handle("claude-app".to_owned()).unwrap();
         let cursor = BoardCursor::seed_initial(&projection, &caller, now_ms);
-        let plan = plan_board_inbox(
+        let plan = plan_board_inbox_scoped(
             "very-long-board-alias-0123456789",
             &projection,
             &cursor,
             &caller,
             Some("proj"),
+            InboxScope::Mine,
             InboxOptions {
                 limit: InboxLimit::from_cli(MAX_NOTICE_ITEMS),
                 body_budget_bytes: usize::MAX,
-                scope: InboxScope::Mine,
             },
         );
         for agent in BoardAgent::ALL {

@@ -458,6 +458,12 @@ fn board_wait_inbox_mine_ignores_uninvolved_threads_and_enforces_cursor_file_sco
         .env("BEAD_PROJECT", "repo")
         .expect_json();
     assert_eq!(event_thread_ids(&first), vec![direct_tid]);
+    assert_eq!(first["mode"].as_str(), Some("inbox_mine"));
+    assert!(
+        std::fs::read_to_string(&cursor_path)
+            .unwrap()
+            .contains(r#""mode": "inbox_mine""#)
+    );
 
     // Using an inbox:mine cursor file without --mine is rejected with VALIDATION.
     let mismatch = env

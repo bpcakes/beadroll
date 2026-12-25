@@ -11,7 +11,12 @@ fn request_token(cli: &BoardCli<'_>, tid: &str, handle: &str) -> String {
 }
 
 #[track_caller]
-fn assert_unread_refused(cli: &BoardCli<'_>, argv: &[&str], expected_count_text: &str) {
+fn assert_unread_refused_with_hint(
+    cli: &BoardCli<'_>,
+    argv: &[&str],
+    expected_count_text: &str,
+    expected_hint: &str,
+) {
     let failed = cli.cmd(argv.iter().copied()).run_json();
     failed
         .assert_exit(1)
@@ -25,9 +30,7 @@ fn assert_unread_refused(cli: &BoardCli<'_>, argv: &[&str], expected_count_text:
     );
     assert_eq!(
         err["error"]["hint"].as_str(),
-        Some(
-            "Run `bead board inbox --board team --mine --as bob`, then decide whether the reply still stands."
-        ),
+        Some(expected_hint),
         "{argv:?}: {err:?}"
     );
 }
@@ -65,6 +68,7 @@ fn reply_expect_read_refuses_unread_messages_across_plain_reviewed_and_choice_re
 
     let choice_token = request_token(&cli, &choice_tid, "bob");
     let plain_token = request_token(&cli, &plain_tid, "bob");
+    let mine_hint = "Run `bead board inbox --board team --mine --as bob`, then decide whether the reply still stands.";
 
     for argv in [
         &[
@@ -100,10 +104,11 @@ fn reply_expect_read_refuses_unread_messages_across_plain_reviewed_and_choice_re
             "--expect-read",
         ],
     ] {
-        assert_unread_refused(
+        assert_unread_refused_with_hint(
             &cli,
             argv,
             "1 unread message you have not read; nothing was sent",
+            mine_hint,
         );
     }
 
@@ -133,9 +138,10 @@ fn reply_expect_read_refuses_unread_messages_across_plain_reviewed_and_choice_re
 }
 
 #[test]
-fn reply_expect_read_catches_standalone_asks_and_later_foreign_replies_until_read() {
+fn reply_expect_read_catches_asks_foreign_replies_and_hints_unfiltered_inbox_when_uninvolved() {
     let sandbox = crate::sandbox();
     let cli = init_board_env(&sandbox, sandbox.root(), "expect-read-race", "team");
+    let mine_hint = "Run `bead board inbox --board team --mine --as bob`, then decide whether the reply still stands.";
 
     let tid = cli.expect_json([
         "board", "post", "eng", "Initial", "--as", "alice", "--ask", "bob",
@@ -147,7 +153,7 @@ fn reply_expect_read_catches_standalone_asks_and_later_foreign_replies_until_rea
 
     // Standalone `board ask` after all messages were read still trips `--expect-read` as an unread item.
     cli.expect_json(["board", "ask", &tid, "bob", "--as", "alice"]);
-    assert_unread_refused(
+    assert_unread_refused_with_hint(
         &cli,
         &[
             "board",
@@ -159,12 +165,13 @@ fn reply_expect_read_catches_standalone_asks_and_later_foreign_replies_until_rea
             "--expect-read",
         ],
         "1 unread item you have not read; nothing was sent",
+        mine_hint,
     );
     cli.expect_json(["board", "inbox", "--board", "team", "--mine", "--as", "bob"]);
 
     // A concurrent foreign message also trips `--expect-read` until read.
     cli.expect_json(["board", "reply", &tid, "New context", "--as", "carol"]);
-    assert_unread_refused(
+    assert_unread_refused_with_hint(
         &cli,
         &[
             "board",
@@ -176,11 +183,11 @@ fn reply_expect_read_catches_standalone_asks_and_later_foreign_replies_until_rea
             "--expect-read",
         ],
         "1 unread message you have not read; nothing was sent",
+        mine_hint,
     );
-
     cli.expect_json(["board", "inbox", "--board", "team", "--mine", "--as", "bob"]);
     let token = request_token(&cli, &tid, "bob");
-    let answered = cli.expect_json([
+    cli.expect_json([
         "board",
         "reply",
         &tid,
@@ -191,11 +198,48 @@ fn reply_expect_read_catches_standalone_asks_and_later_foreign_replies_until_rea
         &token,
         "--expect-read",
     ]);
-    assert_eq!(answered["author"].as_str(), Some("bob"));
+
+    // First-time reply to an uninvolved thread hints the unfiltered inbox that clears the guard.
+    let uninvolved = cli.expect_json([
+        "board",
+        "post",
+        "random",
+        "General discussion",
+        "--as",
+        "alice",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_unread_refused_with_hint(
+        &cli,
+        &[
+            "board",
+            "reply",
+            &uninvolved,
+            "Joining in",
+            "--as",
+            "bob",
+            "--expect-read",
+        ],
+        "1 unread message you have not read; nothing was sent",
+        "Run `bead board inbox --board team --as bob`, then decide whether the reply still stands.",
+    );
+    let cleared = cli.expect_json(["board", "inbox", "--board", "team", "--as", "bob"]);
+    assert_eq!(cleared["delivered"].as_i64(), Some(1));
+    cli.expect_json([
+        "board",
+        "reply",
+        &uninvolved,
+        "Joining in",
+        "--as",
+        "bob",
+        "--expect-read",
+    ]);
 }
 
 #[test]
-fn explicit_as_board_writes_still_stamp_parent_process_agent_harness() {
+fn explicit_as_board_writes_stamp_parent_harness_without_breaking_reviewed_tokens() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("as-harness-stamp");
     let cli = init_board_env(&sandbox, &root, "stamp", "team");
@@ -208,14 +252,41 @@ fn explicit_as_board_writes_still_stamp_parent_process_agent_harness() {
     );
 
     let posted = cli
-        .cmd(["board", "post", "ops", "Opened via --as", "--as", "owner"])
+        .cmd([
+            "board",
+            "post",
+            "ops",
+            "Opened via --as",
+            "--as",
+            "alice",
+            "--ask",
+            "owner",
+        ])
         .env("PATH", prepend_path(&claude_ps))
         .expect_json();
     let tid = posted["id"].as_str().unwrap().to_owned();
 
-    cli.cmd(["board", "reply", &tid, "Replied via --as", "--as", "owner"])
+    // Token issued by `read --as owner` (which skips ps) must match `reply --as owner --expect-request`!
+    let token = cli
+        .cmd(["board", "read", &tid, "--as", "owner", "--local"])
         .env("PATH", prepend_path(&claude_ps))
-        .expect_json();
+        .expect_json()["thread"]["requests"][0]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    cli.cmd([
+        "board",
+        "reply",
+        &tid,
+        "Reviewed via --as",
+        "--as",
+        "owner",
+        "--expect-request",
+        &token,
+    ])
+    .env("PATH", prepend_path(&claude_ps))
+    .expect_json();
 
     // Oversized non-harness `ps` output (>16 KiB) degrades gracefully to `agent: null` for explicit `--as`.
     let huge_ps = root.join("bin-huge-ps");
@@ -232,7 +303,7 @@ fn explicit_as_board_writes_still_stamp_parent_process_agent_harness() {
     let read = cli.expect_json(["board", "read", &tid, "--local"]);
     let msgs = read["thread"]["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 3);
-    assert_eq!(msgs[0]["author"], Json::from("owner"));
+    assert_eq!(msgs[0]["author"], Json::from("alice"));
     assert_eq!(msgs[0]["agent"], Json::from("claude"));
     assert_eq!(msgs[1]["author"], Json::from("owner"));
     assert_eq!(msgs[1]["agent"], Json::from("claude"));

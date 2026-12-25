@@ -4,8 +4,8 @@ use super::commit::{BoardInboxDelta, ThreadDeliveryDelta};
 use super::coverage::ValidatedCoverage;
 use super::{
     BoardCaller, BoardCursor, BoardInboxInput, ChannelScope, InboxItem, InboxItemKind,
-    InboxOptions, InboxPlan, InboxPriority, Participation, ThreadAwaitingState, ThreadContext,
-    truncate_utf8_preview,
+    InboxOptions, InboxPlan, InboxPriority, InboxScope, Participation, ThreadAwaitingState,
+    ThreadContext, truncate_utf8_preview,
 };
 use crate::board::ancestry::BoardAncestry;
 use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord};
@@ -58,7 +58,27 @@ pub fn plan_board_inbox(
     current_project: Option<&str>,
     options: InboxOptions,
 ) -> InboxPlan {
-    plan_multi_board_inbox(
+    plan_board_inbox_scoped(
+        board_alias,
+        projection,
+        cursor,
+        caller,
+        current_project,
+        InboxScope::All,
+        options,
+    )
+}
+
+pub fn plan_board_inbox_scoped(
+    board_alias: &str,
+    projection: &BoardProjection,
+    cursor: &BoardCursor,
+    caller: &BoardCaller,
+    current_project: Option<&str>,
+    scope: InboxScope,
+    options: InboxOptions,
+) -> InboxPlan {
+    plan_multi_board_inbox_scoped(
         &[BoardInboxInput {
             board_alias,
             projection,
@@ -66,6 +86,7 @@ pub fn plan_board_inbox(
             caller,
         }],
         current_project,
+        scope,
         options,
     )
 }
@@ -79,6 +100,16 @@ pub fn plan_multi_board_inbox(
     current_project: Option<&str>,
     options: InboxOptions,
 ) -> InboxPlan {
+    plan_multi_board_inbox_scoped(inputs, current_project, InboxScope::All, options)
+}
+
+/// Plan inbox delivery across one or more boards filtered to `scope`.
+pub fn plan_multi_board_inbox_scoped(
+    inputs: &[BoardInboxInput<'_>],
+    current_project: Option<&str>,
+    scope: InboxScope,
+    options: InboxOptions,
+) -> InboxPlan {
     let mut ranked: Vec<RankedThread<'_>> = Vec::new();
     let mut deltas: BTreeMap<String, BoardInboxDelta> = BTreeMap::new();
     let mut total_unseen = 0usize;
@@ -90,13 +121,14 @@ pub fn plan_multi_board_inbox(
             if input.projection.root_retracted(thread_uid) {
                 continue;
             }
+            if scope == InboxScope::Mine && !thread_is_mine(input.projection, thread, input.caller)
+            {
+                continue;
+            }
             let Some(group) = collect_thread_unseen(input, &coverage, current_project, thread)
             else {
                 continue;
             };
-            if !options.scope.includes(group.highest_priority) {
-                continue;
-            }
             total_unseen = total_unseen.saturating_add(group.ordered_events.len());
             ranked.push(group);
         }
@@ -433,6 +465,46 @@ pub fn count_thread_unseen(
         })
         .count();
     ThreadUnseen { messages, awaits }
+}
+
+/// Determine whether a visible thread involves `caller` (actionably awaiting them, authored or
+/// await-mutated by them, mentioning them or `@all` in an active message, or replying directly to
+/// one of their messages), independent of how far `caller`'s inbox cursor has advanced.
+pub fn thread_is_mine(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    caller: &BoardCaller,
+) -> bool {
+    if projection.root_retracted(thread.uid) {
+        return false;
+    }
+    if ThreadContext::for_thread(projection, thread, caller, None)
+        .thread_priority()
+        .is_mine()
+    {
+        return true;
+    }
+    let handle = caller.handle();
+    thread.message_order.iter().any(|&uid| {
+        let Some(msg) = projection.message(uid) else {
+            return false;
+        };
+        if msg.is_retracted() {
+            return false;
+        }
+        if msg
+            .visible_mentions()
+            .iter()
+            .any(|mention| mention == handle || mention == "all")
+        {
+            return true;
+        }
+        msg.reply_to.is_some_and(|parent_uid| {
+            projection
+                .message(parent_uid)
+                .is_some_and(|parent| caller.owns(&parent.actor))
+        })
+    })
 }
 
 pub fn is_unseen_event(

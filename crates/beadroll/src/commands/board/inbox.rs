@@ -5,7 +5,7 @@ use std::time::Duration;
 use beadroll_core::board::{
     BoardCaller, BoardCursor, BoardInboxDelta, BoardInboxInput, INBOX_BODY_BUDGET_BYTES, InboxItem,
     InboxItemKind, InboxLimit, InboxOptions, InboxPlan, InboxPriority, InboxScope,
-    plan_multi_board_inbox,
+    plan_multi_board_inbox_scoped,
 };
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
@@ -58,13 +58,13 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         })
         .collect();
 
-    let mut plan = plan_multi_board_inbox(
+    let mut plan = plan_multi_board_inbox_scoped(
         &inputs,
         current_project,
+        args.scope,
         InboxOptions {
             limit: args.limit,
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
-            scope: args.scope,
         },
     );
 

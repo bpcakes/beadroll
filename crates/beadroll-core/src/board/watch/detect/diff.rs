@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::board::{
     AwaitKindTag, BoardAncestry, BoardMessage, BoardThread, InboxPriority, ThreadContext,
     ValidatedCoverage, classify_standalone_await_tag, is_unseen_event, message_priority,
+    thread_is_mine,
 };
 use crate::id::EventId;
 
@@ -243,11 +244,11 @@ fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) -> bool 
         }
     }
 
-    if mine_only
-        && !any_candidate_mine
-        && scan.prev.is_none()
-        && !scan.ctx.thread_priority().is_mine()
-    {
+    let involves_caller = !mine_only
+        || thread_is_mine(scan.input.projection, scan.thread, scan.input.caller)
+        || any_candidate_mine;
+
+    if !involves_caller && scan.prev.is_none() {
         return false;
     }
 
@@ -256,8 +257,8 @@ fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) -> bool 
             .push((scan.thread.uid, owned_active_new));
     }
 
-    if mine_only && !any_candidate_mine {
-        candidates.clear();
+    if !involves_caller {
+        candidates.retain(|_, candidate| matches!(candidate, ThreadCandidate::Restore));
     }
 
     let standalone = emit_ordered_candidates(scan, candidates, out);
@@ -309,7 +310,7 @@ fn collect_standalone_await_candidates(
         && (*scan.input.filter != WaitFilter::InboxMine
             || any_mine
             || scan.prev.is_some()
-            || scan.ctx.thread_priority().is_mine())
+            || thread_is_mine(scan.input.projection, scan.thread, scan.input.caller))
     {
         scan.curr.kind_frontier.retain(|id| !pending.contains(id));
         restore_seen_kind(scan);

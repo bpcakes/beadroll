@@ -50,12 +50,19 @@ pub struct BoardActorOptions<'a> {
 #[derive(Clone, Debug)]
 pub struct BoardIdentity {
     pub actor: ActorMeta,
+    event_actor: ActorMeta,
     pub caller: BoardCaller,
     pub project: Option<String>,
     project_source: ProjectSource,
 }
 
 impl BoardIdentity {
+    /// Actor metadata stamped onto emitted journal events, including any parent-process
+    /// harness discovered for an explicit-handle write without altering review tokens.
+    pub fn event_actor(&self) -> &ActorMeta {
+        &self.event_actor
+    }
+
     /// Recheck the checkout config observed during identity resolution without running Git.
     pub fn project_unchanged(&self) -> bool {
         self.project_source.unchanged()
@@ -104,39 +111,64 @@ pub fn derive_board_actor(
     effective_settings.git.check()?;
 
     let explicit = explicit_handle_input(&effective_settings, options);
-    let probe = if explicit.is_some() && options.mode == BoardIdentityMode::Read {
-        // Explicit handles never fall back to the human registry default; skip the
-        // 12-step ps walk on reads, where actor.agent is not published.
-        HarnessProbe::Skip
-    } else {
-        options.harness_probe
-    };
-    let fallback = match explicit {
-        Some(_) => ExplicitFallback::Allow,
-        None => ExplicitFallback::Deny,
-    };
-    let (detected_agent, detected_thread) =
-        detect_board_agent(&effective_settings, options.mode, probe, fallback, nearest)?;
-
     if let Some((source, raw_explicit)) = explicit {
+        // Keep review and request-token identity identical across reads and writes by skipping
+        // `ps` for `actor`, and resolve the project before any optional write-time `ps` probe so
+        // a timed-out probe cannot discard `BEAD_PROJECT` or checkout configuration.
+        let (detected_agent, detected_thread) = detect_board_agent(
+            &effective_settings,
+            options.mode,
+            HarnessProbe::Skip,
+            ExplicitFallback::Allow,
+            nearest,
+        )?;
         let handle = resolve_explicit_handle(source, raw_explicit, options.mode)?;
         let (project, project_source) =
             resolve_best_effort_project(&effective_settings, options.explicit_project, None)?;
         let caller = BoardCaller::by_handle(handle.clone()).ok_or_else(|| {
             Error::Config(format!("invalid board handle {handle:?}; pass --as HANDLE"))
         })?;
-        return Ok(BoardIdentity {
-            actor: ActorMeta {
+        let actor = ActorMeta {
+            name: handle.clone(),
+            agent: detected_agent,
+            thread: detected_thread,
+            project: project.clone(),
+        };
+        let event_actor = if options.mode == BoardIdentityMode::Write
+            && options.harness_probe == HarnessProbe::Allow
+        {
+            let (write_agent, write_thread) = detect_board_agent(
+                &effective_settings,
+                options.mode,
+                HarnessProbe::Allow,
+                ExplicitFallback::Allow,
+                nearest,
+            )?;
+            ActorMeta {
                 name: handle,
-                agent: detected_agent,
-                thread: detected_thread,
+                agent: write_agent,
+                thread: write_thread,
                 project: project.clone(),
-            },
+            }
+        } else {
+            actor.clone()
+        };
+        return Ok(BoardIdentity {
+            actor,
+            event_actor,
             caller,
             project,
             project_source,
         });
     }
+
+    let (detected_agent, detected_thread) = detect_board_agent(
+        &effective_settings,
+        options.mode,
+        options.harness_probe,
+        ExplicitFallback::Deny,
+        nearest,
+    )?;
 
     if let Some(agent) = detected_agent {
         return derive_agent_identity(&effective_settings, options, agent, detected_thread);
@@ -153,13 +185,15 @@ pub fn derive_board_actor(
     let caller = BoardCaller::by_handle(handle.clone()).ok_or_else(|| {
         Error::Config(format!("invalid board handle {handle:?}; pass --as HANDLE"))
     })?;
+    let actor = ActorMeta {
+        name: handle,
+        agent: None,
+        thread: None,
+        project: project.clone(),
+    };
     Ok(BoardIdentity {
-        actor: ActorMeta {
-            name: handle,
-            agent: None,
-            thread: None,
-            project: project.clone(),
-        },
+        event_actor: actor.clone(),
+        actor,
         caller,
         project,
         project_source,
@@ -201,13 +235,15 @@ fn derive_agent_identity(
             Error::Config(format!("invalid board handle {handle:?}; pass --as HANDLE"))
         })?,
     };
+    let actor = ActorMeta {
+        name: handle,
+        agent: Some(agent),
+        thread: detected_thread,
+        project: project.clone(),
+    };
     Ok(BoardIdentity {
-        actor: ActorMeta {
-            name: handle,
-            agent: Some(agent),
-            thread: detected_thread,
-            project: project.clone(),
-        },
+        event_actor: actor.clone(),
+        actor,
         caller,
         project,
         project_source,

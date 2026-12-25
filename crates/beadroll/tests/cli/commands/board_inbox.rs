@@ -486,4 +486,22 @@ fn board_inbox_mine_skips_project_and_elsewhere_threads_and_preserves_flag_in_hi
         unscoped["items"][0]["thread_id"].as_str(),
         Some(project_tid.as_str())
     );
+
+    // Follow-up replies without a fresh @mention stay eligible across paginated --mine reads.
+    let paged_tid = post(&["random", "Paging @georg", "--as", "alice"]);
+    let follow = cli.expect_json([
+        "board",
+        "reply",
+        &paged_tid,
+        "Ordinary follow-up",
+        "--as",
+        "alice",
+    ]);
+    let page1 = run_inbox(&["--mine", "--limit", "1"]);
+    assert_eq!(page1["delivered"].as_i64(), Some(1));
+    assert_eq!(page1["has_more"], Json::Bool(true));
+    let page2 = run_inbox(&["--mine", "--limit", "1"]);
+    assert_eq!(page2["delivered"].as_i64(), Some(1));
+    assert_eq!(page2["items"][0]["id"], follow["id"]);
+    assert_eq!(page2["has_more"], Json::Bool(false));
 }

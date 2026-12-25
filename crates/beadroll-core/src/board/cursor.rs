@@ -46,7 +46,8 @@ pub(super) use encode::write_bounded_cursor;
 pub use flaws::resolve_flaw_thread;
 pub use inbox::{
     AwaitKindTag, ThreadUnseen, classify_standalone_await_tag, count_thread_unseen,
-    is_unseen_event, message_priority, plan_board_inbox, plan_multi_board_inbox,
+    is_unseen_event, message_priority, plan_board_inbox, plan_board_inbox_scoped,
+    plan_multi_board_inbox, plan_multi_board_inbox_scoped, thread_is_mine,
 };
 
 pub const BOARD_CURSOR_VERSION: u64 = 1;
@@ -158,20 +159,10 @@ pub enum InboxScope {
     Mine,
 }
 
-impl InboxScope {
-    pub const fn includes(self, highest_priority: InboxPriority) -> bool {
-        match self {
-            Self::All => true,
-            Self::Mine => highest_priority.is_mine(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InboxOptions {
     pub limit: InboxLimit,
     pub body_budget_bytes: usize,
-    pub scope: InboxScope,
 }
 
 impl Default for InboxOptions {
@@ -179,7 +170,6 @@ impl Default for InboxOptions {
         Self {
             limit: InboxLimit::default(),
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
-            scope: InboxScope::default(),
         }
     }
 }

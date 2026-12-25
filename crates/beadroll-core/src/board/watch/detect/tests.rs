@@ -259,3 +259,210 @@ fn inbox_mine_filter_ignores_uninvolved_chatter_and_delivers_context_when_mentio
         .collect();
     assert_eq!(noise_msgs, vec![noise_thread, keep_reply, mention_georg]);
 }
+
+#[test]
+fn personal_watch_excludes_unrelated_threads_previously_read_in_unfiltered_inbox() {
+    use crate::board::{InboxOptions, InboxScope, ThreadStatus, plan_board_inbox};
+
+    let caller = BoardCaller::by_handle("georg").unwrap();
+    let replica = rep("33333333");
+    let now = 1_750_000_000_000;
+    let unrelated = ev_id(now, 1);
+    let events = vec![open_ev(
+        unrelated,
+        (replica, "alice"),
+        vec![],
+        "general",
+        "unrelated post",
+        "fyi",
+        &[],
+    )];
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&encode_all(&events), replica, "seg1");
+    let proj1 = journal.replay();
+
+    // Georg reads Alice's unrelated post via the unfiltered inbox so cursor.threads records it.
+    let mut cursor = BoardCursor::empty(&caller, now);
+    let plan = plan_board_inbox(
+        "main",
+        &proj1,
+        &cursor,
+        &caller,
+        None,
+        InboxOptions::default(),
+    );
+    assert_eq!(plan.items.len(), 1);
+    cursor.apply_delivery_delta(&proj1, &caller, &plan.deltas["main"], now);
+    assert!(cursor.threads.contains_key(&unrelated));
+
+    let seeded = seed_board_watch_state(
+        SeedBoardInput {
+            key: BoardKey {
+                store_id: "main".to_owned(),
+                generation: "first".to_owned(),
+            },
+            projection: &proj1,
+            caller: &caller,
+            current_project: None,
+            now_ms: now,
+        },
+        WatchBaseline::InboxScoped(cursor, InboxScope::Mine),
+    );
+    assert!(!seeded.watched_threads.contains_key(&unrelated));
+
+    let mut phase2 = events;
+    phase2.push(BoardEvent {
+        id: ev_id(now, 2),
+        replica,
+        deps: vec![unrelated],
+        actor: ActorMeta::named("alice"),
+        op: BoardOp::ThreadStatus {
+            thread_uid: unrelated,
+            status: ThreadStatus::Resolved,
+            reason: None,
+        },
+    });
+    let mut journal2 = BoardJournal::new();
+    journal2.add_segment(&encode_all(&phase2), replica, "seg2");
+    let proj2 = journal2.replay();
+    let collected = collect_board_events(
+        &CollectBoardInput {
+            alias: "main",
+            prefix: "msg",
+            projection: &proj2,
+            caller: &caller,
+            current_project: None,
+            filter: &WaitFilter::InboxMine,
+            stream_mode: StreamMode::Stream,
+        },
+        &seeded,
+        || Ok::<_, ()>(()),
+    )
+    .unwrap();
+    assert!(collected.events.is_empty());
+}
+
+fn step_mine_stream(
+    proj: &BoardProjection,
+    caller: &BoardCaller,
+    state: &mut BoardWatchState,
+    now: u64,
+) -> Vec<WatchEvent> {
+    let batch = collect_board_events(
+        &CollectBoardInput {
+            alias: "main",
+            prefix: "msg",
+            projection: proj,
+            caller,
+            current_project: None,
+            filter: &WaitFilter::InboxMine,
+            stream_mode: StreamMode::Stream,
+        },
+        state,
+        || Ok::<_, ()>(()),
+    )
+    .unwrap();
+    for ev in &batch.events {
+        apply_watch_advance(state, proj, caller, &ev.advance, now);
+    }
+    batch.events
+}
+
+#[test]
+fn personal_watch_restores_retracted_context_root_without_new_personal_message() {
+    use crate::board::fixtures::msg_ev;
+    use crate::board::{InboxScope, MessageAwaitDelta, RetractState};
+
+    let caller = BoardCaller::by_handle("georg").unwrap();
+    let replica = rep("44444444");
+    let now = 1_750_000_000_000;
+    let root = ev_id(now, 1);
+    let mention = ev_id(now, 2);
+    let replay_slice = |slice: &[BoardEvent]| {
+        let mut journal = BoardJournal::new();
+        journal.add_segment(&encode_all(slice), replica, "seg");
+        journal.replay()
+    };
+
+    let mut events = vec![
+        open_ev(
+            root,
+            (replica, "alice"),
+            vec![],
+            "eng",
+            "context root",
+            "fyi",
+            &[],
+        ),
+        msg_ev(
+            mention,
+            (replica, "carol"),
+            vec![root],
+            root,
+            "cc @georg",
+            None,
+            MessageAwaitDelta::default(),
+        ),
+    ];
+    let proj1 = replay_slice(&events);
+    let mut state = seed_board_watch_state(
+        SeedBoardInput {
+            key: BoardKey {
+                store_id: "main".to_owned(),
+                generation: "first".to_owned(),
+            },
+            projection: &proj1,
+            caller: &caller,
+            current_project: None,
+            now_ms: now,
+        },
+        WatchBaseline::InboxScoped(BoardCursor::empty(&caller, now), InboxScope::Mine),
+    );
+    assert_eq!(step_mine_stream(&proj1, &caller, &mut state, now).len(), 2);
+    assert!(!state.watched_threads[&root].root_retracted);
+
+    let retract_id = ev_id(now, 3);
+    for (id, dep, target_state) in [
+        (retract_id, mention, RetractState::Retracted),
+        (ev_id(now, 4), retract_id, RetractState::Active),
+    ] {
+        events.push(BoardEvent {
+            id,
+            replica,
+            deps: vec![dep],
+            actor: ActorMeta::named("alice"),
+            op: BoardOp::MessageRetract {
+                message_uid: root,
+                state: target_state,
+                reason: None,
+            },
+        });
+        let emitted = step_mine_stream(&replay_slice(&events), &caller, &mut state, now);
+        assert_eq!(emitted.len(), 1);
+        match (target_state, &emitted[0].payload) {
+            (
+                RetractState::Retracted,
+                WatchEventPayload::Retract {
+                    msg_uid,
+                    is_root: true,
+                    ..
+                },
+            ) => assert_eq!(*msg_uid, root),
+            (
+                RetractState::Active,
+                WatchEventPayload::Restore {
+                    msg_uid,
+                    is_root: true,
+                    ..
+                },
+            ) => assert_eq!(*msg_uid, root),
+            other => panic!("unexpected payload: {other:?}"),
+        }
+    }
+    assert!(!state.watched_threads[&root].root_retracted);
+    assert!(
+        state.watched_threads[&root]
+            .known_active_messages
+            .contains(&root)
+    );
+}

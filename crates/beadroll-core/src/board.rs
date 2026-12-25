@@ -62,7 +62,8 @@ pub use cursor::{
     InboxPlan, InboxPriority, InboxScope, ThreadContext, ThreadCursor, ThreadDeliveryDelta,
     ThreadUnseen, ValidatedCoverage, caller_hash, classify_standalone_await_tag,
     count_thread_unseen, is_unseen_event, maximal_ids, message_priority, plan_board_inbox,
-    plan_multi_board_inbox, resolve_flaw_thread, truncate_utf8_preview,
+    plan_board_inbox_scoped, plan_multi_board_inbox, plan_multi_board_inbox_scoped,
+    resolve_flaw_thread, thread_is_mine, truncate_utf8_preview,
 };
 pub use details::{MessageDetails, QuestionOption};
 pub use digest::Digest128;

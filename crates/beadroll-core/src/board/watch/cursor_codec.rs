@@ -72,7 +72,8 @@ impl WaitFilter {
     pub fn mode_name(&self) -> &'static str {
         match self {
             Self::All => "all",
-            Self::Inbox | Self::InboxMine => "inbox",
+            Self::Inbox => "inbox",
+            Self::InboxMine => "inbox_mine",
             Self::Channel(_) => "channel",
             Self::Thread { .. } => "thread",
         }
@@ -250,8 +251,7 @@ pub fn decode_wait_cursor_file(bytes: &[u8]) -> Result<WaitCursorFile, WatchCurs
 fn encode_filter(filter: &WaitFilter) -> Value {
     let fields = Fields::new().with("mode", filter.mode_name());
     match filter {
-        WaitFilter::All | WaitFilter::Inbox => fields,
-        WaitFilter::InboxMine => fields.with("scope", "mine"),
+        WaitFilter::All | WaitFilter::Inbox | WaitFilter::InboxMine => fields,
         WaitFilter::Channel(ch) => fields.with("channel", ch.as_str()),
         WaitFilter::Thread {
             store_id,
@@ -271,12 +271,8 @@ fn decode_filter(val: Option<&Value>) -> Result<WaitFilter, WatchCursorError> {
     };
     match require_str(obj, "mode")? {
         "all" => Ok(WaitFilter::All),
-        "inbox" => match obj.get("scope") {
-            None | Some(Value::Null) => Ok(WaitFilter::Inbox),
-            Some(Value::Str(s)) if s == "all" => Ok(WaitFilter::Inbox),
-            Some(Value::Str(s)) if s == "mine" => Ok(WaitFilter::InboxMine),
-            Some(_) => Err(invalid("wait cursor file has invalid inbox `scope`")),
-        },
+        "inbox" => Ok(WaitFilter::Inbox),
+        "inbox_mine" => Ok(WaitFilter::InboxMine),
         "channel" => {
             let ch = require_str(obj, "channel")?.to_owned();
             if !is_valid_board_channel(&ch) {

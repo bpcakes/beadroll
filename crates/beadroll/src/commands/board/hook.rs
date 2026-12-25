@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::{
-    BoardCaller, BoardProjection, InboxLimit, InboxOptions, plan_board_inbox,
+    BoardCaller, BoardProjection, InboxLimit, InboxOptions, plan_board_inbox_scoped,
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::ReplicaId;
@@ -148,16 +148,16 @@ fn run_inner(
     )?;
     let now = ctx.detached.clock.real_ms();
     let cursor = load_board_cursor_readonly(&store, &projection, &caller, now).ok()?;
-    let plan = plan_board_inbox(
+    let plan = plan_board_inbox_scoped(
         &alias,
         &projection,
         &cursor,
         &caller,
         project.as_deref(),
+        args.scope,
         InboxOptions {
             limit: InboxLimit::from_cli(notice::MAX_NOTICE_ITEMS),
             body_budget_bytes: usize::MAX,
-            scope: args.scope,
         },
     );
 

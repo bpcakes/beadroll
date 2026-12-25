@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 
-use beadroll_core::board::{BoardOp, BoardProjection, count_thread_unseen};
+use beadroll_core::board::{BoardOp, BoardProjection, count_thread_unseen, thread_is_mine};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
@@ -116,6 +116,14 @@ pub(super) fn refuse_unread(
     } else {
         counted(unseen.total(), "unread item", "unread items")
     };
+    let mine = if proj
+        .thread(thread_uid)
+        .is_some_and(|thread| thread_is_mine(proj, thread, &identity.caller))
+    {
+        " --mine"
+    } else {
+        ""
+    };
     let explicit = if as_handle.is_some()
         || ctx.actor_flag.is_some()
         || ctx.original.var("BEAD_ACTOR").is_some()
@@ -129,7 +137,7 @@ pub(super) fn refuse_unread(
         format!("thread {id} has {summary} you have not read; nothing was sent"),
     )
     .with_hint(format!(
-        "Run `bead board inbox --board {} --mine{explicit}`, then decide whether the reply still stands.",
+        "Run `bead board inbox --board {}{mine}{explicit}`, then decide whether the reply still stands.",
         selected.alias
     )))
 }
