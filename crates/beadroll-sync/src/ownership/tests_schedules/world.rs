@@ -73,6 +73,8 @@ pub(super) enum Undone {
     UncertainAnswer,
     Pending,
     Receipt,
+    /// A repeated command is taken for a new one instead of being recognized.
+    Recognize,
     /// A store then decides, and publishes, without what others have done.
     Merge,
     /// The remote then takes a push that was not made on its tip.

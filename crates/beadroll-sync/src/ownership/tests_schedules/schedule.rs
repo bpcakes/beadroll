@@ -321,6 +321,30 @@ pub(super) fn run(tape: Tape, undone: Option<Undone>) -> Outcome {
     if shared.borrow().broken.is_none() {
         settle(&shared);
     }
+    finish_outcome(shared)
+}
+
+pub(super) fn run_misclassified_claim_retry() -> Outcome {
+    let shared = Rc::new(RefCell::new(World::new(
+        Tape::seeded(1),
+        Some(Undone::Recognize),
+    )));
+    {
+        let mut world = shared.borrow_mut();
+        world.faults = false;
+        world.tip = Some(0);
+    }
+    drop(sent(&shared, 0, 0, Verb::Claim, Pushes::Judged));
+    let retry = Kind::Ownership(Request {
+        verb: Verb::Claim,
+        wording: Wording::ByName,
+    });
+    let command = command(Rc::clone(&shared), 0, 1, retry);
+    finish(&shared, BTreeMap::from([(0, Box::pin(command) as Command)]));
+    finish_outcome(shared)
+}
+
+fn finish_outcome(shared: Shared) -> Outcome {
     let world = Rc::into_inner(shared).expect("no command outlives its schedule");
     let world = world.into_inner();
     Outcome {

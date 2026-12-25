@@ -74,7 +74,9 @@ pub(super) trait Effects {
 
     fn refused(&self) -> Error;
     fn refused_attempt(&self) -> Error;
+    fn refused_standing(&self) -> Error;
     fn unresolved(&self) -> Error;
+    fn unresolved_standing(&self) -> Error;
     fn contended(&self) -> Error;
 
     async fn lock(&mut self) -> Result<Self::Lock, Error>;
@@ -355,7 +357,12 @@ async fn stands<E: Effects>(
         Some(tip) if on.has_pending(lock).await? => on.fence_off(lock, tip).await?,
         _ => PushOutcome::Ok,
     };
-    fenced(on, outcome)
+    match outcome {
+        PushOutcome::Ok => Ok(ControlFlow::Continue(())),
+        PushOutcome::Rejected => Ok(ControlFlow::Break(())),
+        PushOutcome::Refused => Err(on.refused_standing()),
+        PushOutcome::Uncertain => Err(on.unresolved_standing()),
+    }
 }
 
 /// Whether the round goes on after a fence, or another one is needed.

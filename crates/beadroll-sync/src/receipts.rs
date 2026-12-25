@@ -1,10 +1,10 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::event::BLOCKS;
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_core::journal::{Journal, SettledJournal};
+use beadroll_core::journal::Journal;
 use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_git::IoError;
@@ -13,8 +13,11 @@ use beadroll_store::{
     receipt_files, remove,
 };
 
+mod order;
+
 use crate::error::Error;
 use crate::tx::Deferred;
+pub(crate) use order::Order;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SignatureMatch {
@@ -90,51 +93,6 @@ fn is_there(path: &Path) -> Result<bool, Error> {
 
 fn attempt_id(receipt: &Path) -> Option<EventId> {
     EventId::parse(receipt.file_stem()?.to_str()?)
-}
-
-/// In which order an actor made its accepted attempts. Their names do not tell, since a clock may
-/// go back, but each one's causes hold all that its store could read then.
-pub(crate) struct Order {
-    /// Those known to have been made before another of them.
-    outdated: BTreeSet<EventId>,
-    /// An event without trustworthy causes, which may be why another is not known to be.
-    gap: Option<EventId>,
-}
-
-impl Order {
-    pub(crate) fn of(journal: SettledJournal<'_>, accepted: &BTreeSet<EventId>) -> Self {
-        let invalid = journal.invalid().iter().filter_map(|found| found.event);
-        let quarantined = journal.quarantined().keys().copied();
-        let doubtful: HashSet<EventId> = invalid.chain(quarantined).collect();
-        let mut gap = None;
-        let mut causes = |id: EventId| {
-            let event = journal.event(id);
-            if event.is_none() || doubtful.contains(&id) {
-                gap.get_or_insert(id);
-            }
-            event.map_or(Vec::new(), |event| event.deps().to_vec())
-        };
-        let mut waiting: Vec<EventId> = accepted.iter().flat_map(|id| causes(*id)).collect();
-        let mut seen = HashSet::new();
-        while let Some(id) = waiting.pop() {
-            if seen.insert(id) {
-                waiting.extend(causes(id));
-            }
-        }
-        let outdated = accepted.iter().filter(|id| seen.contains(id));
-        Order {
-            outdated: outdated.copied().collect(),
-            gap,
-        }
-    }
-
-    pub(crate) fn acceptance(&self, accepted: EventId) -> Acceptance {
-        if self.outdated.contains(&accepted) {
-            Acceptance::Outdated
-        } else {
-            Acceptance::Accepted
-        }
-    }
 }
 
 #[derive(Default)]
@@ -410,21 +368,25 @@ pub(crate) fn depends_on_order<N>(settled: &[(N, SignatureMatch, Acceptance)]) -
     accepted.clone().count() > 1 && accepted.any(repeated)
 }
 
-/// Judges receipts that have no pending attempt any more, given in the order of their names.
+/// Judges receipts that have no pending attempt any more.
 pub(crate) fn judge<N>(settled: Vec<(N, SignatureMatch, Acceptance)>) -> Judged<N> {
     let mut recognized = None;
+    let mut ambiguous = false;
     let (mut unaccepted, mut obsolete, mut superseded) = (Vec::new(), Vec::new(), Vec::new());
     for (receipt, matched, acceptance) in settled {
         match (acceptance, matched) {
             (Acceptance::Unaccepted, _) => unaccepted.push(receipt),
             (Acceptance::Outdated, _) => obsolete.push(receipt),
-            // If several match, and none is known to be the last, their names decide.
-            (Acceptance::Accepted, SignatureMatch::Matches) => recognized = Some(receipt),
+            (Acceptance::Accepted, SignatureMatch::Matches) => {
+                if recognized.replace(receipt).is_some() {
+                    ambiguous = true;
+                }
+            }
             (Acceptance::Accepted, SignatureMatch::Other) => superseded.push(receipt),
         }
     }
     match recognized {
-        Some(_) if !superseded.is_empty() => Judged::Unordered,
+        Some(_) if ambiguous || !superseded.is_empty() => Judged::Unordered,
         Some(accepted) => {
             obsolete.append(&mut unaccepted);
             Judged::Recognized { accepted, obsolete }

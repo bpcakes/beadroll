@@ -198,8 +198,16 @@ impl Effects for Simulated {
         Error::RemoteRefused("the attempt".to_owned())
     }
 
+    fn refused_standing(&self) -> Error {
+        Error::RemoteRefused("the standing fence".to_owned())
+    }
+
     fn unresolved(&self) -> Error {
         Error::Unresolved("simulated".to_owned())
+    }
+
+    fn unresolved_standing(&self) -> Error {
+        Error::Unresolved("simulated standing".to_owned())
     }
 
     fn contended(&self) -> Error {
@@ -272,7 +280,15 @@ impl Effects for Simulated {
             }
         }
         let judged = judge(settled);
+        let overlook_retry = world.undone == Some(Undone::Recognize);
         drop(world);
+        let judged = match judged {
+            Judged::Recognized { accepted, obsolete } if overlook_retry => Judged::New {
+                obsolete,
+                superseded: vec![accepted],
+            },
+            judged => judged,
+        };
         match judged {
             Judged::Recognized { accepted, obsolete } => {
                 Ok(Settlement::Accepted(Retry { accepted, obsolete }))
@@ -370,7 +386,11 @@ impl Effects for Simulated {
         match change {
             Change::Ownership(_) => return Ok(()),
             Change::Nothing => {
-                self.shared.borrow_mut().goes_on(actor);
+                let mut world = self.shared.borrow_mut();
+                let published = world.tree_at(world.tip).attempts;
+                if self.owed(&world, &published).is_none() {
+                    world.goes_on(actor);
+                }
                 return Ok(());
             }
             Change::Comment => {}

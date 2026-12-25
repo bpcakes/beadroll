@@ -193,7 +193,7 @@ impl Simulated {
         let pushed = |mode, outcome| self.pushed == Some(Push { mode, outcome });
         let caused = match error {
             Error::SyncConflict(_) => self.rounds == ROUNDS,
-            Error::RemoteRefused(what) if what == "the fence" => {
+            Error::RemoteRefused(what) if what == "the fence" || what == "the standing fence" => {
                 pushed(PublishMode::Fence, PushOutcome::Refused)
             }
             Error::RemoteRefused(_) => pushed(PublishMode::IfChanged, PushOutcome::Refused),

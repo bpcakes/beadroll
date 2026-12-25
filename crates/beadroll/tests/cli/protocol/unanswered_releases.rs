@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Invocation, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, files_ending,
-    sync_in_order, wait_until, within,
+    Gate, Invocation, Machine, PublishedPair, REMOTE_SETTLES, Run, Sandbox, beside, executable,
+    files_ending, sync_in_order, wait_until, within,
 };
 
 use crate::fixtures::{
@@ -339,4 +339,54 @@ fn a_closing_update_whose_answer_was_lost_publishes_nothing_written_meanwhile() 
     assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
     assert_eq!(pending(&a).len(), 1, "the other thread's attempt");
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
+}
+
+#[test]
+fn a_repeated_claim_whose_standing_fence_fails_says_the_claim_stands() {
+    let (sandbox, a) = crate::this_build_tracker("standing-fence");
+    let [key, other] = ["claimed before crash", "other pending"].map(|title| a.create(title));
+    crash_after_confirm(a.cmd(["claim", &key]));
+    crash_before_push(claim_by(&a, &other, Some("t-2")));
+
+    let uncertain = a
+        .cmd(["claim", &key, "--json"])
+        .failpoints("push.reply=fail-reply")
+        .run();
+    uncertain.assert_exit(1).assert_error_code("UNRESOLVED");
+    assert!(
+        uncertain
+            .stderr
+            .contains("the remote accepted this, so it stands"),
+        "{}",
+        uncertain.stderr
+    );
+    assert!(
+        !uncertain.stderr.contains("counts for nothing"),
+        "{}",
+        uncertain.stderr
+    );
+    assert_eq!(pending_receipts(&a).len(), 2);
+
+    let hook = sandbox.origin().join("hooks").join("pre-receive");
+    executable(&hook, "#!/bin/sh\nexit 1\n");
+    let refused = a.cmd(["claim", &key, "--json"]).run();
+    std::fs::remove_file(&hook).unwrap();
+    refused.assert_exit(1).assert_error_code("REMOTE_REFUSED");
+    assert!(
+        refused
+            .stderr
+            .contains("the remote accepted this, so it stands"),
+        "{}",
+        refused.stderr
+    );
+    assert!(
+        !refused.stderr.contains("retrying will not help"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(pending_receipts(&a).len(), 2);
+
+    a.run_json(["claim", &key]).assert_ok();
+    assert!(a.show(&key).get("claim").is_some());
+    assert_eq!(pending_receipts(&a).len(), 1, "only the other thread's");
 }

@@ -207,9 +207,28 @@ fn a_receipt_answers_only_if_every_other_accepted_one_is_known_to_be_older() {
         assert_eq!(judged(&neither_knew_of_the_other), Judged::Unordered);
     }
     assert_eq!(
+        judged(&[(Matches, Outdated), (Matches, Accepted)]),
+        repeats(2, vec![1]),
+        "an older matching receipt is retired once a later one supersedes it"
+    );
+    assert_eq!(
+        judged(&[(Matches, Accepted), (Matches, Outdated)]),
+        repeats(1, vec![2]),
+        "a newer matching receipt is recognized even if its name sorts earlier"
+    );
+    assert_eq!(
         judged(&[(Matches, Accepted), (Matches, Accepted)]),
-        repeats(2, vec![]),
-        "whichever came last, it was this command"
+        Judged::Unordered,
+        "two unordered matching receipts must not guess or leak either receipt"
+    );
+    assert_eq!(
+        judged(&[
+            (Matches, Accepted),
+            (Matches, Accepted),
+            (Matches, Outdated)
+        ]),
+        Judged::Unordered,
+        "an outdated receipt does not resolve two remaining unordered matching ones"
     );
     assert_eq!(
         judged(&[(Matches, Outdated), (Other, Accepted), (Other, Accepted)]),
@@ -430,5 +449,129 @@ fn a_missing_event_does_not_matter_once_the_order_of_the_receipts_is_known() {
         panic!("a claim in a later format still tells what came before it");
     };
     obsolete.retire().unwrap();
+    assert_eq!(store.receipts(), (true, false));
+}
+
+#[test]
+fn two_unordered_matching_receipts_keep_both_and_do_not_leak_for_a_later_command() {
+    let sandbox = Sandbox::new(built_bead());
+    let ws = store(&sandbox, "receipt-same-sig-unordered");
+    let (actor, signature) = command_request("same-sig", "claim --next");
+    let first_id = "0190a8a2-5e9a-7000-8000-000000000001";
+    let second_id = "0190a8a2-5e9a-7000-8000-000000000002";
+    let (first_attempt, first_receipt) = record_receipt(&ws, first_id, &signature);
+    let (second_attempt, second_receipt) = record_receipt(&ws, second_id, &signature);
+    let make = |event_id, issue_num, deps: &[&str]| {
+        let event = Event::claim(event_id, "online", 1)
+            .replica(REPLICA)
+            .deps(deps)
+            .issue(&id(issue_num))
+            .json();
+        encode_events([event]).unwrap()
+    };
+    std::fs::write(&first_attempt, make(first_id, 1, &[])).unwrap();
+    std::fs::write(&second_attempt, make(second_id, 2, &[])).unwrap();
+
+    let Err(error) = settle(
+        &ws,
+        writer_id(REPLICA),
+        &actor,
+        &signature,
+        &[],
+        &Deferred::new(),
+    ) else {
+        panic!("unordered matching receipts for distinct issues must not guess");
+    };
+    assert_eq!(error.code(), Code::Unresolved, "{error}");
+    assert!(first_receipt.exists() && second_receipt.exists());
+
+    // Once the later attempt causally follows the earlier one, the earlier receipt is retired
+    // instead of remaining on disk for a subsequent invocation.
+    std::fs::write(&second_attempt, make(second_id, 2, &[first_id])).unwrap();
+    let recognized = recognize(&ws, &actor, &signature).finish().unwrap();
+    assert_eq!(recognized.events()[0].issue.to_string(), id(2));
+    assert!(!first_receipt.exists());
+    assert!(second_receipt.exists());
+    recognized.retire().unwrap();
+    assert!(!second_receipt.exists());
+
+    let Ok(Settlement::New {
+        obsolete,
+        superseded,
+    }) = settle(
+        &ws,
+        writer_id(REPLICA),
+        &actor,
+        &signature,
+        &[],
+        &Deferred::new(),
+    )
+    else {
+        panic!("a later invocation must run anew once the delivered receipt is retired");
+    };
+    obsolete.retire().unwrap();
+    superseded.retire().unwrap();
+}
+
+#[test]
+fn cyclic_dependencies_keep_accepted_receipts_instead_of_marking_them_outdated() {
+    let sandbox = Sandbox::new(built_bead());
+    for (name, release, claim, between) in [
+        (
+            "mutual-cycle",
+            made(RELEASED, "release", &[CLAIMED]),
+            made(CLAIMED, "claim", &[RELEASED]),
+            Vec::new(),
+        ),
+        (
+            "self-cycle-on-later",
+            made(RELEASED, "release", &[]),
+            made(CLAIMED, "claim", &[RELEASED, CLAIMED]),
+            Vec::new(),
+        ),
+        (
+            "self-cycle-unrelated",
+            made(RELEASED, "release", &[RELEASED]),
+            made(CLAIMED, "claim", &[]),
+            Vec::new(),
+        ),
+        (
+            "cycle-through-intermediate",
+            made(RELEASED, "release", &[]),
+            made(CLAIMED, "claim", &[RELEASED, BETWEEN]),
+            made(BETWEEN, "comment", &[CLAIMED]),
+        ),
+    ] {
+        let store = Unanswered::new(&sandbox, name, "");
+        std::fs::write(&store.release.0, release).unwrap();
+        std::fs::write(&store.claim.0, claim).unwrap();
+        if !between.is_empty() {
+            store.between(&between);
+        }
+        for repeated in [&store.release.2, &store.claim.2] {
+            let Err(error) = store.repeat(repeated) else {
+                panic!("{name}: cyclic accepted receipts must not be deleted or guessed");
+            };
+            assert_eq!(error.code(), Code::Unresolved, "{name}: {error}");
+            assert!(error.to_string().contains("damaged"), "{name}: {error}");
+            assert_eq!(store.receipts(), (true, true), "{name}");
+        }
+    }
+
+    // An older self-cycle does not prevent a clean later attempt from superseding it.
+    let store = Unanswered::new(&sandbox, "clean-after-older-cycle", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[RELEASED])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
+    repeated.finish().unwrap();
+    assert_eq!(store.receipts(), (true, false));
+
+    // An unrelated cycle in the distant past does not prevent ordering clean attempts.
+    let store = Unanswered::new(&sandbox, "unrelated-old-cycle", "");
+    store.between(&made(BETWEEN, "comment", &[BETWEEN]));
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
+    repeated.finish().unwrap();
     assert_eq!(store.receipts(), (true, false));
 }

@@ -188,6 +188,30 @@ fn unresolved(link: &Link<'_>) -> Error {
     ))
 }
 
+fn unresolved_standing(link: &Link<'_>) -> Error {
+    Error::WithHint {
+        source: Box::new(Error::Unresolved(format!(
+            "the remote accepted this, so it stands, but an earlier push from this store could \
+             not be ruled out ({})",
+            link.last_error
+        ))),
+        hint: "the change stands on the remote; run this command again".to_owned(),
+    }
+}
+
+fn refused_standing(link: &Link<'_>) -> Error {
+    Error::WithHint {
+        source: Box::new(Error::RemoteRefused(format!(
+            "the remote accepted this, so it stands, but refuses bead's update of {} to rule out \
+             an earlier push from this store: {}",
+            link.ref_name, link.last_error
+        ))),
+        hint: "the change stands on the remote; report the refusal to a human and run this \
+               command again once the remote allows updates"
+            .to_owned(),
+    }
+}
+
 fn note_remote_published_with(
     ws: &Workspace,
     sync_meta: &SyncMeta,

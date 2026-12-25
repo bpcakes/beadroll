@@ -14,7 +14,7 @@ use super::attempt::{AttemptFiles, confirm};
 use super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::{
     Mode, contended, drop_confirmed_pending, note_fetched_for, note_published,
-    note_remote_published_with, unresolved,
+    note_remote_published_with, refused_standing, unresolved, unresolved_standing,
 };
 use crate::PublishMode;
 use crate::error::Error;
@@ -89,8 +89,16 @@ where
         refused_attempt(&self.link)
     }
 
+    fn refused_standing(&self) -> Error {
+        refused_standing(&self.link)
+    }
+
     fn unresolved(&self) -> Error {
         unresolved(&self.link)
+    }
+
+    fn unresolved_standing(&self) -> Error {
+        unresolved_standing(&self.link)
     }
 
     fn contended(&self) -> Error {

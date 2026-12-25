@@ -130,3 +130,15 @@ fn a_failing_schedule_shrinks_to_a_shorter_one_that_fails_alike() {
     assert_eq!(shrunk.property(), whole.property());
     assert!(shrunk.choices.len() < whole.choices.len());
 }
+
+#[test]
+fn a_misclassified_claim_retry_that_becomes_a_no_op_is_caught() {
+    let outcome = schedule::run_misclassified_claim_retry();
+    assert_eq!(
+        outcome.property(),
+        Some(Property::AnswersWithWhatWasAccepted),
+        "{:?}\n{}",
+        outcome.broken,
+        outcome.trace.join("\n")
+    );
+}
