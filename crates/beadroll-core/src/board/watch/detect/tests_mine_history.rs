@@ -10,7 +10,7 @@ use crate::board::{
     plan_board_inbox_scoped,
 };
 
-fn deliver_cursor(
+pub(super) fn deliver_cursor(
     proj: &BoardProjection,
     caller: &BoardCaller,
     scope: InboxScope,
