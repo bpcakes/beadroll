@@ -1,7 +1,7 @@
 use beadroll_core::json::Object;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{Oid, PushOutcome};
-use beadroll_store::{Sourced, Workspace, WorkspaceLock, relative, segment_files, sweep_pending};
+use beadroll_store::{Sourced, Workspace, WorkspaceLock, relative, segment_files};
 
 use super::{RenameBaseline, SyncFailureKind, nothing_published, refused};
 use crate::PublishMode;
@@ -126,7 +126,7 @@ pub(super) fn sync_round(
     };
     let (locked, kept) = with_lock_keeping(ws, |lock, deferred, out| {
         let mut tip = tip;
-        if !sweep_pending(lock)?.is_empty() {
+        if !SweptPending::read(lock)?.is_empty() {
             tip = link.fetch()?;
         }
         let mut merged = match link.merge_for_sync(tip.as_ref(), baseline, deferred) {
@@ -248,11 +248,11 @@ fn publish_merged(
         return Err(nothing_published(ws, link.endpoint()));
     }
     let pushed = link.unpublished_after(merged)?;
-    let remaining = SweptPending::from_swept(ws, sweep_pending(lock)?);
-    let fence = if remaining.any {
-        PublishMode::Fence
-    } else {
+    let remaining = SweptPending::read(lock)?;
+    let fence = if remaining.is_empty() {
         PublishMode::IfChanged
+    } else {
+        PublishMode::Fence
     };
     let projection = merged.state.as_ref().map(Sourced::projection);
     let outcome =

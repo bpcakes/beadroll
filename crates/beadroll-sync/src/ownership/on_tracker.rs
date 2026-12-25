@@ -7,7 +7,6 @@ use beadroll_core::projection::Projection;
 use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
     Actor, PublicationState, Sourced, Workspace, WorkspaceLock, pending_files, remove,
-    sweep_pending,
 };
 
 use super::attempt::{AttemptFiles, confirm};
@@ -74,7 +73,7 @@ where
     }
 
     fn is_empty(&self, swept: &SweptPending) -> bool {
-        !swept.any
+        swept.is_empty()
     }
 
     fn changes_ownership(&self, change: &Self::Change<'_>) -> bool {
@@ -162,10 +161,7 @@ where
     }
 
     async fn sweep(&mut self, lock: &Held<'w>) -> Result<SweptPending, Error> {
-        Ok(SweptPending::from_swept(
-            self.ws,
-            sweep_pending(&lock.lock)?,
-        ))
+        SweptPending::read(&lock.lock)
     }
 
     async fn has_pending(&mut self, _lock: &Held<'w>) -> Result<bool, Error> {

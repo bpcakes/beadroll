@@ -99,10 +99,10 @@ pub(super) trait Effects {
     ) -> Result<(), Error>;
     async fn retire(&mut self, lock: &Self::Lock, receipts: Self::Receipts) -> Result<(), Error>;
 
-    /// The attempts still pending, which may or may not have been accepted since. Removes what it
-    /// cannot read.
+    /// The attempts still pending, which may or may not have been accepted since, even if their
+    /// files are damaged.
     async fn sweep(&mut self, lock: &Self::Lock) -> Result<Self::Swept, Error>;
-    /// Whether any attempt is still pending in the store, even one that cannot be read.
+    /// Whether any attempt is still pending in the store, even one that is damaged.
     async fn has_pending(&mut self, lock: &Self::Lock) -> Result<bool, Error>;
     /// Publishes the fetched version anew, just as it is, so that no earlier push can land.
     async fn fence_off(&mut self, lock: &Self::Lock, tip: &Oid) -> Result<PushOutcome, Error>;

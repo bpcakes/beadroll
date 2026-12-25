@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
-use beadroll_core::journal::JournalOrder;
+use beadroll_core::journal::{JournalOrder, read_attempt};
 use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
 use beadroll_git::Oid;
@@ -348,23 +348,27 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         }
         let theirs = self.link.blob(tip, sha)?;
         if let Some(pending_path) = ours_pending {
-            if read(pending_path)? != theirs {
-                if target.exists() && read(&target)? == theirs {
-                    self.retire_pending_twin(pending_path, &target)?;
-                    return Ok(false);
+            let ours = read(pending_path)?;
+            if ours == theirs {
+                if local.get(path) != Some(sha) {
+                    self.write_journal(path, &target, &theirs, Some(sha))?;
+                    self.link.ws.forget_claims(&target);
                 }
+                self.retire_pending_twin(pending_path, &target)?;
+                self.facts.confirmed.push(attempt_id);
+                return Ok(false);
+            }
+            if target.exists() && read(&target)? == theirs {
+                self.retire_pending_twin(pending_path, &target)?;
+                return Ok(false);
+            }
+            // A damaged one says nothing against what the remote has.
+            if !read_attempt(&ours, "", None).is_empty() {
                 return Err(Error::AttemptFork(format!(
                     "{path} on the remote is not the attempt this machine has pending under that \
                      id: the machine identity is in use somewhere else"
                 )));
             }
-            if local.get(path) != Some(sha) {
-                self.write_journal(path, &target, &theirs, Some(sha))?;
-                self.link.ws.forget_claims(&target);
-            }
-            self.retire_pending_twin(pending_path, &target)?;
-            self.facts.confirmed.push(attempt_id);
-            return Ok(false);
         }
         let new = if target.exists() {
             write_atomic(
@@ -380,6 +384,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         };
         self.write_journal(path, &target, &theirs, Some(sha))?;
         self.link.ws.forget_claims(&target);
+        if let Some(damaged) = ours_pending {
+            self.retire_pending_twin(damaged, &target)?;
+            self.facts.confirmed.push(attempt_id);
+            return Ok(false);
+        }
         Ok(new)
     }
 

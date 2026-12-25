@@ -180,7 +180,7 @@ mod tests {
         let lock = ws.lock().unwrap();
         assert_eq!(
             sweep_pending(&lock).unwrap(),
-            [tx.ownership().payload().unwrap().events()]
+            std::slice::from_ref(&attempt.pending)
         );
 
         std::fs::remove_dir(receipt).unwrap();

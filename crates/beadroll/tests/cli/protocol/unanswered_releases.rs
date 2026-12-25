@@ -390,3 +390,48 @@ fn a_repeated_claim_whose_standing_fence_fails_says_the_claim_stands() {
     assert!(a.show(&key).get("claim").is_some());
     assert_eq!(pending_receipts(&a).len(), 1, "only the other thread's");
 }
+
+#[test]
+fn a_claim_that_finds_nothing_to_do_outlives_a_release_whose_pending_file_is_damaged() {
+    let names = ["damaged-a", "damaged-b"];
+    let PublishedPair { sandbox, a, b, key } =
+        PublishedPair::with_machines(crate::sandbox(), names, "claim target", crate::this_build);
+    a.bead(["claim", &key]);
+    let held = sandbox.hold_first_push();
+    let release = a.cmd(["release", &key]);
+    let release = release.env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH);
+    release.failpoints("backoff=exit(97)").run().assert_exit(97);
+    assert!(held.stalled(), "the release is still on its way");
+    std::fs::write(&pending(&a)[0], "{").unwrap();
+
+    a.bead(["claim", &key]);
+    held.release();
+    wait_until("the release to arrive", REMOTE_SETTLES, || {
+        held.finished.exists()
+    });
+    sandbox.await_remote_settled();
+
+    sync_in_order(&[&b, &a, &b]);
+    assert!(a.show(&key).get("claim").is_some(), "it said Claimed");
+    assert!(b.show(&key).get("claim").is_some());
+    assert_eq!(pending(&a), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_accepted_release_is_known_again_though_its_pending_file_is_damaged() {
+    let pair = claimed_target("damaged-accepted", crate::this_build);
+    let PublishedPair { a, b, key, .. } = pair;
+    for syncs_first in [false, true] {
+        crash_after_push(&a, &["release", &key, "--json"]);
+        std::fs::write(&pending(&a)[0], "{").unwrap();
+        if syncs_first {
+            a.sync();
+        }
+        let before = pending_receipts(&a).len();
+        a.run_json(["release", &key]).assert_ok();
+        assert_eq!(before, 1, "synced first: {syncs_first}");
+        assert_released(&a, &b, &key);
+        assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
+        a.bead(["claim", &key]);
+    }
+}
