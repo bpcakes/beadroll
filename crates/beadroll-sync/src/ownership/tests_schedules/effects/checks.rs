@@ -135,7 +135,9 @@ impl Simulated {
         });
         let kept: Vec<EventId> = mine.copied().collect();
         let pending = named.is_some_and(|attempt| store.pending.contains(&attempt));
-        let still_known = named.is_some() && named == world.latest_accepted(self.actor);
+        let latest = world.latest_accepted(self.actor);
+        let latest = latest.filter(|id| world.attempts[id].request == self.request);
+        let still_known = named.is_some() && named == latest;
         drop(world);
         if named != owed && !(owed.is_none() && still_known) {
             let why = format!("answers with {named:?}, but {owed:?} was accepted");

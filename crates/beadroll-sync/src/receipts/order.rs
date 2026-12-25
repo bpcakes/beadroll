@@ -36,19 +36,23 @@ impl Order {
         accepted: &BTreeSet<EventId>,
         elsewhere: &BTreeSet<EventId>,
     ) -> Self {
-        let records = journal
-            .records()
-            .filter(|event| event.actor() == Some(actor));
-        let written: HashSet<EventId> = records.map(Event::id).collect();
-        let events = journal.events().values();
-        let events = events
-            .filter(|event| event.replica() == replica.as_str() && written.contains(&event.id()));
-        // The events of an attempt stand or fall together.
-        let mut commands: BTreeMap<EventId, EventId> = events
-            .map(|event| (event.id(), attempt_of(event).unwrap_or(event.id())))
-            .collect();
-        let unread = accepted.iter().filter(|id| journal.event(**id).is_none());
-        commands.extend(unread.map(|id| (*id, *id)));
+        // The records in the journal of the replica tell what is the actor's. The event that replay
+        // settles on may stand for one that another replica has under the same id.
+        let mut unread = accepted.clone();
+        // The events of an attempt stand or fall together, even if a segment repeats one.
+        let mut commands: BTreeMap<EventId, EventId> = BTreeMap::new();
+        let found = |record: &&Event| record.found_in() == replica.as_str();
+        for record in journal.records().filter(found) {
+            let attempt = attempt_of(record);
+            if let Some(attempt) = attempt {
+                unread.remove(&attempt);
+            }
+            if record.actor() == Some(actor) {
+                let command = commands.entry(record.id()).or_insert(record.id());
+                *command = attempt.unwrap_or(*command);
+            }
+        }
+        commands.extend(unread.into_iter().map(|id| (id, id)));
         commands.retain(|_, command| !elsewhere.contains(command));
 
         let mut walk = Walk::new(journal);
@@ -75,10 +79,11 @@ impl Order {
         }
     }
 
+    /// The place of an attempt that a receipt says is the actor's.
     pub(crate) fn place(&self, accepted: EventId) -> Place {
         if self.followed.contains(&accepted) {
             Place::Followed
-        } else if self.open.contains(&accepted) && self.open.len() == 1 {
+        } else if self.open.iter().all(|open| *open == accepted) {
             Place::Last
         } else {
             Place::Unknown

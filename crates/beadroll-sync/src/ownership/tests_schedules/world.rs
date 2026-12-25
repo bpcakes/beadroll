@@ -360,7 +360,7 @@ impl World {
     }
 
     /// With another record of one of the `accepted` attempts, which claims to have come after all
-    /// the others.
+    /// the others. It may be in the journal of another replica.
     pub(super) fn journal_in_conflict(
         &mut self,
         tree: &Tree,
@@ -376,7 +376,9 @@ impl World {
         };
         let mut event = (**event).clone();
         event.insert("deps".into(), Value::from(others));
-        let writer = replica(ACTORS[*actor]);
+        let machine = (ACTORS[*actor] + self.tape.below(MACHINES)) % MACHINES;
+        let writer = replica(machine);
+        event.insert("replica".into(), Value::from(writer.as_str()));
         let mut journal = Journal::new();
         let event = Value::from(event);
         journal.add(event, writer.as_str(), "", JournalOrder::Sequenced);
@@ -395,7 +397,8 @@ impl World {
             let attempt = &self.attempts[id];
             let writer = replica(ACTORS[attempt.actor]);
             let event = attempt.event.clone();
-            journal.add(event, writer.as_str(), "", JournalOrder::Attempt);
+            let file = format!("claims/{id}.json");
+            journal.add(event, writer.as_str(), &file, JournalOrder::Attempt);
         }
     }
 

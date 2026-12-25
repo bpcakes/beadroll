@@ -408,3 +408,45 @@ fn an_attempt_that_only_another_remote_accepted_does_not_count_as_written_since(
         "accepted here too"
     );
 }
+
+/// Puts events in the journal of another replica, which is read before the one of `REPLICA`.
+fn on_another_replica(store: &Unanswered, events: &[u8]) {
+    let folder = store.ws.events_dir.join("aaaa0000");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("000001.jsonl"), events).unwrap();
+}
+
+#[test]
+fn a_claim_since_counts_though_another_replica_has_a_record_of_the_same_id() {
+    let sandbox = Sandbox::new(built_bead());
+    let (someone_else, _) = command_request("someone-else", "comment");
+    let foreign = by(&someone_else, CLAIMED, "comment", &[]).replica("aaaa0000");
+    let foreign = encode_events([foreign.json()]).unwrap();
+    let claim = made(CLAIMED, "claim", &[RELEASED]);
+    for (name, claim) in [("claim-disputed", &claim[..]), ("claim-unread", b"{")] {
+        let store = Unanswered::new(&sandbox, name, "");
+        std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+        std::fs::write(&store.claim.0, claim).unwrap();
+        on_another_replica(&store, &foreign);
+        let Err(error) = store.repeat(&store.release.2) else {
+            panic!("{name}: the claim was overlooked");
+        };
+        assert_eq!(error.code(), Code::Unresolved, "{name}: {error}");
+        assert_eq!(store.receipts(), (true, true), "{name}");
+    }
+}
+
+#[test]
+fn an_attempt_is_not_followed_by_an_event_of_its_own_that_a_segment_repeats() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "receipt-repeated-event", "");
+    std::fs::remove_file(&store.claim.1).unwrap();
+    let first = by(&store.actor, RELEASED, "release", &[]);
+    let second = by(&store.actor, CLAIMED, "release", &[RELEASED]).issue(&id(2));
+    let [first, second] = [first.json(), second.json()];
+    store.between(&encode_events([second.clone()]).unwrap());
+    let attempt = encode_events([first, second]).unwrap();
+    std::fs::write(&store.release.0, attempt).unwrap();
+    let recognized = recognize(&store.ws, &store.actor, &store.release.2);
+    assert_eq!(recognized.finish().unwrap().events().len(), 2);
+}
