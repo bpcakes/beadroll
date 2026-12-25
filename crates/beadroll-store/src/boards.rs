@@ -476,6 +476,8 @@ mod tests;
 #[cfg(test)]
 mod tests_actor;
 #[cfg(test)]
+mod tests_actor_harness;
+#[cfg(test)]
 mod tests_cursors;
 #[cfg(test)]
 mod tests_leave;

@@ -18,7 +18,7 @@ use super::args::{force_mode, given_text, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
 use crate::commands::board::{
     AckArgs, AckMode, AwaitAction, AwaitArgs, BoardContext, PostArgs, ReplyArgs, RetractArgs,
-    StatusTransitionArgs,
+    StatusTransitionArgs, UnreadGuard,
 };
 use crate::commands::{Failure, OutputMode};
 
@@ -299,6 +299,11 @@ pub(super) fn reply(
     if !ns.texts("issue").is_empty() {
         crate::commands::board::validate_ask_handles(&ask, "--ask")?;
     }
+    let unread = if ns.flag("expect_read") {
+        UnreadGuard::Refuse
+    } else {
+        UnreadGuard::Allow
+    };
     Ok(ReplyArgs {
         thread_id,
         board: opt_text(ns, "board", "--board")?,
@@ -306,6 +311,7 @@ pub(super) fn reply(
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         reply_to,
         ask,
+        unread,
         await_mode,
         write_mode: write_mode(ns),
     })

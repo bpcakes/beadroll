@@ -4,6 +4,16 @@ mod invalidation;
 mod seed;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_mine;
+#[cfg(test)]
+mod tests_mine_escalations;
+#[cfg(test)]
+mod tests_mine_history;
+#[cfg(test)]
+mod tests_mine_lifecycle;
+#[cfg(test)]
+mod tests_mine_transitions;
 
 use crate::board::{
     AwaitAnswerKind, BoardCaller, BoardMessage, BoardProjection, BoardThread, Digest128,
@@ -122,7 +132,7 @@ pub enum WatchAdvance {
     Escalate {
         thread_uid: EventId,
         op_delivery: Option<(EventId, Digest128)>,
-        compound_escalate_op: Option<(EventId, Digest128)>,
+        delivered_escalate_ops: Vec<(EventId, Digest128)>,
         kind: String,
         kind_winner_id: Option<EventId>,
         kind_frontier: Vec<EventId>,
@@ -143,6 +153,10 @@ pub enum WatchAdvance {
         thread_uid: EventId,
         message: RetractionFrontier,
         ancestry_digest: Digest128,
+    },
+    SuppressedRestore {
+        thread_uid: EventId,
+        message: RetractionFrontier,
     },
 }
 
@@ -177,11 +191,12 @@ pub struct CollectedBoard {
     pub events: Vec<WatchEvent>,
     pub silent_tracks: Vec<(EventId, WatchedThreadState)>,
     pub owned_active_sync: Vec<(EventId, Vec<RetractionFrontier>)>,
+    pub silent_advances: Vec<WatchAdvance>,
 }
 
 fn thread_matches_filter(filter: &WaitFilter, board_key: &BoardKey, thread: &BoardThread) -> bool {
     match filter {
-        WaitFilter::All | WaitFilter::Inbox => true,
+        WaitFilter::All | WaitFilter::Inbox | WaitFilter::InboxMine => true,
         WaitFilter::Channel(ch) => thread.channel == *ch,
         WaitFilter::Thread {
             store_id,
@@ -207,6 +222,7 @@ pub fn collect_board_events<E>(
         events: Vec::new(),
         silent_tracks: Vec::new(),
         owned_active_sync: Vec::new(),
+        silent_advances: Vec::new(),
     };
     for (idx, thread) in input.projection.threads().values().enumerate() {
         if idx % 32 == 0 {

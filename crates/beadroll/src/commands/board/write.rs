@@ -2,11 +2,14 @@ mod ack;
 mod awaiting;
 mod choice;
 pub(super) mod guard;
+mod reply;
 pub(crate) use ack::ack;
 pub(super) use ack::{RECEIPT, requires_decision};
 pub(crate) use awaiting::update_awaiting;
 pub(crate) use choice::{choose, review_choice};
 pub(crate) use guard::reviewed_reply;
+pub(crate) use reply::reply;
+use reply::{ReplyPlanInput, finish_reply, plan_reply_in_tx, refuse_unread};
 
 use std::ffi::OsStr;
 
@@ -15,12 +18,12 @@ use beadroll_core::board::{
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_core::json::{Fields, Value};
+use beadroll_core::json::Fields;
 use beadroll_git::{Deadline, redact_urls_in_text};
-use beadroll_store::{BoardBinding, BoardIdentity, BoardIdentityMode};
+use beadroll_store::{BoardBinding, BoardIdentity};
 use beadroll_sync::{
     BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning,
-    BoardWriteWarningKind, plan_reply_await_delta, try_mutate_board,
+    BoardWriteWarningKind, try_mutate_board,
 };
 
 use super::details::MessageView;
@@ -29,8 +32,8 @@ pub(super) use super::read::{
     resolve_thread_id_or_fail as resolve_thread_in_tx,
 };
 use super::{
-    BoardCommandOutput, BoardContext, BoardWarnings, PostArgs, ReplyArgs, SelectedBoard,
-    derive_identity, display_message_id, display_thread_id, publication_name, select_board,
+    BoardCommandOutput, BoardContext, BoardWarnings, PostArgs, SelectedBoard,
+    derive_event_write_identity, display_thread_id, publication_name, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -109,11 +112,10 @@ pub(super) fn execute_board_write<T>(
     let selected = select_board(ctx, board_flag)?;
     let mut replica = selected.store.read_verified_binding()?.replica;
     for _ in 0..2 {
-        let identity =
-            derive_identity(ctx, &selected, replica, as_handle, BoardIdentityMode::Write)?;
+        let identity = derive_event_write_identity(ctx, &selected, replica, as_handle)?;
         let result = try_mutate_board(
             &selected.store,
-            &identity.actor,
+            identity.event_actor(),
             mode,
             Deadline::Never,
             |proj, binding| {
@@ -305,144 +307,6 @@ pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOut
         line,
         warnings,
     ))
-}
-
-struct PlannedReply {
-    thread_uid: EventId,
-    thread_short_id: String,
-    reply_to: Option<(EventId, String)>,
-    answered: Option<&'static [&'static str]>,
-    added: Vec<String>,
-    cleared: bool,
-}
-
-struct ReplyPlanInput<'a> {
-    thread_raw: &'a str,
-    reply_to_raw: Option<&'a str>,
-    body: &'a str,
-    actor_name: &'a str,
-    await_mode: beadroll_sync::ReplyAwaitMode,
-    extra_ask: &'a [String],
-}
-
-fn plan_reply_in_tx(
-    proj: &BoardProjection,
-    prefix: &str,
-    input: ReplyPlanInput<'_>,
-) -> Result<BoardTxPlan<PlannedReply>, Failure> {
-    let thread_uid = resolve_thread_in_tx(proj, prefix, input.thread_raw)?;
-    ensure_unretracted_root(proj, prefix, thread_uid)?;
-    let thread_short_id = display_thread_id(proj, prefix, thread_uid);
-    let reply_to = match input.reply_to_raw {
-        Some(raw) => {
-            let msg_uid = resolve_message_in_tx(proj, prefix, raw)?;
-            let Some(msg) = proj.message(msg_uid) else {
-                return Err(Failure::new(
-                    Code::MessageNotFound,
-                    format!("message not found: {raw}"),
-                ));
-            };
-            if msg.thread_uid != thread_uid {
-                return Err(Failure::new(
-                    Code::Validation,
-                    format!("message {raw} does not belong to thread {thread_short_id}"),
-                ));
-            }
-            let msg_short = display_message_id(proj, prefix, msg_uid);
-            Some((msg_uid, msg_short))
-        }
-        None => None,
-    };
-    let delta = plan_reply_await_delta(
-        proj,
-        thread_uid,
-        input.actor_name,
-        input.await_mode,
-        input.extra_ask,
-    )
-    .map_err(Failure::from)?;
-    let planned = PlannedReply {
-        thread_uid,
-        thread_short_id,
-        reply_to: reply_to.clone(),
-        answered: delta.await_answer.map(|k| k.as_wire_slice()),
-        added: delta.await_add.clone(),
-        cleared: delta.await_clear.is_clear(),
-    };
-    Ok(BoardTxPlan::Emit {
-        op: BoardOp::MessageAdd {
-            thread_uid,
-            body: input.body.to_owned(),
-            reply_to: reply_to.map(|(uid, _)| uid),
-            await_delta: delta,
-        },
-        output: planned,
-    })
-}
-
-pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandOutput, Failure> {
-    let extra_ask = validate_ask_handles(&args.ask, "--ask")?;
-    let executed = execute_board_write(
-        ctx,
-        args.board.as_deref(),
-        args.as_handle.as_deref(),
-        args.write_mode,
-        |proj, binding, identity, _| {
-            plan_reply_in_tx(
-                proj,
-                binding.prefix.as_str(),
-                ReplyPlanInput {
-                    thread_raw: &args.thread_id,
-                    reply_to_raw: args.reply_to.as_deref(),
-                    body: &args.body,
-                    actor_name: &identity.actor.name,
-                    await_mode: args.await_mode,
-                    extra_ask: &extra_ask,
-                },
-            )
-        },
-    )?;
-
-    finish_reply(executed, |fields| {
-        MessageView::full(&args.body).with_fields(fields)
-    })
-}
-
-fn finish_reply(
-    executed: ExecutedBoardWrite<PlannedReply>,
-    attach: impl FnOnce(Fields) -> Fields,
-) -> Result<BoardCommandOutput, Failure> {
-    let (fields, line) = emitted_message(&executed.outcome)?;
-    let warnings = executed.warnings();
-    let planned = executed.outcome.value;
-
-    let answered_vals: Vec<Value> = planned
-        .answered
-        .unwrap_or(&[])
-        .iter()
-        .copied()
-        .map(Value::from)
-        .collect();
-    let mut fields = fields
-        .with("thread_id", planned.thread_short_id.as_str())
-        .with("thread_uid", planned.thread_uid.to_string())
-        .with("board", executed.selected.alias.as_str())
-        .with("author", executed.identity.actor.name.as_str())
-        .with("await_answered", answered_vals)
-        .with("await_added", planned.added)
-        .with("await_cleared", planned.cleared)
-        .with(
-            "publication",
-            publication_name(executed.outcome.publication),
-        );
-    if let Some((rt_uid, rt_id)) = planned.reply_to {
-        fields = fields
-            .with("reply_to", rt_id)
-            .with("reply_to_uid", rt_uid.to_string());
-    }
-    let mut output = message_reply(attach(fields), line, warnings);
-    output.reply_publication = Some(executed.outcome.publication);
-    Ok(output)
 }
 
 #[cfg(test)]

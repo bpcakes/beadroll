@@ -17,8 +17,8 @@ use super::requests::RequestViewer;
 use super::write::{self, guard};
 use super::{
     AckArgs, AckMode, BoardCommandOutput, BoardContext, ChoiceArgs, PendingArgs, PullMode,
-    ReadSnapshot, ReplyArgs, SelectedBoard, SnoozeArgs, choose, derive_identity, queue, read,
-    reviewed_reply, snooze,
+    ReadSnapshot, ReplyArgs, SelectedBoard, SnoozeArgs, UnreadGuard, choose, derive_identity,
+    queue, read, reviewed_reply, snooze,
 };
 use crate::commands::{Failure, Line, Outcome, OutputMode, Tone};
 
@@ -370,6 +370,7 @@ impl Request {
                     as_handle: self.as_handle,
                     reply_to: None,
                     key: option.key,
+                    unread: UnreadGuard::Allow,
                 },
                 &self.token,
             ),
@@ -382,6 +383,7 @@ impl Request {
                     reply_to: None,
                     body,
                     ask: Vec::new(),
+                    unread: UnreadGuard::Allow,
                     await_mode: ReplyAwaitMode::Default,
                     write_mode: BoardWriteMode::RequirePull,
                 },

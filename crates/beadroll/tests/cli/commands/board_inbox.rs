@@ -1,4 +1,5 @@
 mod hardening;
+mod mine;
 
 use std::path::Path;
 

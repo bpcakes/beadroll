@@ -41,7 +41,7 @@ impl WaitWindow {
         }
         let target = match &self.target {
             WaitTarget::All => "matching event".to_owned(),
-            WaitTarget::Inbox => "inbox event".to_owned(),
+            WaitTarget::Inbox(_) => "inbox event".to_owned(),
             WaitTarget::Channel(ch) => format!("event in channel {ch}"),
             WaitTarget::Thread(id) => format!("event on thread {id}"),
             WaitTarget::Auto(raw) => format!("event for {raw:?}"),

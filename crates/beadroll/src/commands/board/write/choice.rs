@@ -6,12 +6,12 @@ use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
 use super::guard::{self, Request};
 use super::{
     BoardCommandOutput, BoardContext, ReplyPlanInput, execute_board_write, finish_reply,
-    plan_reply_in_tx, resolve_message_in_tx, select_board,
+    plan_reply_in_tx, refuse_unread, resolve_message_in_tx, select_board,
 };
 use crate::cli::visible;
 use crate::commands::board::{
-    ChoiceArgs, details::choice_fields, display_message_id, read::render_single_thread,
-    requests::read_for_review,
+    ChoiceArgs, UnreadGuard, details::choice_fields, display_message_id,
+    read::render_single_thread, requests::read_for_review,
 };
 use crate::commands::{Failure, Line, Tone};
 
@@ -65,6 +65,17 @@ pub(crate) fn review_choice(
         None,
     )?
     .ok_or_else(|| Failure::new(Code::Validation, "no open request for this handle"))?;
+    if args.unread == UnreadGuard::Refuse {
+        refuse_unread(
+            ctx,
+            &board,
+            projection,
+            &snap.binding,
+            &viewer.identity,
+            args.as_handle.as_deref(),
+            &args.thread_id,
+        )?;
+    }
     let (question, option) = selection(args, projection, &snap.binding, &request)?;
     let uid = request.thread.uid;
     let mut lines = vec![Line::from(format!("Board {}  thread {uid}", board.alias))];
@@ -118,6 +129,17 @@ pub(crate) fn choose(
                 Some(expected),
             )?
             .ok_or_else(guard::changed)?;
+            if args.unread == UnreadGuard::Refuse {
+                refuse_unread(
+                    ctx,
+                    selected,
+                    projection,
+                    binding,
+                    identity,
+                    args.as_handle.as_deref(),
+                    &args.thread_id,
+                )?;
+            }
             let (question, option) = selection(args, projection, binding, &request)?;
             let body = question.answer(&option);
             plan_reply_in_tx(

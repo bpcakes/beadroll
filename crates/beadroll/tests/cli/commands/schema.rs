@@ -1,3 +1,4 @@
+mod board;
 mod hints;
 
 use std::collections::BTreeSet;

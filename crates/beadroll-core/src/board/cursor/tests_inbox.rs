@@ -61,7 +61,7 @@ fn retracted_root_hides_concurrent_replies_until_restored() {
     assert_eq!(ids_of(&plan), vec![root, reply]);
 }
 
-fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
+pub(super) fn build_priority_fixture_events(now_ms: u64) -> ([EventId; 6], Vec<BoardEvent>) {
     let r = rep("aaaaaaaa");
     let open = |id, who, ch, body| open_ev(id, r, vec![], actor(who), ch, body);
     let t_elsewhere = id_at(now_ms - 6 * HOUR_MS, 1);
@@ -74,7 +74,7 @@ fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
     let t_await = id_at(now_ms - HOUR_MS, 8);
     let standalone_ask = id_at(now_ms - HOUR_MS + 100, 9);
 
-    let proj = replay(&[
+    let events = vec![
         open(t_elsewhere, "alice", "random", "elsewhere"),
         open(t_project, "alice", "beadroll/sync", "project"),
         open(t_participated, "georg", "other", "my thread"),
@@ -113,7 +113,7 @@ fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
                 },
             },
         },
-    ]);
+    ];
     (
         [
             t_await,
@@ -123,8 +123,13 @@ fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
             t_project,
             t_elsewhere,
         ],
-        proj,
+        events,
     )
+}
+
+pub(super) fn build_priority_fixture(now_ms: u64) -> ([EventId; 6], BoardProjection) {
+    let (ids, events) = build_priority_fixture_events(now_ms);
+    (ids, replay(&events))
 }
 
 #[test]

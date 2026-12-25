@@ -39,7 +39,9 @@ pub(crate) use admin::{init, join, leave, rebind};
 pub(crate) use config::{config, list};
 pub(crate) use doctor::doctor;
 pub(crate) use hook::hook;
-pub(crate) use identity::{BoardContext, derive_identity, derive_identity_with_deadline};
+pub(crate) use identity::{
+    BoardContext, derive_event_write_identity, derive_identity, derive_identity_with_deadline,
+};
 pub(crate) use inbox::inbox;
 pub(crate) use lifecycle::{archive, reopen, resolve, retract};
 pub(crate) use links::select_issues;
@@ -56,7 +58,7 @@ pub(crate) use types::{
     JoinArgs, LeaveArgs, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PendingView,
     PostArgs, PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget,
     RebindArgs, RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SkippedBoard, SnoozeArgs,
-    StatusTransitionArgs, StreamMode, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
+    StatusTransitionArgs, StreamMode, UnreadGuard, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
 pub(crate) use write::{

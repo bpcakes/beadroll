@@ -63,6 +63,15 @@ fn board_wait_validates_flags_and_rejects_invalid_combinations() {
         "USAGE"
     );
     assert_eq!(code(&run(&["board", "wait", "--after", tid])), "USAGE");
+    assert_eq!(code(&run(&["board", "wait", "--mine"])), "USAGE");
+    assert_eq!(
+        code(&run(&["board", "wait", "--channel", "eng", "--mine"])),
+        "USAGE"
+    );
+    assert_eq!(
+        code(&run(&["board", "wait", "--thread", tid, "--mine"])),
+        "USAGE"
+    );
     let cursor_path = root.join("cursor.json");
     assert_eq!(
         code(&run(&[
@@ -317,7 +326,7 @@ fn board_wait_after_skips_ancestors_and_matches_concurrent_and_later_replies() {
     );
 }
 
-fn event_thread_ids(doc: &Json) -> Vec<&str> {
+pub(super) fn event_thread_ids(doc: &Json) -> Vec<&str> {
     doc["events"]
         .as_array()
         .unwrap()

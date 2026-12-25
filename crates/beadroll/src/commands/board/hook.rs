@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::{
-    BoardCaller, BoardProjection, InboxLimit, InboxOptions, plan_board_inbox,
+    BoardCaller, BoardProjection, InboxLimit, InboxOptions, plan_board_inbox_scoped,
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::ReplicaId;
@@ -148,12 +148,13 @@ fn run_inner(
     )?;
     let now = ctx.detached.clock.real_ms();
     let cursor = load_board_cursor_readonly(&store, &projection, &caller, now).ok()?;
-    let plan = plan_board_inbox(
+    let plan = plan_board_inbox_scoped(
         &alias,
         &projection,
         &cursor,
         &caller,
         project.as_deref(),
+        args.scope,
         InboxOptions {
             limit: InboxLimit::from_cli(notice::MAX_NOTICE_ITEMS),
             body_budget_bytes: usize::MAX,
@@ -161,8 +162,18 @@ fn run_inner(
     );
 
     // Phase 4: Format <= 512 B single-line untrusted metadata notice (zero bodies).
-    let line =
-        notice::format_notice_for_agent(args.agent, &alias, &binding.prefix, &projection, &plan)?;
+    let explicit_handle = explicit_handle_override(ctx).map(|_| caller.handle());
+    let line = notice::format_notice_for_agent(
+        args.agent,
+        notice::NoticeTarget {
+            board_alias: &alias,
+            prefix: &binding.prefix,
+            scope: args.scope,
+            explicit_handle,
+        },
+        &projection,
+        &plan,
+    )?;
     // Phase 5: fstat(1)-guarded bounded stdout write without mutating fd 1 flags.
     write_hook_notice(&ctx.detached.git, line, run_lifetime);
     Some(())

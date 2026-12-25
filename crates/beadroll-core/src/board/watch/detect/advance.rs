@@ -146,7 +146,7 @@ fn apply_thread_advance(
         WatchAdvance::Escalate {
             thread_uid,
             op_delivery,
-            compound_escalate_op,
+            delivered_escalate_ops,
             kind,
             kind_winner_id,
             kind_frontier,
@@ -154,28 +154,15 @@ fn apply_thread_advance(
         } => {
             record_delivery(delta, *thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
-                // A stale first receipt still seeds visibility for later replies in the batch.
-                if let Some((id, digest)) = compound_escalate_op
-                    && ancestry.ancestry_digest(*id) != Some(*digest)
-                {
-                    return;
-                }
-                if mode == ApplyMode::InMemory
-                    || should_advance_frontier(ancestry, &tc.kind_frontier, kind_frontier)
-                {
-                    tc.kind = kind.clone();
-                    tc.kind_winner_id = *kind_winner_id;
-                    if tc.kind_frontier != *kind_frontier {
-                        tc.delivered_escalate_ops
-                            .retain(|id, _| kind_frontier.binary_search(id).is_ok());
-                        tc.kind_frontier.clone_from(kind_frontier);
-                    }
-                }
-                if let Some((op_id, digest)) = compound_escalate_op
-                    && tc.kind_frontier.contains(op_id)
-                {
-                    tc.delivered_escalate_ops.insert(*op_id, Some(*digest));
-                }
+                apply_escalate_state(
+                    mode,
+                    tc,
+                    ancestry,
+                    delivered_escalate_ops,
+                    kind,
+                    *kind_winner_id,
+                    kind_frontier,
+                );
             });
         }
         WatchAdvance::Status {
@@ -209,6 +196,87 @@ fn apply_thread_advance(
             let receipt = (message.msg_uid, *ancestry_digest);
             record_delivery(delta, *thread_uid, Some(receipt));
             message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
+        }
+        WatchAdvance::SuppressedRestore {
+            thread_uid,
+            message,
+        } => {
+            message.clear_suppressed_retraction(mode, state, ancestry, *thread_uid);
+        }
+    }
+}
+
+fn apply_escalate_state(
+    mode: ApplyMode,
+    tc: &mut WatchedThreadState,
+    ancestry: &BoardAncestry,
+    delivered_escalate_ops: &[(EventId, Digest128)],
+    kind: &str,
+    kind_winner_id: Option<EventId>,
+    kind_frontier: &[EventId],
+) {
+    let mut valid_receipts: Vec<(EventId, Digest128)> =
+        Vec::with_capacity(delivered_escalate_ops.len());
+    let mut any_stale = false;
+    for &(id, digest) in delivered_escalate_ops {
+        if ancestry.ancestry_digest(id) == Some(digest) {
+            valid_receipts.push((id, digest));
+        } else {
+            any_stale = true;
+        }
+    }
+    if any_stale && valid_receipts.is_empty() {
+        // A stale receipt still seeds visibility for later replies in the batch.
+        return;
+    }
+    if !any_stale {
+        if mode == ApplyMode::InMemory
+            || should_advance_frontier(ancestry, &tc.kind_frontier, kind_frontier)
+        {
+            tc.kind = kind.to_owned();
+            tc.kind_winner_id = kind_winner_id;
+            if tc.kind_frontier != kind_frontier {
+                tc.delivered_escalate_ops
+                    .retain(|id, _| kind_frontier.binary_search(id).is_ok());
+                tc.kind_frontier = kind_frontier.to_vec();
+            }
+        }
+        for (op_id, digest) in valid_receipts {
+            if tc.kind_frontier.binary_search(&op_id).is_ok() {
+                tc.delivered_escalate_ops.insert(op_id, Some(digest));
+            }
+        }
+        return;
+    }
+    // Partial staleness (e.g., one concurrent escalation was replaced under the same ID before
+    // disk persistence): keep valid receipts without installing stale register state so the
+    // replaced head still surfaces while unchanged heads stay suppressed.
+    let valid_ids: Vec<EventId> = valid_receipts.iter().map(|&(id, _)| id).collect();
+    if mode != ApplyMode::InMemory
+        && !should_advance_frontier(ancestry, &tc.kind_frontier, &valid_ids)
+    {
+        return;
+    }
+    if let Some(winner) = kind_winner_id
+        && valid_ids.binary_search(&winner).is_ok()
+        && tc
+            .kind_frontier
+            .iter()
+            .all(|&ex| valid_ids.iter().any(|&inc| ancestry.reaches_or_eq(inc, ex)))
+    {
+        tc.kind = kind.to_owned();
+        tc.kind_winner_id = Some(winner);
+        tc.delivered_escalate_ops
+            .retain(|id, _| valid_ids.binary_search(id).is_ok());
+        tc.kind_frontier = valid_ids;
+    }
+    for (op_id, digest) in valid_receipts {
+        let superseded = tc
+            .kind_frontier
+            .iter()
+            .any(|&ex| ex != op_id && ancestry.reaches_or_eq(ex, op_id));
+        if !superseded {
+            tc.delivered_escalate_ops.insert(op_id, Some(digest));
         }
     }
 }
@@ -335,6 +403,31 @@ impl RetractionFrontier {
             .get(&self.msg_uid)
             .map_or(&[][..], Vec::as_slice);
         should_advance_frontier(ancestry, existing, &self.heads)
+    }
+
+    fn clear_suppressed_retraction(
+        &self,
+        mode: ApplyMode,
+        state: &mut BoardWatchState,
+        ancestry: &BoardAncestry,
+        thread_uid: EventId,
+    ) {
+        let Some(tc) = state.watched_threads.get_mut(&thread_uid) else {
+            return;
+        };
+        if !self.can_advance(mode, tc, ancestry) {
+            return;
+        }
+        if self.heads.is_empty() {
+            tc.message_retract_frontiers.remove(&self.msg_uid);
+        } else {
+            tc.message_retract_frontiers
+                .insert(self.msg_uid, self.heads.clone());
+        }
+        tc.retracted_messages.remove(&self.msg_uid);
+        if self.is_root {
+            tc.root_retracted = false;
+        }
     }
 
     fn set_visibility(&self, tc: &mut WatchedThreadState, target: RetractState) {

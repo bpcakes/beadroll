@@ -174,3 +174,27 @@ fn private_cursor_compacts_all_boards_without_shedding_coverage() {
         WatchCursorError::Invalid("wait cursor file exceeds maximum size of 1 bytes".to_owned())
     );
 }
+
+#[test]
+fn inbox_mine_filter_uses_distinct_mode_rejected_by_older_decoders() {
+    let caller = BoardCaller::by_handle("georg").unwrap();
+    let file = WaitCursorFile {
+        version: WAIT_CURSOR_VERSION,
+        caller_binding: caller.key().to_owned(),
+        filter: WaitFilter::InboxMine,
+        boards: BTreeMap::new(),
+    };
+    let (saved, bytes) = encode_wait_cursor_file(file).unwrap();
+    let raw = std::str::from_utf8(&bytes).unwrap();
+    assert!(raw.contains(r#""mode": "inbox_mine""#), "{raw}");
+    assert!(!raw.contains(r#""scope""#), "{raw}");
+    assert_eq!(decode_wait_cursor_file(&bytes).unwrap(), saved);
+    assert_eq!(saved.filter.mode_name(), "inbox_mine");
+    assert_eq!(saved.filter.describe(), "inbox:mine");
+
+    let unscoped = raw.replace(r#""mode": "inbox_mine""#, r#""mode": "inbox""#);
+    assert_eq!(
+        decode_wait_cursor_file(unscoped.as_bytes()).unwrap().filter,
+        WaitFilter::Inbox
+    );
+}

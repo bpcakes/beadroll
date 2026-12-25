@@ -1,19 +1,26 @@
+mod emit;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::{
     AwaitKindTag, BoardAncestry, BoardMessage, BoardThread, InboxPriority, ThreadContext,
     ValidatedCoverage, classify_standalone_await_tag, is_unseen_event, message_priority,
+    thread_is_mine,
 };
 use crate::id::EventId;
 
 use super::super::cursor_codec::{BoardWatchState, WaitFilter, WatchedThreadState};
-use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
-use super::seed::{seen_kind_frontier, snapshot_thread_state};
+use super::invalidation::{collect_retractions, collect_state_diffs};
+use super::seed::{
+    SeedVisibility, cursor_delivered_or_owned, record_observed_kind_receipts, seen_kind_frontier,
+    snapshot_thread_state,
+};
 use super::{
-    CollectBoardInput, CollectedBoard, MessageAdvance, RetractionFrontier, WatchAdvance,
-    WatchEvent, WatchEventPayload,
+    CollectBoardInput, CollectedBoard, RetractionFrontier, WatchAdvance, WatchEvent,
+    WatchEventPayload,
 };
 use crate::board::watch::StreamMode;
+use emit::emit_ordered_candidates;
 
 #[derive(Clone, Copy)]
 enum ThreadCandidate {
@@ -36,6 +43,12 @@ pub(super) enum SeedState {
 pub(super) enum Emitted {
     No,
     Yes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThreadInvolvement {
+    Involved,
+    Ended,
 }
 
 #[derive(Clone, Copy)]
@@ -62,7 +75,13 @@ impl ThreadScan<'_> {
             return None;
         }
         self.seed = SeedState::Seeded;
-        let is_inbox = *self.input.filter == WaitFilter::Inbox;
+        let visibility = match self.input.filter {
+            WaitFilter::Inbox => SeedVisibility::Inbox(self.input.caller),
+            WaitFilter::InboxMine => SeedVisibility::PersonalInbox(self.input.caller),
+            WaitFilter::All | WaitFilter::Channel(_) | WaitFilter::Thread { .. } => {
+                SeedVisibility::Full
+            }
+        };
         let mut init = self.curr.clone();
         if init.kind_frontier.is_empty() {
             init.kind_frontier.extend(init.kind_winner_id);
@@ -72,8 +91,11 @@ impl ThreadScan<'_> {
             self.thread.uid,
             &self.state.cursor,
             self.coverage,
-            is_inbox.then_some(self.input.caller),
+            visibility,
         );
+        if *self.input.filter == WaitFilter::InboxMine {
+            record_observed_kind_receipts(&mut init, self.ancestry, self.thread.uid);
+        }
         Some(init)
     }
 
@@ -148,6 +170,10 @@ impl ThreadScan<'_> {
     fn reply_to(&self, msg: &BoardMessage) -> Option<(String, EventId)> {
         msg.reply_to.map(|uid| (self.message_id(uid), uid))
     }
+
+    fn includes_invalidations(&self) -> bool {
+        self.input.stream_mode == StreamMode::Stream || !self.input.filter.is_inbox()
+    }
 }
 
 pub(super) fn collect_thread_events(
@@ -184,59 +210,38 @@ pub(super) fn collect_thread_events(
     };
 
     let before_len = out.events.len();
-    collect_changes(&mut scan, out);
-    if scan.prev.is_none() && out.events.len() == before_len {
-        out.silent_tracks.push((thread.uid, scan.curr));
+    let track_silent = collect_changes(&mut scan, out);
+    if track_silent && scan.prev.is_none() && out.events.len() == before_len {
+        let seeded = match input.filter {
+            WaitFilter::InboxMine => scan.take_initial().unwrap_or(scan.curr),
+            _ => scan.curr,
+        };
+        out.silent_tracks.push((thread.uid, seeded));
     }
 }
 
-fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) {
-    let is_inbox = *scan.input.filter == WaitFilter::Inbox;
-    let include_invalidations = scan.input.stream_mode == StreamMode::Stream || !is_inbox;
+fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) -> bool {
+    let is_inbox = scan.input.filter.is_inbox();
+    let mine_only = *scan.input.filter == WaitFilter::InboxMine;
+    let include_invalidations = scan.includes_invalidations();
     let mut candidates: BTreeMap<EventId, ThreadCandidate> = BTreeMap::new();
     let mut owned_active_new: Vec<RetractionFrontier> = Vec::new();
+    let mut any_candidate_mine = false;
 
     if !scan.curr.root_retracted {
-        for &msg_uid in &scan.thread.message_order {
-            let Some(msg) = scan.input.projection.message(msg_uid) else {
-                continue;
-            };
-            if msg.is_retracted() {
-                continue;
-            }
-            let is_owned = is_inbox && scan.input.caller.owns(&msg.actor);
-            if scan
-                .prev
-                .is_some_and(|p| p.retracted_messages.contains(&msg_uid))
-            {
-                if is_owned && !include_invalidations {
-                    owned_active_new.push(RetractionFrontier::from(msg));
-                    continue;
-                }
-                if include_invalidations
-                    || is_unseen_event(&scan.state.cursor, scan.coverage, scan.thread.uid, msg_uid)
-                {
-                    candidates.insert(msg_uid, ThreadCandidate::Restore);
-                }
-                continue;
-            }
-            if is_owned {
-                if scan
-                    .prev
-                    .is_some_and(|p| !p.known_active_messages.contains(&msg_uid))
-                {
-                    owned_active_new.push(RetractionFrontier::from(msg));
-                }
-                continue;
-            }
-            if is_unseen_event(&scan.state.cursor, scan.coverage, scan.thread.uid, msg_uid) {
-                candidates.insert(msg_uid, ThreadCandidate::Message);
-            }
-        }
-
+        any_candidate_mine |=
+            collect_message_candidates(scan, &mut candidates, &mut owned_active_new, out);
         if is_inbox {
-            collect_standalone_await_candidates(scan, &mut candidates);
+            any_candidate_mine |= collect_standalone_await_candidates(scan, &mut candidates);
         }
+    }
+
+    let involves_caller = !mine_only
+        || thread_is_mine(scan.input.projection, scan.thread, scan.input.caller)
+        || any_candidate_mine;
+
+    if !involves_caller && scan.prev.is_none() {
+        return false;
     }
 
     if !owned_active_new.is_empty() {
@@ -244,18 +249,153 @@ fn collect_changes(scan: &mut ThreadScan<'_>, out: &mut CollectedBoard) {
             .push((scan.thread.uid, owned_active_new));
     }
 
+    if !involves_caller {
+        prune_ended_candidates(scan, &mut candidates, out);
+    }
+
+    clear_restored_untracked_root(scan, &candidates, out);
+
     let standalone = emit_ordered_candidates(scan, candidates, out);
     if include_invalidations {
+        let involvement = if involves_caller {
+            ThreadInvolvement::Involved
+        } else {
+            ThreadInvolvement::Ended
+        };
         collect_retractions(scan, out);
-        collect_state_diffs(scan, standalone, out);
+        collect_state_diffs(scan, standalone, involvement, out);
+    }
+    true
+}
+
+fn collect_message_candidates(
+    scan: &ThreadScan<'_>,
+    candidates: &mut BTreeMap<EventId, ThreadCandidate>,
+    owned_active_new: &mut Vec<RetractionFrontier>,
+    out: &mut CollectedBoard,
+) -> bool {
+    let is_inbox = scan.input.filter.is_inbox();
+    let mine_only = *scan.input.filter == WaitFilter::InboxMine;
+    let include_invalidations = scan.includes_invalidations();
+    let mut any_candidate_mine = false;
+
+    for &msg_uid in &scan.thread.message_order {
+        let Some(msg) = scan.input.projection.message(msg_uid) else {
+            continue;
+        };
+        if msg.is_retracted() {
+            continue;
+        }
+        let is_owned = is_inbox && scan.input.caller.owns(&msg.actor);
+        if scan
+            .prev
+            .is_some_and(|p| p.retracted_messages.contains(&msg_uid))
+        {
+            if is_owned && !include_invalidations {
+                owned_active_new.push(RetractionFrontier::from(msg));
+                continue;
+            }
+            let unseen =
+                is_unseen_event(&scan.state.cursor, scan.coverage, scan.thread.uid, msg_uid);
+            if mine_only
+                && !unseen
+                && !cursor_delivered_or_owned(
+                    scan.thread.uid,
+                    msg,
+                    &scan.state.cursor,
+                    scan.coverage,
+                    scan.input.caller,
+                )
+            {
+                if include_invalidations {
+                    out.silent_advances.push(WatchAdvance::SuppressedRestore {
+                        thread_uid: scan.thread.uid,
+                        message: RetractionFrontier::from(msg),
+                    });
+                }
+                continue;
+            }
+            if include_invalidations || unseen {
+                any_candidate_mine |= scan.message_priority(msg).is_mine();
+                candidates.insert(msg_uid, ThreadCandidate::Restore);
+            }
+            continue;
+        }
+        if is_owned {
+            if scan
+                .prev
+                .is_some_and(|p| !p.known_active_messages.contains(&msg_uid))
+            {
+                owned_active_new.push(RetractionFrontier::from(msg));
+            }
+            continue;
+        }
+        if is_unseen_event(&scan.state.cursor, scan.coverage, scan.thread.uid, msg_uid) {
+            any_candidate_mine |= scan.message_priority(msg).is_mine();
+            candidates.insert(msg_uid, ThreadCandidate::Message);
+        }
+    }
+    any_candidate_mine
+}
+
+fn prune_ended_candidates(
+    scan: &ThreadScan<'_>,
+    candidates: &mut BTreeMap<EventId, ThreadCandidate>,
+    out: &mut CollectedBoard,
+) {
+    let include_invalidations = scan.includes_invalidations();
+    candidates.retain(|&msg_uid, candidate| {
+        if !matches!(candidate, ThreadCandidate::Restore) {
+            return false;
+        }
+        let Some(msg) = scan.input.projection.message(msg_uid) else {
+            return false;
+        };
+        if cursor_delivered_or_owned(
+            scan.thread.uid,
+            msg,
+            &scan.state.cursor,
+            scan.coverage,
+            scan.input.caller,
+        ) {
+            return true;
+        }
+        if include_invalidations {
+            out.silent_advances.push(WatchAdvance::SuppressedRestore {
+                thread_uid: scan.thread.uid,
+                message: RetractionFrontier::from(msg),
+            });
+        }
+        false
+    });
+}
+
+fn clear_restored_untracked_root(
+    scan: &ThreadScan<'_>,
+    candidates: &BTreeMap<EventId, ThreadCandidate>,
+    out: &mut CollectedBoard,
+) {
+    if scan.includes_invalidations()
+        && !scan.curr.root_retracted
+        && scan
+            .prev
+            .is_some_and(|p| p.root_retracted && !p.retracted_messages.contains(&scan.thread.uid))
+        && !candidates.contains_key(&scan.thread.uid)
+        && let Some(root_msg) = scan.input.projection.message(scan.thread.uid)
+    {
+        out.silent_advances.push(WatchAdvance::SuppressedRestore {
+            thread_uid: scan.thread.uid,
+            message: RetractionFrontier::from(root_msg),
+        });
     }
 }
 
 fn collect_standalone_await_candidates(
     scan: &mut ThreadScan<'_>,
     candidates: &mut BTreeMap<EventId, ThreadCandidate>,
-) {
+) -> bool {
     let mut pending = BTreeSet::new();
+    let mut any_mine = false;
     for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
         if !is_unseen_event(
             &scan.state.cursor,
@@ -268,12 +408,19 @@ fn collect_standalone_await_candidates(
         if let Some((tag, priority)) =
             classify_standalone_await_tag(scan.thread, op, scan.input.caller, scan.ctx)
         {
-            if tag != AwaitKindTag::AwaitAdded
-                && let Some(digest) = scan.ancestry.ancestry_digest(op.event_id)
-                && !scan
-                    .prev
-                    .is_some_and(|prev| prev.delivered_escalation(op.event_id, digest))
-            {
+            let already_delivered_escalate = tag != AwaitKindTag::AwaitAdded
+                && scan
+                    .ancestry
+                    .ancestry_digest(op.event_id)
+                    .is_some_and(|digest| {
+                        scan.prev
+                            .is_some_and(|prev| prev.delivered_escalation(op.event_id, digest))
+                    });
+            if tag == AwaitKindTag::Escalated && already_delivered_escalate {
+                continue;
+            }
+            any_mine |= priority.is_mine();
+            if tag != AwaitKindTag::AwaitAdded && !already_delivered_escalate {
                 pending.insert(op.event_id);
             }
             candidates.insert(
@@ -286,10 +433,15 @@ fn collect_standalone_await_candidates(
             );
         }
     }
-    if !pending.is_empty() {
+    if !pending.is_empty()
+        && (*scan.input.filter != WaitFilter::InboxMine
+            || any_mine
+            || thread_is_mine(scan.input.projection, scan.thread, scan.input.caller))
+    {
         scan.curr.kind_frontier.retain(|id| !pending.contains(id));
         restore_seen_kind(scan);
     }
+    any_mine
 }
 
 fn restore_seen_kind(scan: &mut ThreadScan<'_>) {
@@ -317,95 +469,4 @@ fn restore_seen_kind(scan: &mut ThreadScan<'_>) {
         scan.curr.kind = kind.to_owned();
         scan.curr.kind_winner_id = Some(winner);
     }
-}
-
-fn emit_ordered_candidates(
-    scan: &mut ThreadScan<'_>,
-    mut candidates: BTreeMap<EventId, ThreadCandidate>,
-    out: &mut CollectedBoard,
-) -> StandaloneEmitted {
-    let mut emitted = StandaloneEmitted {
-        escalate: Emitted::No,
-        await_change: Emitted::No,
-    };
-    if candidates.is_empty() {
-        return emitted;
-    }
-    let ids: Vec<EventId> = candidates.keys().copied().collect();
-    for event_id in scan.ancestry.poset_order(&ids) {
-        let Some(candidate) = candidates.remove(&event_id) else {
-            continue;
-        };
-        match candidate {
-            ThreadCandidate::Message => emit_message(scan, event_id, out),
-            ThreadCandidate::Restore => emit_restore(scan, event_id, out),
-            ThreadCandidate::StandaloneAwait {
-                op_idx,
-                tag,
-                priority,
-            } => emit_standalone_await(scan, op_idx, tag, priority, &mut emitted, out),
-        }
-    }
-    emitted
-}
-
-fn emit_message(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut CollectedBoard) {
-    let Some(msg) = scan.input.projection.message(msg_uid) else {
-        return;
-    };
-    let Some(digest) = scan.ancestry.ancestry_digest(msg_uid) else {
-        return;
-    };
-    let is_inbox = *scan.input.filter == WaitFilter::Inbox;
-    let priority = scan.message_priority(msg);
-    let payload = WatchEventPayload::Message {
-        msg_uid,
-        id: scan.message_id(msg_uid),
-        is_root: msg.is_root(),
-        author: msg.actor.name.clone(),
-        agent: msg.actor.agent.clone(),
-        project: msg.actor.project.clone(),
-        at_ms: msg.at_ms,
-        body: msg.body.clone(),
-        mentions: msg.mentions.clone(),
-        reply_to: scan.reply_to(msg),
-        priority: is_inbox.then_some(priority),
-    };
-    let advance = WatchAdvance::Message(MessageAdvance {
-        thread_uid: scan.thread.uid,
-        message: RetractionFrontier::from(msg),
-        ancestry_digest: digest,
-        initial_thread_state: scan.take_initial(),
-    });
-    scan.push_event(out, payload, advance, priority, msg_uid);
-}
-
-fn emit_restore(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut CollectedBoard) {
-    let Some(msg) = scan.input.projection.message(msg_uid) else {
-        return;
-    };
-    let Some(digest) = scan.ancestry.ancestry_digest(msg_uid) else {
-        return;
-    };
-    let priority = scan.message_priority(msg);
-    let winner = msg.retract_winner();
-    let payload = WatchEventPayload::Restore {
-        msg_uid,
-        id: scan.message_id(msg_uid),
-        is_root: msg.is_root(),
-        author: msg.actor.name.clone(),
-        body: msg.body.clone(),
-        mentions: msg.mentions.clone(),
-        reply_to: scan.reply_to(msg),
-        op_uid: winner.map(|(uid, _)| uid),
-        by: winner.map(|(_, h)| h.by.clone()),
-        at_ms: winner.map(|(_, h)| h.at_ms),
-        reason: winner.and_then(|(_, h)| h.reason.clone()),
-    };
-    let advance = WatchAdvance::Restore {
-        thread_uid: scan.thread.uid,
-        message: RetractionFrontier::from(msg),
-        ancestry_digest: digest,
-    };
-    scan.push_event(out, payload, advance, priority, msg_uid);
 }

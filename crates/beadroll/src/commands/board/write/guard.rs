@@ -4,7 +4,8 @@ use beadroll_core::board::{
 use beadroll_core::code::Code;
 use beadroll_store::{BoardBinding, BoardIdentity, BoardRequestScope};
 
-use super::{SelectedBoard, resolve_thread_in_tx};
+use super::super::{BoardCommandOutput, BoardContext, ReplyArgs, UnreadGuard};
+use super::{SelectedBoard, refuse_unread, resolve_thread_in_tx};
 use crate::commands::Failure;
 
 pub(crate) struct Request<'a> {
@@ -24,14 +25,10 @@ pub(crate) fn changed() -> Failure {
         .with_hint("Review the current thread and obtain a fresh request token from bead board pending --json.")
 }
 
-pub(crate) fn request<'a>(
+pub(crate) fn ensure_selected(
     selected: &SelectedBoard,
-    projection: &'a BoardProjection,
-    binding: &BoardBinding,
-    identity: &BoardIdentity,
-    thread_id: &str,
     expected: Option<&str>,
-) -> Result<Option<Request<'a>>, Failure> {
+) -> Result<(), Failure> {
     if !BoardRequestScope::still_selected(&selected.store, selected.registry_key)? {
         if expected.is_some() {
             return Err(changed());
@@ -42,6 +39,18 @@ pub(crate) fn request<'a>(
         )
         .with_hint("Check the selected board and retry the command."));
     }
+    Ok(())
+}
+
+pub(crate) fn request<'a>(
+    selected: &SelectedBoard,
+    projection: &'a BoardProjection,
+    binding: &BoardBinding,
+    identity: &BoardIdentity,
+    thread_id: &str,
+    expected: Option<&str>,
+) -> Result<Option<Request<'a>>, Failure> {
+    ensure_selected(selected, expected)?;
     let uid = resolve_thread_in_tx(projection, &binding.prefix, thread_id)?;
     let thread = projection.thread(uid).ok_or_else(changed)?;
     let handle = identity.caller.handle();
@@ -83,10 +92,10 @@ pub(super) fn ambiguous() -> Failure {
 }
 
 pub(crate) fn reviewed_reply(
-    ctx: &super::BoardContext,
-    args: &super::ReplyArgs,
+    ctx: &BoardContext,
+    args: &ReplyArgs,
     expected: &str,
-) -> Result<super::BoardCommandOutput, Failure> {
+) -> Result<BoardCommandOutput, Failure> {
     use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
     if args.write_mode == BoardWriteMode::Offline
         || args.await_mode != ReplyAwaitMode::Default
@@ -112,6 +121,17 @@ pub(crate) fn reviewed_reply(
                 Some(expected),
             )?
             .ok_or_else(changed)?;
+            if args.unread == UnreadGuard::Refuse {
+                refuse_unread(
+                    ctx,
+                    selected,
+                    projection,
+                    binding,
+                    identity,
+                    args.as_handle.as_deref(),
+                    &args.thread_id,
+                )?;
+            }
             if item.requires_choice(projection) {
                 if projection.question_for(item.thread, &item.tag).is_some() {
                     return Err(Failure::new(

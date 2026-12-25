@@ -1,6 +1,7 @@
 mod basics;
 mod cursor_file;
 mod hardening;
+mod mine;
 mod output;
 mod regressions_after;
 mod regressions_cursor;
