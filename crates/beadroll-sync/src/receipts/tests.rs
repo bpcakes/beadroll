@@ -9,6 +9,8 @@ use super::{Judged, Place, Receipt, RecognizedRetry, Settlement, judge, settle};
 use crate::testing::{command_request, settings_in, store, workspace};
 use crate::tx::Deferred;
 
+mod disputed;
+mod generated;
 mod order;
 
 const REPLICA: &str = "aaaa0001";
@@ -39,8 +41,8 @@ fn recognize(ws: &Workspace, actor: &Actor, signature: &str) -> RecognizedRetry 
     retry
 }
 
-fn valid_claim_attempt(event_id: &str) -> Vec<u8> {
-    encode_events([Event::claim(event_id, "online", 1).issue(&id(1)).json()]).unwrap()
+fn valid_claim_attempt(actor: &Actor, event_id: &str) -> Vec<u8> {
+    encode_events([by(actor, event_id, "claim", &[]).json()]).unwrap()
 }
 
 #[test]
@@ -51,7 +53,7 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
     let accepted_id = "0190a8a2-5e9a-7000-8000-000000000001";
     let newer_id = "ffffffff-ffff-7fff-8fff-ffffffffffff";
     let (attempt, accepted) = record_receipt(&ws, accepted_id, &signature);
-    std::fs::write(attempt, valid_claim_attempt(accepted_id)).unwrap();
+    std::fs::write(attempt, valid_claim_attempt(&actor, accepted_id)).unwrap();
     let newer = pending_dir(&ws).join(format!("{newer_id}.command"));
     std::fs::write(&newer, signature.as_bytes()).unwrap();
 
@@ -106,16 +108,12 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
 
     // Batch from another attempt under this filename, or with any target-bearing event
     // missing a valid issue UID, must fail with Unresolved before retiring the receipt.
-    let mismatched_id = valid_claim_attempt(other_id);
-    let with_second = |second| {
-        encode_events([
-            Event::new(accepted_id, "release").issue(&id(1)).json(),
-            second,
-        ])
-        .unwrap()
-    };
-    let missing_second_issue = with_second(Event::new(other_id, "release").without("issue").json());
-    let bad_second_issue = with_second(Event::new(other_id, "release").issue("not-a-uuid").json());
+    let mismatched_id = valid_claim_attempt(&actor, other_id);
+    let with_second =
+        |second| encode_events([by(&actor, accepted_id, "release", &[]).json(), second]).unwrap();
+    let second = || by(&actor, other_id, "release", &[accepted_id]);
+    let missing_second_issue = with_second(second().without("issue").json());
+    let bad_second_issue = with_second(second().issue("not-a-uuid").json());
     for bad in [
         &b""[..],
         &b"{}\n"[..],
@@ -125,10 +123,12 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
         &bad_second_issue[..],
     ] {
         std::fs::write(&attempt, bad).unwrap();
-        let recognized = recognize(&ws, &actor, &signature);
-        let err = recognized
-            .finish()
-            .expect_err("invalid attempt fails with Unresolved");
+        let settled = settle(&ws, replica, &actor, &signature, &[], &Deferred::new());
+        let finished = settled.and_then(|settled| match settled {
+            Settlement::Accepted(recognized) => recognized.finish(),
+            Settlement::New { .. } => panic!("{bad:?} says nothing against its acceptance"),
+        });
+        let err = finished.expect_err("invalid attempt fails with Unresolved");
         assert_eq!(err.code(), Code::Unresolved, "{bad:?}: {err}");
         assert!(
             matches!(err, crate::Error::InvalidAcceptedAttempt(_)),
@@ -138,7 +138,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
     }
 
     // Restoring a valid attempt keeps the receipt until it is retired.
-    std::fs::write(&attempt, valid_claim_attempt(accepted_id)).unwrap();
+    std::fs::write(&attempt, valid_claim_attempt(&actor, accepted_id)).unwrap();
     let recognized = recognize(&ws, &actor, &signature);
     let kept = recognized.finish().expect("valid attempt");
     assert_eq!(kept.events().len(), 1);

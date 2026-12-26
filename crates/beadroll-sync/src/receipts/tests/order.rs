@@ -300,7 +300,7 @@ fn conflicting_records_of_an_event_do_not_tell_what_came_before_it() {
 
 /// What there is besides the release of `Unanswered`.
 #[derive(Clone, Copy)]
-enum Since<'a> {
+pub(super) enum Since<'a> {
     Claimed(&'a [u8]),
     Wrote(&'a [u8]),
 }
@@ -395,40 +395,6 @@ fn an_attempt_that_only_another_remote_accepted_does_not_count_as_written_since(
     );
 }
 
-/// Puts events in the journal of another replica, which is read before the one of `REPLICA`.
-fn on_another_replica(store: &Unanswered, events: &[u8]) {
-    let folder = store.ws.events_dir.join("aaaa0000");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("000001.jsonl"), events).unwrap();
-}
-
-#[test]
-fn what_was_written_since_counts_though_another_replica_has_a_record_of_the_same_id() {
-    let sandbox = Sandbox::new(built_bead());
-    let (someone_else, _) = command_request("someone-else", "comment");
-    let claim = made(CLAIMED, "claim", &[RELEASED]);
-    let comment = made(BETWEEN, "comment", &[RELEASED]);
-    for (name, disputed, since) in [
-        ("claim-disputed", CLAIMED, Since::Claimed(&claim)),
-        ("claim-unread", CLAIMED, Since::Claimed(b"{")),
-        ("comment-disputed", BETWEEN, Since::Wrote(&comment)),
-    ] {
-        let store = Unanswered::new(&sandbox, name, "");
-        std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
-        match since {
-            Since::Claimed(attempt) => std::fs::write(&store.claim.0, attempt).unwrap(),
-            Since::Wrote(event) => store.between(event),
-        }
-        let foreign = by(&someone_else, disputed, "comment", &[]).replica("aaaa0000");
-        on_another_replica(&store, &encode_events([foreign.json()]).unwrap());
-        let Err(error) = store.repeat(&store.release.2) else {
-            panic!("{name}: what was written since was overlooked");
-        };
-        assert_eq!(error.code(), Code::Unresolved, "{name}: {error}");
-        assert_eq!(store.receipts(), (true, true), "{name}");
-    }
-}
-
 #[test]
 fn an_attempt_is_not_followed_by_an_event_of_its_own_that_a_segment_repeats() {
     let sandbox = Sandbox::new(built_bead());
@@ -442,18 +408,6 @@ fn an_attempt_is_not_followed_by_an_event_of_its_own_that_a_segment_repeats() {
     std::fs::write(&store.release.0, attempt).unwrap();
     let recognized = recognize(&store.ws, &store.actor, &store.release.2);
     assert_eq!(recognized.finish().unwrap().events().len(), 2);
-}
-
-#[test]
-fn what_the_same_actor_wrote_on_another_machine_does_not_count() {
-    let sandbox = Sandbox::new(built_bead());
-    let store = Unanswered::new(&sandbox, "receipt-other-machine", "");
-    std::fs::remove_file(&store.claim.1).unwrap();
-    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
-    let there = by(&store.actor, BETWEEN, "comment", &[RELEASED]).replica("aaaa0000");
-    let there = there.actor(store.actor.value.clone());
-    on_another_replica(&store, &encode_events([there.json()]).unwrap());
-    recognize(&store.ws, &store.actor, &store.release.2);
 }
 
 #[test]

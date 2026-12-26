@@ -21,6 +21,8 @@ pub(crate) struct Order {
     followed: HashSet<EventId>,
     /// What is not known to have been followed by anything. In a sound journal, only the last.
     open: BTreeSet<EventId>,
+    /// Attempts that cannot be read. What seems to have followed one may be a part of it.
+    unread: BTreeSet<EventId>,
     /// An event without trustworthy causes, which may be why several are open.
     pub(crate) gap: Option<EventId>,
 }
@@ -38,24 +40,31 @@ impl Order {
     ) -> Self {
         // The records in the journal of the replica tell what is the actor's. The event that replay
         // settles on may stand for one that another replica has under the same id.
-        let mut unread = accepted.clone();
+        let mut read = HashMap::new();
         // The events of an attempt stand or fall together, even if a segment repeats one.
         let mut commands: BTreeMap<EventId, EventId> = BTreeMap::new();
-        let found = |record: &&Event| record.found_in() == replica.as_str();
+        let named = replica.as_str();
+        let found = |record: &&Event| record.found_in() == named && record.replica() == named;
         for record in journal.records().filter(found) {
             let attempt = attempt_of(record);
             if let Some(attempt) = attempt {
-                unread.remove(&attempt);
+                // A file that starts with another event has the contents of another attempt.
+                let is_its_own = read.entry(attempt).or_insert(record.id() == attempt);
+                if !*is_its_own {
+                    continue;
+                }
             }
             if record.actor() == Some(actor) {
                 let command = commands.entry(record.id()).or_insert(record.id());
                 *command = attempt.unwrap_or(*command);
             }
         }
-        commands.extend(unread.into_iter().map(|id| (id, id)));
+        let unread = accepted.iter().copied();
+        let unread: BTreeSet<EventId> = unread.filter(|id| read.get(id) != Some(&true)).collect();
+        commands.extend(unread.iter().map(|id| (*id, *id)));
         commands.retain(|_, command| !elsewhere.contains(command));
 
-        let mut walk = Walk::new(journal);
+        let mut walk = Walk::new(journal, &unread);
         for &id in commands.keys() {
             walk.visit_from(id);
         }
@@ -65,7 +74,11 @@ impl Order {
             if gap.is_none() && walk.is_doubtful(id) {
                 gap = Some(id);
             }
-            for cause in walk.trusted(id) {
+            for cause in walk
+                .trusted(id)
+                .iter()
+                .filter(|cause| !walk.is_disputed(**cause))
+            {
                 let earlier = commands.get(cause);
                 followed.extend(earlier.filter(|earlier| commands.get(&id) != Some(*earlier)));
             }
@@ -75,13 +88,16 @@ impl Order {
         Order {
             followed,
             open,
+            unread,
             gap,
         }
     }
 
     /// The place of an attempt that a receipt says is the actor's.
     pub(crate) fn place(&self, accepted: EventId) -> Place {
-        if self.followed.contains(&accepted) {
+        if self.unread.contains(&accepted) {
+            Place::Unknown
+        } else if self.followed.contains(&accepted) {
             Place::Followed
         } else if self.open.iter().all(|open| *open == accepted) {
             Place::Last
@@ -98,6 +114,8 @@ fn attempt_of(event: &Event) -> Option<EventId> {
 
 struct Walk<'a> {
     journal: SettledJournal<'a>,
+    /// Attempts whose own records are not there. Whatever else goes by their ids is not theirs.
+    unread: &'a BTreeSet<EventId>,
     doubtful: HashSet<EventId>,
     next_index: usize,
     index: HashMap<EventId, usize>,
@@ -108,11 +126,12 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(journal: SettledJournal<'a>) -> Self {
+    fn new(journal: SettledJournal<'a>, unread: &'a BTreeSet<EventId>) -> Self {
         let invalid = journal.invalid().iter().filter_map(|found| found.event);
         let quarantined = journal.quarantined().keys().copied();
         Self {
             journal,
+            unread,
             doubtful: invalid.chain(quarantined).collect(),
             next_index: 0,
             index: HashMap::new(),
@@ -123,9 +142,16 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Of an event with several records, nothing tells which of them names its causes.
+    /// Whether several events go by this id. Nothing tells which of them names its causes, nor which
+    /// one another event names as its own cause.
+    fn is_disputed(&self, id: EventId) -> bool {
+        let is_known =
+            || self.journal.event(id).is_some() || self.journal.unplaced_event(id).is_some();
+        self.journal.quarantined().contains_key(&id) || (self.unread.contains(&id) && is_known())
+    }
+
     fn deps(&self, id: EventId) -> &'a [EventId] {
-        if self.journal.quarantined().contains_key(&id) {
+        if self.is_disputed(id) {
             return &[];
         }
         self.journal.event(id).map_or(&[], |event| event.deps())
