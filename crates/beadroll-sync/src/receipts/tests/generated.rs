@@ -24,7 +24,7 @@ struct Record {
     written_by: &'static str,
     found_in: &'static str,
     attempt: Option<String>,
-    forged: bool,
+    conflicting: bool,
 }
 
 struct World {
@@ -109,7 +109,7 @@ impl World {
                 written_by: found_in,
                 found_in,
                 attempt: is_attempt.then(|| first.clone()),
-                forged: false,
+                conflicting: false,
             });
             self.written.push(id);
         }
@@ -135,7 +135,7 @@ impl World {
             |record: &Record| record.found_in == OURS && record.attempt.as_deref() == Some(file);
         let (inside, mut rest): (Vec<Record>, Vec<Record>) =
             self.records.drain(..).partition(in_file);
-        let is_genuine = |record: &Record| record.written_by == OURS && !record.forged;
+        let is_genuine = |record: &Record| record.written_by == OURS && !record.conflicting;
         let is_left = |id: &String| {
             let mut left = rest.iter().filter(|record| is_genuine(record));
             id == file || left.any(|record| record.id == *id)
@@ -198,7 +198,7 @@ impl World {
                     written_by: [self.theirs, OURS][self.tape.below(2)],
                     found_in,
                     attempt: None,
-                    forged: true,
+                    conflicting: true,
                     id,
                 };
                 self.trace.push(format!("in conflict: {conflicting:?}"));
