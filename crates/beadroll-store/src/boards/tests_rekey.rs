@@ -100,8 +100,10 @@ fn segment_repair_checks_all_names_first_and_preserves_caller_buffer_order() {
     std::fs::write(&second, b"{}\n{").unwrap();
     std::fs::write(&first, b"{}").unwrap();
     std::os::unix::fs::symlink(&first, &link).unwrap();
-    let err = read_board_replica_segments_with_repair_nofollow(ws, replica).unwrap_err();
-    let all_err = read_board_segments_with_repair_nofollow(ws).unwrap_err();
+    let err = read_board_replica_segments_with_repair_nofollow_into(ws, replica, &mut Vec::new())
+        .unwrap_err();
+    let all_err =
+        read_board_segments_with_repair_nofollow_into(ws, &mut BTreeMap::new()).unwrap_err();
     assert_eq!(err.to_string(), all_err.to_string());
     assert!(err.to_string().contains(&link.display().to_string()));
     assert_eq!(std::fs::read(&first).unwrap(), b"{}");

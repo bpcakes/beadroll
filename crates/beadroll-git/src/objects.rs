@@ -10,9 +10,9 @@ use crate::hash::{ObjectHasher, object_id};
 use crate::session::{Process, SessionError, git_client};
 
 pub use walk::{
-    MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
-    RootEntry, TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, tree_mode_to_mktree,
-    walk_tree_with_subtrees,
+    EXEC_BLOB, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES,
+    REGULAR_BLOB, RootEntry, TREE_MODE, TreeEntry, TreeListing, WalkError, list_tree_with_subtrees,
+    tree_mode_to_mktree, walk_tree_with_subtrees,
 };
 #[cfg(test)]
 use walk::{TreeWalkLimits, list_tree, parse_tree_entries, walk_tree_with_limits};

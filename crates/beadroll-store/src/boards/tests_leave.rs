@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
-use beadroll_git::{Deadline, ObjectFormat, Oid};
+use beadroll_git::{Deadline, ObjectFormat, ObjectKind, Oid, object_id};
 
 use super::tests::{install_board, sample_binding, test_settings, test_settings_with_failpoints};
 use super::*;
@@ -25,7 +25,7 @@ fn install_published_sha256_board(
         staged.generation(),
         ObjectFormat::Sha256,
     );
-    let seg_oid = git_blob_oid(ObjectFormat::Sha256, seg_bytes).unwrap();
+    let seg_oid = object_id(ObjectKind::Blob, seg_bytes, ObjectFormat::Sha256);
     let mut published = PublishedState::empty_for(&binding);
     published.segments.insert(
         "events/a1b2c3d4/000000.jsonl".to_owned(),

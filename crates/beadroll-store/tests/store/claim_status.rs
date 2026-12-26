@@ -79,7 +79,7 @@ fn a_shallow_clone_calls_nothing_merged_and_reports_unknown_claim_statuses() {
     assert_eq!(merged(&shallow, &names, &[root]), [false]);
     let default = DefaultBranch::find(&shallow).unwrap().unwrap();
     let statuses = default
-        .claim_statuses(&[
+        .claim_status_report(&[
             ClaimQuery {
                 branch: Some("main"),
                 commit: Some(names[&main].as_str()),
@@ -93,7 +93,8 @@ fn a_shallow_clone_calls_nothing_merged_and_reports_unknown_claim_statuses() {
                 commit: Some(names[&side].as_str()),
             },
         ])
-        .unwrap();
+        .unwrap()
+        .statuses;
     assert_eq!(
         statuses,
         [
@@ -109,10 +110,6 @@ fn claim_statuses_reports_landed_ahead_on_base_detached_and_not_local() {
     let dir = tempfile::tempdir().unwrap();
     let m = build_claim_matrix(dir.path());
     let default = DefaultBranch::find(&m.settings).unwrap().unwrap();
-    assert_eq!(
-        default.head_info().unwrap().map(|info| info.ref_name),
-        Some("origin/main".to_owned())
-    );
     let missing = "1111111111111111111111111111111111111111";
     let query = |branch, commit| ClaimQuery { branch, commit };
     let queries = [
@@ -232,7 +229,7 @@ fn broken_unrelated_ref_never_fetches_or_hides_healthy_local_branches() {
     let traced = settings_with_trace(dir.path(), clone_dir, &trace_path);
     let default = DefaultBranch::find(&traced).unwrap().unwrap();
     let statuses = default
-        .claim_statuses(&[
+        .claim_status_report(&[
             ClaimQuery {
                 branch: Some("feat/healthy"),
                 commit: Some(healthy_tip.as_str()),
@@ -254,7 +251,8 @@ fn broken_unrelated_ref_never_fetches_or_hides_healthy_local_branches() {
                 commit: Some(names[&all[2]].as_str()),
             },
         ])
-        .unwrap();
+        .unwrap()
+        .statuses;
     assert_eq!(
         statuses,
         [
@@ -300,7 +298,7 @@ fn stale_reused_or_missing_peer_commit_never_inherits_same_name_ref_merge() {
 
     let default = DefaultBranch::find(&settings).unwrap().unwrap();
     let statuses = default
-        .claim_statuses(&[
+        .claim_status_report(&[
             // Local `old` points to earlier merged `old_tip`, while recorded commit is unmerged child `wip_after_merge`.
             ClaimQuery {
                 branch: Some("old"),
@@ -322,7 +320,8 @@ fn stale_reused_or_missing_peer_commit_never_inherits_same_name_ref_merge() {
                 commit: Some(names[&root].as_str()),
             },
         ])
-        .unwrap();
+        .unwrap()
+        .statuses;
     assert_eq!(
         statuses,
         [

@@ -35,10 +35,9 @@ pub use config::BoardConfigError;
 pub use cursors::{
     SESSION_CURSOR_MAX_AGE_MS, commit_board_inbox_delivery_locked,
     commit_board_inbox_delivery_with_caps_locked, cursor_file_name, cursors_dir,
-    load_board_cursor_locked, load_board_cursor_readonly, prune_stale_session_cursors_locked,
-    save_board_cursor_locked,
+    load_board_cursor_readonly, save_board_cursor_locked,
 };
-pub use hash::{git_blob_oid, git_blob_oid_of_path};
+pub use hash::git_blob_oid_of_path;
 pub use leave::{
     ForceMode, ForgetTarget, LeaveOutcome, RetainedStore, forget_board, leave_alias,
     list_retained_stores,
@@ -51,10 +50,8 @@ pub use projection::{
     load_board_projection_locked_into, load_board_projection_readonly,
     load_board_snapshot_readonly, load_board_snapshot_readonly_reusing,
     load_board_snapshot_readonly_with_policy, load_board_snapshot_with_anchor_readonly,
-    pin_board_events, read_board_replica_segments_with_repair_nofollow,
-    read_board_replica_segments_with_repair_nofollow_into,
-    read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
-    record_hook_pull_attempt,
+    pin_board_events, read_board_replica_segments_with_repair_nofollow_into,
+    read_board_segments_with_repair_nofollow_into, record_hook_pull_attempt,
 };
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{

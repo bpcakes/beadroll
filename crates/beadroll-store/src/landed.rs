@@ -80,12 +80,6 @@ impl DefaultBranch {
         &self.name
     }
 
-    pub fn head_info(&self) -> Result<Option<DefaultRefInfo>, Error> {
-        Ok(self
-            .snapshot()?
-            .and_then(|snapshot| snapshot.bases.into_iter().next()))
-    }
-
     pub fn merged(&self, commits: &[&str]) -> Result<Vec<bool>, Error> {
         Ok(self
             .resolve_landed(commits, LandedDetail::MembershipOnly)?

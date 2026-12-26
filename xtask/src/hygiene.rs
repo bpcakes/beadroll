@@ -16,6 +16,7 @@ mod file_handling;
 mod file_lengths;
 mod finding_names;
 mod import_lines;
+mod library_api;
 mod lint_exemptions;
 mod markdown;
 mod modes_read_as_flags;

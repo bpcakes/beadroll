@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
-use beadroll_store::{DefaultBranch, DefaultRefInfo, LandedCommit, Settings};
+use beadroll_store::{ClaimQuery, DefaultBranch, DefaultRefInfo, LandedCommit, Settings};
 use beadroll_test_support::{git, git_command};
 
 use crate::{scrubbed_env, settings_in};
@@ -386,13 +386,17 @@ fn landed_returns_first_parent_merge_commit_across_skewed_dates_and_nested_merge
     let (settings, names) = history.import(dir.path());
 
     let default = DefaultBranch::find(&settings).unwrap().unwrap();
+    let elsewhere = ClaimQuery {
+        branch: Some("other"),
+        commit: Some(names[&second_branch].as_str()),
+    };
     assert_eq!(
-        default.head_info().unwrap(),
-        Some(DefaultRefInfo {
+        default.claim_status_report(&[elsewhere]).unwrap().bases,
+        [DefaultRefInfo {
             default_branch: "main".to_owned(),
             ref_name: "main".to_owned(),
             commit: names[&tip].clone(),
-        })
+        }]
     );
     let landed = default
         .landed(&[

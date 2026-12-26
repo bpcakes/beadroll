@@ -41,21 +41,6 @@ pub fn load_board_cursor_readonly(
     load_cursor_from_store(store, projection, caller, now_ms, DeliveryCaps::default())
 }
 
-pub fn load_board_cursor_locked(
-    lock: &BoardWsLock<'_>,
-    projection: &BoardProjection,
-    caller: &BoardCaller,
-    now_ms: u64,
-) -> Result<BoardCursor, Error> {
-    load_cursor_from_store(
-        lock.store(),
-        projection,
-        caller,
-        now_ms,
-        DeliveryCaps::default(),
-    )
-}
-
 pub fn save_board_cursor_locked(
     lock: &BoardWsLock<'_>,
     cursor: BoardCursor,
@@ -171,7 +156,8 @@ fn maybe_prune_stale_session_cursors_locked(
     Ok(removed)
 }
 
-pub fn prune_stale_session_cursors_locked(
+#[cfg(test)]
+pub(super) fn prune_stale_session_cursors_locked(
     lock: &BoardWsLock<'_>,
     now_ms: u64,
 ) -> Result<usize, Error> {

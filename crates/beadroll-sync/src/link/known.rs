@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::{JournalEntryPath, JournalPath, MANIFEST};
-use beadroll_git::{Oid, REGULAR_BLOB, RootEntry, TreeEntry, TreeListing};
+use beadroll_git::{EXEC_BLOB, Oid, REGULAR_BLOB, RootEntry, TREE_MODE, TreeEntry, TreeListing};
 use beadroll_store::layout;
 
 use super::JournalFormat;
@@ -201,7 +201,7 @@ impl KnownObjects {
         }
         match JournalPath::parse(path) {
             Some(JournalPath::Canonical(parsed)) if parsed.kind == JournalOrder::Sequenced => {
-                if !matches!(entry.mode, REGULAR_BLOB | 0o100755) {
+                if !matches!(entry.mode, REGULAR_BLOB | EXEC_BLOB) {
                     self.board_events_invalid = true;
                 }
                 let listed = ListedEntry {
@@ -227,14 +227,14 @@ impl KnownObjects {
         for entry in root_entries {
             if entry.name == MANIFEST.as_bytes() {
                 self.board_manifest_count += 1;
-                if !matches!(entry.mode, REGULAR_BLOB | 0o100755) {
+                if !matches!(entry.mode, REGULAR_BLOB | EXEC_BLOB) {
                     self.board_reserved_invalid = true;
                 }
                 continue;
             }
             if entry.name == layout::EVENTS.as_bytes() {
                 self.board_events_count += 1;
-                if entry.mode != 0o040000 {
+                if entry.mode != TREE_MODE {
                     self.board_reserved_invalid = true;
                 }
                 continue;
