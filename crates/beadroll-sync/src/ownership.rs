@@ -175,7 +175,7 @@ fn drop_confirmed_pending(paths: &[PathBuf]) -> Result<(), Error> {
 
 fn contended(link: &Link<'_>) -> Error {
     Error::SyncConflict(format!(
-        "the remote journal kept moving; try again{}",
+        "the remote journal kept moving{}",
         conflict_detail(link)
     ))
 }

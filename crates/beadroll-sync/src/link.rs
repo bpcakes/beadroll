@@ -255,8 +255,7 @@ impl<'a> Link<'a> {
         Error::SyncRepoDamaged(format!(
             "this machine's sync repository {} is damaged; it holds nothing that is not also in \
              events/ or on the remote, so bead makes it again (the damaged one is kept beside it as \
-             sync.git.damaged-<time>); if this persists, delete it and run the command again. git \
-             said: {said}",
+             sync.git.damaged-<time>). git said: {said}",
             self.git_dir.display()
         ))
     }

@@ -50,7 +50,11 @@ fn assert_accepted_before(run: &Run, code: &str) {
     assert!(run.stderr.contains(ACCEPTED), "{}", run.stderr);
     let hint = "see with `bead claims` or `bead show` what stands now";
     assert!(run.stderr.contains(hint), "{}", run.stderr);
-    for unfounded in ["so it stands", "counts for nothing", "will not help"] {
+    let unfounded = ["so it stands", "counts for nothing", "will not help"];
+    for unfounded in unfounded
+        .into_iter()
+        .chain(["try again", "run the command"])
+    {
         assert!(!run.stderr.contains(unfounded), "{}", run.stderr);
     }
 }
@@ -76,6 +80,16 @@ fn a_repeated_claim_whose_fence_fails_says_that_it_was_accepted() {
     ] {
         assert!(never_sent.stderr.contains(says), "{}", never_sent.stderr);
     }
+    let counter = tracker.sandbox.root().join("competing-pushes");
+    let path = tracker.sandbox.advance_before_push(&counter);
+    let contended = tracker.again().env("PATH", &path);
+    let contended = contended.failpoints("backoff@always=skip").run();
+    assert_accepted_before(&contended, "SYNC_CONFLICT");
+    assert!(
+        contended.stderr.contains("\"retryable\": false"),
+        "{}",
+        contended.stderr
+    );
     assert_eq!(pending_receipts(a).len(), 2);
 
     tracker.again().run().assert_ok();

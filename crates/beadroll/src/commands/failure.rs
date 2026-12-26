@@ -86,10 +86,10 @@ impl Failure {
         let spec = self.code.spec();
         let is_sent_again = spec.retryability == RetryPolicy::Always;
         let first = match (self.hint(), self.code) {
-            (Some(hint), _) => hint,
-            (None, Code::SyncRepoDamaged) => {
+            (_, Code::SyncRepoDamaged) => {
                 "delete the sync.git directory (nothing in it is the sole copy)"
             }
+            (Some(hint), _) => hint,
             (None, _) if is_sent_again => "run `bead sync` once the remote answers",
             (None, _) => spec.default_hint,
         };
@@ -322,6 +322,10 @@ impl From<beadroll_sync::Error> for Failure {
                         code: Code::Unresolved,
                         ..
                     } => Failure::unresolved(UnresolvedKind::PendingSync, error.to_string()),
+                    // It has been made again once already.
+                    beadroll_sync::Error::SyncRepoDamaged(_) => {
+                        Failure::new(code, error.to_string()).with_hint(code.spec().default_hint)
+                    }
                     _ => Failure::new(code, error.to_string()),
                 }
             }

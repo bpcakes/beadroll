@@ -415,6 +415,13 @@ mod tests {
             assert!(!hint.contains("retry"), "{hint}");
             assert!(hint.ends_with("only if it should be done again"), "{hint}");
         }
+        let damaged = beadroll_sync::Error::SyncRepoDamaged("broken".into());
+        let hint = Code::SyncRepoDamaged.spec().default_hint;
+        assert_eq!(
+            Failure::from(damaged).hint(),
+            Some(hint),
+            "text shows it too"
+        );
         // Here this means to run `bead sync`, not the command.
         let unresolved = after(beadroll_sync::Error::Unresolved("a push".into()));
         assert!(unresolved.is_retryable());

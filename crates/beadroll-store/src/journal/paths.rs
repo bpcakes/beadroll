@@ -144,7 +144,7 @@ pub(super) fn reject_symlink_segment(path: &Path) -> Result<(), Error> {
     match entry_type(path)? {
         Some(kind) if kind.is_symlink() => Err(Error::io_message(format!(
             "cannot use {}: segment files must be regular files, not symbolic links; remove or \
-             replace it and try again",
+             replace it",
             path.display()
         ))),
         Some(_) | None => Ok(()),
@@ -154,14 +154,14 @@ pub(super) fn reject_symlink_segment(path: &Path) -> Result<(), Error> {
 pub(crate) fn symlink_attempt_error(path: &Path) -> Error {
     Error::io_message(format!(
         "cannot use {}: attempt files must be regular files, not symbolic links; remove or \
-         replace it and try again",
+         replace it",
         path.display()
     ))
 }
 
 pub(crate) fn non_regular_attempt_error(path: &Path) -> Error {
     Error::io_message(format!(
-        "cannot use {}: expected a regular attempt file; move or remove it and try again",
+        "cannot use {}: expected a regular attempt file; move or remove it",
         path.display()
     ))
 }
