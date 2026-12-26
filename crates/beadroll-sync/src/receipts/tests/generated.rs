@@ -238,7 +238,7 @@ impl World {
         }
     }
 
-    /// As a store reads it: the segments of all replicas, and then their attempts.
+    /// As a store reads it: the segments of all replicas, and then their attempts by name.
     fn journal(&self) -> Journal {
         let mut journal = Journal::new();
         for order in [JournalOrder::Sequenced, JournalOrder::Attempt] {
@@ -247,6 +247,8 @@ impl World {
                     record.found_in == replica
                         && record.attempt.is_some() == (order == JournalOrder::Attempt)
                 });
+                let mut found: Vec<&Record> = found.collect();
+                found.sort_by_key(|record| &record.attempt);
                 for record in found {
                     let event = Event::new(&record.id, "comment").replica(record.written_by);
                     let event = event.actor(actor(record.actor)).issue(&id(1));
