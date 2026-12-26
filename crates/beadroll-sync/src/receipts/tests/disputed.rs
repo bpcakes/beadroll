@@ -98,3 +98,20 @@ fn a_file_with_the_contents_of_another_attempt_does_not_tell_when_its_own_was_ma
     std::fs::write(&store.claim.0, &first).unwrap();
     assert_unresolved(&store, "the second claim reads as the first");
 }
+
+#[test]
+fn an_attempt_whose_event_has_a_file_of_its_own_does_not_seem_to_be_followed_by_it() {
+    let sandbox = Sandbox::new(built_bead());
+    for shared in [BETWEEN, CLAIMED] {
+        let store = Unanswered::new(&sandbox, &format!("shared-{shared}"), "");
+        let (its_own, _) = record_receipt(&store.ws, shared, "");
+        let first = by(&store.actor, RELEASED, "release", &[]).json();
+        let second = by(&store.actor, shared, "release", &[RELEASED]).json();
+        std::fs::write(its_own, encode_events([second.clone()]).unwrap()).unwrap();
+        std::fs::write(&store.release.0, encode_events([first, second]).unwrap()).unwrap();
+        assert_unresolved(
+            &store,
+            "which file tells what belongs together is not known",
+        );
+    }
+}

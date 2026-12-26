@@ -21,8 +21,9 @@ pub(crate) struct Order {
     followed: HashSet<EventId>,
     /// What is not known to have been followed by anything. In a sound journal, only the last.
     open: BTreeSet<EventId>,
-    /// Attempts that cannot be read. What seems to have followed one may be a part of it.
-    unread: BTreeSet<EventId>,
+    /// Attempts of which not all events are known, since their files cannot be read or share some.
+    /// What seems to have followed one may be a part of it.
+    unclear: BTreeSet<EventId>,
     /// An event without trustworthy causes, which may be why several are open.
     pub(crate) gap: Option<EventId>,
 }
@@ -41,6 +42,8 @@ impl Order {
         // The records in the journal of the replica tell what is the actor's. The event that replay
         // settles on may stand for one that another replica has under the same id.
         let mut read = HashMap::new();
+        let mut unclear = BTreeSet::new();
+        let mut attempts: BTreeMap<EventId, EventId> = BTreeMap::new();
         // The events of an attempt stand or fall together, even if a segment repeats one.
         let mut commands: BTreeMap<EventId, EventId> = BTreeMap::new();
         let named = replica.as_str();
@@ -55,10 +58,18 @@ impl Order {
                 }
             }
             if record.actor() == Some(actor) {
-                let command = commands.entry(record.id()).or_insert(record.id());
-                *command = attempt.unwrap_or(*command);
+                let id = record.id();
+                commands.entry(id).or_insert(id);
+                if let Some(attempt) = attempt {
+                    let first = *attempts.entry(id).or_insert(attempt);
+                    // Only one of two files that share an event tells what belongs together.
+                    if first != attempt {
+                        unclear.extend([first, attempt]);
+                    }
+                }
             }
         }
+        commands.extend(attempts);
         let unread = accepted.iter().copied();
         let unread: BTreeSet<EventId> = unread.filter(|id| read.get(id) != Some(&true)).collect();
         commands.extend(unread.iter().map(|id| (*id, *id)));
@@ -88,14 +99,14 @@ impl Order {
         Order {
             followed,
             open,
-            unread,
+            unclear: &unclear | &unread,
             gap,
         }
     }
 
     /// The place of an attempt that a receipt says is the actor's.
     pub(crate) fn place(&self, accepted: EventId) -> Place {
-        if self.unread.contains(&accepted) {
+        if self.unclear.contains(&accepted) {
             Place::Unknown
         } else if self.followed.contains(&accepted) {
             Place::Followed

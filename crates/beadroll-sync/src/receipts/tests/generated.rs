@@ -155,7 +155,7 @@ impl World {
         let in_file = |record: &Record, file: &String| {
             record.found_in == OURS && record.attempt.as_ref() == Some(file)
         };
-        match self.tape.below(5) {
+        match self.tape.below(6) {
             // An attempt that cannot be read.
             0 => {
                 if let Some(file) = self.one_of(&attempts) {
@@ -204,6 +204,23 @@ impl World {
                 self.trace.push(format!("in conflict: {conflicting:?}"));
                 let at = self.tape.below(self.records.len() + 1);
                 self.records.insert(at, conflicting);
+            }
+            // A later event of an attempt again, in a file that goes by its id.
+            4 => {
+                let ours = self.records.iter().filter(|record| {
+                    let is_first = record.attempt.as_ref() == Some(&record.id);
+                    record.found_in == OURS && record.attempt.is_some() && !is_first
+                });
+                let later: Vec<Record> = ours.cloned().collect();
+                let at = self.tape.below(later.len().max(1));
+                if let Some(record) = later.get(at).cloned() {
+                    self.trace.push(format!("in a file of its own: {record:?}"));
+                    self.accepted.extend(EventId::parse(&record.id));
+                    self.records.push(Record {
+                        attempt: Some(record.id.clone()),
+                        ..record
+                    });
+                }
             }
             // The same record again, in a segment.
             _ => {
