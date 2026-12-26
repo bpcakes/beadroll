@@ -73,6 +73,11 @@ fn a_repeated_claim_whose_fence_fails_says_that_it_was_accepted() {
     let never_sent = "publish.result=error(IO)";
     let never_sent = tracker.again().failpoints(never_sent).run();
     assert_accepted_before(&never_sent, "IO");
+    assert!(
+        !never_sent.stderr.contains("before retrying"),
+        "{}",
+        never_sent.stderr
+    );
     for says in [
         "publish.result",
         "check path permissions",

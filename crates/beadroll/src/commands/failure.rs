@@ -90,6 +90,7 @@ impl Failure {
                 "delete the sync.git directory (nothing in it is the sole copy)"
             }
             (Some(hint), _) => hint,
+            (None, Code::Io) => "check path permissions or sandbox write rules for the named path",
             (None, _) if is_sent_again => "run `bead sync` once the remote answers",
             (None, _) => spec.default_hint,
         };

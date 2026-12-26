@@ -334,19 +334,17 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
         let attempt_id = entry.file.strip_suffix(".json").unwrap_or(entry.file);
         let target = self.link.ws.dir.join(path);
-        let twin = self.pending.get(attempt_id);
-        let mut ours = twin.map(|twin| read(twin)).transpose()?;
-        if local.get(path) == Some(sha) && ours.is_none() {
+        let pending = self.pending.get(attempt_id);
+        if local.get(path) == Some(sha) && pending.is_none() {
             return Ok(false);
         }
         let theirs = self.link.blob(tip, sha)?;
-        // Nothing but the attempt that this replica made can tell what a damaged one was.
-        ours = ours.filter(|ours| {
-            let is_damaged = read_attempt(ours, "", None).is_empty();
-            !is_damaged || (own == Some(entry.replica) && is_made_by(&theirs, entry, attempt_id))
-        });
-        if let Some(ours) = &ours {
-            if *ours == theirs {
+        let twin = match pending {
+            Some(file) => pending_twin(&read(file)?, &theirs, entry, attempt_id, own),
+            None => None,
+        };
+        if let Some(twin) = twin {
+            if twin == Twin::Identical {
                 if local.get(path) != Some(sha) {
                     self.write_journal(path, &target, &theirs, Some(sha))?;
                     self.link.ws.forget_claims(&target);
@@ -359,7 +357,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                 self.retire_pending_twin(attempt_id, &target)?;
                 return Ok(false);
             }
-            if !read_attempt(ours, "", None).is_empty() {
+            if twin == Twin::Different {
                 return Err(Error::AttemptFork(format!(
                     "{path} on the remote is not the attempt this machine has pending under that \
                      id: the machine identity is in use somewhere else"
@@ -382,7 +380,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         };
         self.write_journal(path, &target, &theirs, Some(sha))?;
         self.link.ws.forget_claims(&target);
-        if ours.is_some() {
+        if twin == Some(Twin::Damaged) {
             self.retire_pending_twin(attempt_id, &target)?;
             self.facts.confirmed.push(attempt_id.to_owned());
             return Ok(false);
@@ -446,13 +444,39 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
     }
 }
 
-/// Whether the replica of the `entry` made the attempt, and under the id that its file names.
-fn is_made_by(attempt: &[u8], entry: &JournalEntryPath<'_>, id: &str) -> bool {
-    let events = read_attempt(attempt, "", None);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Twin {
+    Identical,
+    Damaged,
+    Different,
+}
+
+fn pending_twin(
+    ours: &[u8],
+    theirs: &[u8],
+    entry: &JournalEntryPath<'_>,
+    id: &str,
+    own: Option<ReplicaId>,
+) -> Option<Twin> {
+    let twin = if ours == theirs {
+        Twin::Identical
+    } else if read_attempt(ours, "", None).is_empty() {
+        Twin::Damaged
+    } else {
+        return Some(Twin::Different);
+    };
+    // Replay ignores a misplaced attempt even when its bytes match the pending file.
+    if own != Some(entry.replica) {
+        return None;
+    }
+    let events = read_attempt(theirs, "", None);
     let first = events.first().and_then(|event| event.get("id"));
     let replica = Some(entry.replica.as_str());
-    first.and_then(Value::as_str) == Some(id)
-        && (events.iter()).all(|event| event.get("replica").and_then(Value::as_str) == replica)
+    let matches = first.and_then(Value::as_str) == Some(id)
+        && events
+            .iter()
+            .all(|event| event.get("replica").and_then(Value::as_str) == replica);
+    matches.then_some(twin)
 }
 
 #[cfg(test)]

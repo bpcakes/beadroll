@@ -401,7 +401,8 @@ mod tests {
         assert!(raw.ends_with(b": /store/\xff"));
         assert!(failed.message.starts_with("the remote has accepted"));
         let hint = failed.hint().expect("a hint");
-        assert!(hint.starts_with(Code::Io.spec().default_hint), "{hint}");
+        assert!(hint.starts_with("check path permissions"), "{hint}");
+        assert!(!hint.contains("retry"), "{hint}");
         assert!(hint.contains("`bead claims`"), "{hint}");
 
         let after = |error| Failure::from(beadroll_sync::Error::AfterAcceptance(Box::new(error)));
