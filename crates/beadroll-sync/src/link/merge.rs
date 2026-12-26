@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::{JournalOrder, read_attempt};
-use beadroll_core::published::JournalPath;
+use beadroll_core::published::{JournalEntryPath, JournalPath};
 use beadroll_core::text::newlines;
 use beadroll_git::Oid;
 use beadroll_store::{
@@ -248,13 +248,14 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     };
                     match parsed.kind {
                         JournalOrder::Attempt => {
+                            let ours = pending_twin(&parsed, pending, own)?;
                             if self.merge_attempt(
                                 tip,
                                 &path,
                                 parsed.file,
                                 &entry.oid,
                                 &local,
-                                pending,
+                                ours,
                             )? {
                                 pulled += 1;
                             }
@@ -337,12 +338,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         file: &str,
         sha: &Oid,
         local: &BTreeMap<String, Oid>,
-        pending: &HashMap<String, PathBuf>,
+        ours_pending: Option<&PathBuf>,
     ) -> Result<bool, Error> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
         let attempt_id = file.strip_suffix(".json").unwrap_or(file).to_owned();
         let target = self.link.ws.dir.join(path);
-        let ours_pending = pending.get(&attempt_id);
         if local.get(path) == Some(sha) && ours_pending.is_none() {
             return Ok(false);
         }
@@ -446,6 +446,22 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.facts.forks.push(path.to_owned());
         Ok(0)
     }
+}
+
+/// What this store has pending under the id of an attempt on the remote. If it is damaged, only an
+/// attempt of this replica tells what it was.
+fn pending_twin<'p>(
+    remote: &JournalEntryPath<'_>,
+    pending: &'p HashMap<String, PathBuf>,
+    own: Option<ReplicaId>,
+) -> Result<Option<&'p PathBuf>, Error> {
+    let id = remote.file.strip_suffix(".json").unwrap_or(remote.file);
+    let Some(twin) = pending.get(id) else {
+        return Ok(None);
+    };
+    let is_own = Some(remote.replica) == own;
+    let is_ours = is_own || !read_attempt(&read(twin)?, "", None).is_empty();
+    Ok(is_ours.then_some(twin))
 }
 
 #[cfg(test)]

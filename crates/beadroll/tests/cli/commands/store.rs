@@ -99,6 +99,29 @@ fn stale_pending_twin_does_not_fork_a_matching_attempt() {
 }
 
 #[test]
+fn an_attempt_of_another_machine_does_not_confirm_a_damaged_pending_one() {
+    let (sandbox, writer) = crate::tracker("foreign-writer");
+    let key = writer.create("claimed by the writer");
+    writer.sync();
+    let reader = Machine::new(&sandbox, "foreign-reader").synced();
+    writer.bead(["claim", &key]);
+    let (planted, _) = plant_pending_twin(&writer, &reader);
+    std::fs::write(&planted, "{").unwrap();
+    let before = sandbox.journal_tip();
+
+    let synced = reader.expect_json(["sync"]);
+    let confirmed = synced["confirmed"].as_array().unwrap();
+    assert!(confirmed.is_empty(), "{synced:?}");
+    assert_ne!(
+        sandbox.journal_tip(),
+        before,
+        "a fence goes before its files"
+    );
+    assert!(!planted.exists());
+    assert!(reader.show(&key).get("claim").is_some());
+}
+
+#[test]
 fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     let (sandbox, writer) = crate::tracker("fork-writer");
     let key = writer.create("forked");
