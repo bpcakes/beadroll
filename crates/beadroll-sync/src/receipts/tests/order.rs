@@ -118,20 +118,34 @@ fn a_command_that_repeats_no_accepted_one_does_not_read_in_which_order_they_were
 }
 
 #[test]
-fn a_missing_event_does_not_matter_once_the_order_of_the_receipts_is_known() {
+fn an_unapplied_attempt_can_supersede_a_receipt_but_cannot_answer_a_retry() {
     let sandbox = Sandbox::new(built_bead());
     let store = Unanswered::new(&sandbox, "receipt-older-gap", "");
     std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
     std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
-    let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
-    repeated.finish().unwrap();
+    assert!(matches!(
+        store.repeat(&store.release.2),
+        Ok(Settlement::New { .. })
+    ));
+    let error = store.repeat(&store.claim.2).err().unwrap();
+    assert_eq!(error.code(), Code::Unresolved);
+    assert!(error.to_string().contains(BETWEEN));
+    assert_eq!(store.receipts(), (true, true));
+
+    store.between(&made(BETWEEN, "comment", &[]));
+    recognize(&store.ws, &store.actor, &store.claim.2)
+        .finish()
+        .unwrap();
     assert_eq!(store.receipts(), (true, false));
 
-    // An attempt that cannot be read does not matter either, once another names it as a cause.
     let store = Unanswered::new(&sandbox, "receipt-older-unread", "");
     std::fs::write(&store.release.0, "{").unwrap();
     std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
-    recognize(&store.ws, &store.actor, &store.claim.2);
+    assert_eq!(
+        store.repeat(&store.claim.2).err().unwrap().code(),
+        Code::Unresolved
+    );
+    assert_eq!(store.receipts(), (true, true));
 
     let store = Unanswered::new(&sandbox, "receipt-future-claim", "");
     std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
@@ -140,6 +154,18 @@ fn a_missing_event_does_not_matter_once_the_order_of_the_receipts_is_known() {
     let Ok(Settlement::New { .. }) = store.repeat(&store.release.2) else {
         panic!("a claim in a later format still tells what came before it");
     };
+    assert_eq!(
+        store.repeat(&store.claim.2).err().unwrap().code(),
+        Code::Unresolved
+    );
+    assert_eq!(store.receipts(), (true, true));
+
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[BETWEEN])).unwrap();
+    assert_eq!(
+        store.repeat(&store.release.2).err().unwrap().code(),
+        Code::Unresolved
+    );
+    assert_eq!(store.receipts(), (true, true));
 }
 
 #[test]
@@ -239,18 +265,21 @@ fn cyclic_dependencies_keep_accepted_receipts_instead_of_marking_them_outdated()
         }
     }
 
-    // An older self-cycle does not prevent a clean later attempt from superseding it.
-    let store = Unanswered::new(&sandbox, "clean-after-older-cycle", "");
+    let store = Unanswered::new(&sandbox, "depends-on-older-cycle", "");
     std::fs::write(&store.release.0, made(RELEASED, "release", &[RELEASED])).unwrap();
     std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
-    let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
-    repeated.finish().unwrap();
-    assert_eq!(store.receipts(), (true, false));
+    assert_eq!(
+        store.repeat(&store.claim.2).err().unwrap().code(),
+        Code::Unresolved
+    );
+    assert_eq!(store.receipts(), (true, true));
 
     // An unrelated cycle in the distant past does not prevent ordering clean attempts.
     let store = Unanswered::new(&sandbox, "unrelated-old-cycle", "");
-    store.between(&made(BETWEEN, "comment", &[BETWEEN]));
-    std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
+    let (other, _) = command_request("someone-else", "comment");
+    let cycle = by(&other, BETWEEN, "comment", &[BETWEEN]);
+    store.between(&encode_events([cycle.json()]).unwrap());
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
     std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
     let repeated = recognize(&store.ws, &store.actor, &store.claim.2);
     repeated.finish().unwrap();

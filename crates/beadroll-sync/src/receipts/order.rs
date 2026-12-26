@@ -4,6 +4,7 @@ use std::path::Path;
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::{Event, SettledJournal};
 use beadroll_core::json::Value;
+use beadroll_core::order::causal_order;
 
 /// Where an accepted attempt stands among all that its actor wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,7 @@ impl Order {
         // settles on may stand for one that another replica has under the same id.
         let mut read = HashMap::new();
         let mut unclear = BTreeSet::new();
+        let mut unapplied = BTreeSet::new();
         let mut attempts: BTreeMap<EventId, EventId> = BTreeMap::new();
         // The events of an attempt stand or fall together, even if a segment repeats one.
         let mut commands: BTreeMap<EventId, EventId> = BTreeMap::new();
@@ -62,6 +64,9 @@ impl Order {
                 }
                 if !by_actor || journal.quarantined().contains_key(&record.id()) {
                     unclear.insert(attempt);
+                }
+                if record.flaw().is_some() {
+                    unapplied.insert(attempt);
                 }
             }
             if by_actor {
@@ -103,6 +108,13 @@ impl Order {
         });
         let mut open: BTreeSet<EventId> = commands.values().copied().collect();
         open.retain(|id| !followed.contains(id));
+        // A later write can supersede an earlier one even while it waits on a missing cause.
+        // Only a fully placed attempt can itself answer a retry.
+        if gap.is_some() {
+            let (_, pending) = causal_order(journal);
+            unapplied.extend(pending.iter().filter_map(|id| commands.get(id)));
+        }
+        unclear.extend(open.intersection(&unapplied));
         Order {
             followed,
             open,

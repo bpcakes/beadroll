@@ -75,6 +75,7 @@ pub(super) enum Undone {
     UncertainAnswer,
     Pending,
     Receipt,
+    DamagedReceipt,
     /// A repeated command is taken for a new one instead of being recognized.
     Recognize,
     /// A store then decides, and publishes, without what others have done.

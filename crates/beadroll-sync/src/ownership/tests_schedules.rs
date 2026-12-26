@@ -112,6 +112,7 @@ fn undoing_a_protection_does_the_harm_it_guards_against() {
         (Undone::UncertainAnswer, Property::AcceptedIsNotGivenUp),
         (Undone::Pending, Property::AnswersOnceNothingCanLand),
         (Undone::Receipt, Property::AcceptedOnce),
+        (Undone::DamagedReceipt, Property::AnswersWithWhatWasAccepted),
         (Undone::Merge, Property::AcceptedStays),
         (Undone::Lease, Property::AcceptedStays),
     ] {

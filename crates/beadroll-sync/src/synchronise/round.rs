@@ -151,12 +151,13 @@ pub(super) fn sync_round(
             &mut push_uncertain,
         ) {
             Ok(Some(published)) => {
+                let confirmed = merged.confirmed();
                 out.keep(merged.state);
                 Ok(LockOutcome::Published {
                     pushed: published.pushed,
                     repacked: published.repacked,
                     counts: published.counts,
-                    confirmed: std::mem::take(&mut merged.facts.confirmed),
+                    confirmed,
                     interrupted: published.interrupted,
                 })
             }

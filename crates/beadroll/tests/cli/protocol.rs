@@ -7,6 +7,7 @@ mod merged_window;
 mod ownership_races;
 mod ownership_updates;
 mod published_counts;
+mod receipt_recovery;
 mod remote_validation;
 mod settled_attempts;
 mod standing_fences;

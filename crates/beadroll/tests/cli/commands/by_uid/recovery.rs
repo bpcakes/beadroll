@@ -221,8 +221,8 @@ fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
         let args = pair.interrupt(command);
         pair.b.sync();
 
-        let missing_dep = "01900000-0000-7000-8000-000000000000";
-        let receipt = plant_partial(&pair.b, &[missing_dep], KeptEvent::Claim(&pair.b_uid));
+        // The shifted keys already named the new siblings when this attempt was made.
+        let receipt = plant_partial(&pair.b, &[&pair.x_uid], KeptEvent::Claim(&pair.b_uid));
         for _ in 0..2 {
             assert_unresolved(&pair.b, &args, &receipt, TARGET_MISMATCH);
         }

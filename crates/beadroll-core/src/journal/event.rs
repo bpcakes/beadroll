@@ -378,6 +378,11 @@ impl Event {
         &self.rest().source.replica
     }
 
+    /// Why replay can place this record but cannot apply it.
+    pub fn flaw(&self) -> Option<&str> {
+        self.rest().flaw()
+    }
+
     pub(crate) fn problem(&self) -> Option<&str> {
         match self.rest().trouble.as_deref() {
             Some(Trouble::Invalid(problem)) => Some(problem),

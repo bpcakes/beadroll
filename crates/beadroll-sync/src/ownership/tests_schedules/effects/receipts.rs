@@ -27,7 +27,8 @@ impl Simulated {
         settled.into_iter().partition(|receipt| {
             world.attempts[receipt].request == self.request
                 && store.tree.attempts.contains(receipt)
-                && !store.damaged_receipts.contains(receipt)
+                && (!store.damaged_receipts.contains(receipt)
+                    || world.undone == Some(Undone::DamagedReceipt))
         })
     }
 

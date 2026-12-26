@@ -138,7 +138,15 @@ impl Simulated {
         let latest = world.latest_accepted(self.actor);
         let latest = latest.filter(|id| world.attempts[id].request == self.request);
         let still_known = named.is_some() && named == latest;
+        let damaged =
+            matches!(ended, Ok(Done::Recognized(id)) if store.damaged_receipts.contains(id));
         drop(world);
+        if damaged {
+            self.breaks(
+                Property::AnswersWithWhatWasAccepted,
+                "recognizes a damaged receipt",
+            );
+        }
         if named != owed && !(owed.is_none() && still_known) {
             let why = format!("answers with {named:?}, but {owed:?} was accepted");
             self.breaks(Property::AnswersWithWhatWasAccepted, &why);

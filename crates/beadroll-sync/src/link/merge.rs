@@ -1,3 +1,4 @@
+mod attempt;
 mod bootstrap;
 mod types;
 
@@ -5,15 +6,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
-use beadroll_core::journal::{JournalOrder, read_attempt};
-use beadroll_core::json::Value;
-use beadroll_core::published::{JournalEntryPath, JournalPath};
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
 use beadroll_git::Oid;
 use beadroll_store::{
-    AttemptPayload, FileMode, Memo, Sourced, Unflushed, check_journal_destinations,
-    complete_prefix, extend_segment, pending_files, read, relative, repair_tail, replica_id,
-    segment_files, write_atomic, write_atomic_unflushed,
+    FileMode, Memo, Sourced, Unflushed, check_journal_destinations, complete_prefix,
+    extend_segment, pending_files, read, relative, repair_tail, replica_id, segment_files,
+    write_atomic, write_atomic_unflushed,
 };
 
 pub use self::types::MergeProgress;
@@ -117,7 +117,7 @@ impl Link<'_> {
         let (state, pulled) = match merging.run(tip) {
             Ok(done) => done,
             Err(mut failed) => {
-                if merging.wrote || !merging.facts.confirmed.is_empty() {
+                if merging.wrote || !merging.facts.matched.is_empty() {
                     failed.progress = MergeProgress::Merged;
                 }
                 for path in &merging.facts.confirmed_pending {
@@ -126,7 +126,7 @@ impl Link<'_> {
                 return Err(failed);
             }
         };
-        let progress = if merging.wrote || pulled > 0 || !merging.facts.confirmed.is_empty() {
+        let progress = if merging.wrote || pulled > 0 || !merging.facts.matched.is_empty() {
             MergeProgress::Merged
         } else {
             MergeProgress::Untouched
@@ -310,87 +310,6 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.link.memo().wrote(path, target, data, blob);
     }
 
-    fn retire_pending_twin(&mut self, attempt_id: &str, accepted: &Path) -> Result<(), Error> {
-        let Some(twin) = self.pending.remove(attempt_id) else {
-            return Ok(());
-        };
-        beadroll_store::flush_parent(accepted, &self.link.ws.settings.failpoints)?;
-        match self.pending_cleanup {
-            PendingCleanup::Immediate => beadroll_store::remove(&twin)?,
-            PendingCleanup::Deferred => self.facts.confirmed_pending.push(twin),
-        }
-        Ok(())
-    }
-
-    fn merge_attempt(
-        &mut self,
-        tip: &Oid,
-        path: &str,
-        entry: &JournalEntryPath<'_>,
-        sha: &Oid,
-        local: &BTreeMap<String, Oid>,
-        own: Option<ReplicaId>,
-    ) -> Result<bool, Error> {
-        self.facts.remote_counts.insert(path.to_owned(), 1);
-        let attempt_id = entry.file.strip_suffix(".json").unwrap_or(entry.file);
-        let target = self.link.ws.dir.join(path);
-        let pending = self
-            .pending
-            .get(attempt_id)
-            .filter(|_| own.is_none_or(|replica| replica == entry.replica));
-        if local.get(path) == Some(sha) && pending.is_none() {
-            return Ok(false);
-        }
-        let theirs = self.link.blob(tip, sha)?;
-        let twin = match pending {
-            Some(file) => pending_twin(&read(file)?, &theirs, entry, attempt_id, own),
-            None => None,
-        };
-        if let Some(twin) = twin {
-            if twin == Twin::Identical {
-                if local.get(path) != Some(sha) {
-                    self.write_journal(path, &target, &theirs, Some(sha))?;
-                    self.link.ws.forget_claims(&target);
-                }
-                self.retire_pending_twin(attempt_id, &target)?;
-                self.facts.confirmed.push(attempt_id.to_owned());
-                return Ok(false);
-            }
-            if target.exists() && read(&target)? == theirs {
-                self.retire_pending_twin(attempt_id, &target)?;
-                return Ok(false);
-            }
-            if twin == Twin::Different {
-                return Err(Error::AttemptFork(format!(
-                    "{path} on the remote is not the attempt this machine has pending under that \
-                     id: the machine identity is in use somewhere else"
-                )));
-            }
-        } else if local.get(path) == Some(sha) {
-            return Ok(false);
-        }
-        let new = if target.exists() {
-            write_atomic(
-                &fork_path(self.link, &target),
-                &read(&target)?,
-                FileMode::Private,
-                &self.link.ws.settings.failpoints,
-            )?;
-            self.facts.forks.push(path.to_owned());
-            false
-        } else {
-            true
-        };
-        self.write_journal(path, &target, &theirs, Some(sha))?;
-        self.link.ws.forget_claims(&target);
-        if twin == Some(Twin::Damaged) {
-            self.retire_pending_twin(attempt_id, &target)?;
-            self.facts.confirmed.push(attempt_id.to_owned());
-            return Ok(false);
-        }
-        Ok(new)
-    }
-
     fn merge_segment(
         &mut self,
         tip: &Oid,
@@ -445,49 +364,6 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.facts.forks.push(path.to_owned());
         Ok(0)
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Twin {
-    Identical,
-    Damaged,
-    Different,
-}
-
-fn pending_twin(
-    ours: &[u8],
-    theirs: &[u8],
-    entry: &JournalEntryPath<'_>,
-    id: &str,
-    own: Option<ReplicaId>,
-) -> Option<Twin> {
-    let twin = if ours == theirs {
-        Twin::Identical
-    } else {
-        let pending = read_attempt(ours, "", None);
-        if !pending.is_empty() {
-            // Even without replica.json, a readable pending file can identify a fork.
-            let writer = own.or_else(|| {
-                AttemptPayload::parse(&pending)
-                    .ok()
-                    .map(AttemptPayload::replica)
-            });
-            return (writer == Some(entry.replica)).then_some(Twin::Different);
-        }
-        Twin::Damaged
-    };
-    // Replay ignores a misplaced attempt even when its bytes match the pending file.
-    if own != Some(entry.replica) {
-        return None;
-    }
-    let events = read_attempt(theirs, "", None);
-    let first = events.first().and_then(|event| event.get("id"));
-    let replica = Some(entry.replica.as_str());
-    let matches = first.and_then(Value::as_str) == Some(id)
-        && events
-            .iter()
-            .all(|event| event.get("replica").and_then(Value::as_str) == replica);
-    matches.then_some(twin)
 }
 
 #[cfg(test)]
