@@ -78,26 +78,40 @@ impl Failure {
             .with_hint(hint)
     }
 
-    /// The command was accepted, but whatever it did may have been undone since.
+    /// The command was accepted, but whatever it did may have been undone since. To send it again
+    /// could then do it a second time, so that is only for whoever wants that.
     fn after_acceptance(self) -> Failure {
         const ACCEPTED: &str =
             "the remote has accepted this command, but it could not be completed";
-        let first = self.hint().unwrap_or(self.code.spec().default_hint);
+        let spec = self.code.spec();
+        let is_sent_again = spec.retryability == RetryPolicy::Always;
+        let first = match (self.hint(), self.code) {
+            (Some(hint), _) => hint,
+            (None, Code::SyncRepoDamaged) => {
+                "delete the sync.git directory (nothing in it is the sole copy)"
+            }
+            (None, _) if is_sent_again => "run `bead sync` once the remote answers",
+            (None, _) => spec.default_hint,
+        };
         let hint = format!(
-            "{first}; once that is settled, run this command again to learn whether what it did \
-             still stands"
+            "{first}; then see with `bead claims` or `bead show` what stands now, and repeat this \
+             command only if it should be done again"
         );
         let raw = self.raw.as_ref().map(|raw| {
             let context = format!("{ACCEPTED}: ").into_bytes();
             [context, raw.clone()].concat()
         });
         let message = format!("{ACCEPTED}: {}", self.message);
-        Failure {
+        let failure = Failure {
             message,
             raw,
             ..self
         }
-        .with_hint(hint)
+        .with_hint(hint);
+        match is_sent_again {
+            true => failure.with_retryable(Retryability::NotRetryable),
+            false => failure,
+        }
     }
 
     pub(crate) fn with_details(mut self, details: Value) -> Failure {

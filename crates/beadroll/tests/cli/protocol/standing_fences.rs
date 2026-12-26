@@ -48,6 +48,8 @@ impl Unsettled {
 fn assert_accepted_before(run: &Run, code: &str) {
     run.assert_exit(1).assert_error_code(code);
     assert!(run.stderr.contains(ACCEPTED), "{}", run.stderr);
+    let hint = "see with `bead claims` or `bead show` what stands now";
+    assert!(run.stderr.contains(hint), "{}", run.stderr);
     for unfounded in ["so it stands", "counts for nothing", "will not help"] {
         assert!(!run.stderr.contains(unfounded), "{}", run.stderr);
     }
@@ -67,7 +69,11 @@ fn a_repeated_claim_whose_fence_fails_says_that_it_was_accepted() {
     let never_sent = "publish.result=error(IO)";
     let never_sent = tracker.again().failpoints(never_sent).run();
     assert_accepted_before(&never_sent, "IO");
-    for says in ["publish.result", "check path permissions", "still stands"] {
+    for says in [
+        "publish.result",
+        "check path permissions",
+        "should be done again",
+    ] {
         assert!(never_sent.stderr.contains(says), "{}", never_sent.stderr);
     }
     assert_eq!(pending_receipts(a).len(), 2);

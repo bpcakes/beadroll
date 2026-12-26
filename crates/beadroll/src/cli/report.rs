@@ -402,7 +402,28 @@ mod tests {
         assert!(failed.message.starts_with("the remote has accepted"));
         let hint = failed.hint().expect("a hint");
         assert!(hint.starts_with(Code::Io.spec().default_hint), "{hint}");
-        assert!(hint.ends_with("still stands"), "{hint}");
+        assert!(hint.contains("`bead claims`"), "{hint}");
+
+        let after = |error| Failure::from(beadroll_sync::Error::AfterAcceptance(Box::new(error)));
+        for failed in [
+            after(beadroll_sync::Error::RemoteUnreachable("offline".into())),
+            after(beadroll_sync::Error::SyncConflict("moving".into())),
+            after(beadroll_sync::Error::SyncRepoDamaged("broken".into())),
+        ] {
+            assert!(!failed.is_retryable(), "{failed:?}");
+            let hint = failed.hint().expect("a hint");
+            assert!(!hint.contains("retry"), "{hint}");
+            assert!(hint.ends_with("only if it should be done again"), "{hint}");
+        }
+        // Here this means to run `bead sync`, not the command.
+        let unresolved = after(beadroll_sync::Error::Unresolved("a push".into()));
+        assert!(unresolved.is_retryable());
+        assert!(
+            unresolved
+                .hint()
+                .expect("a hint")
+                .starts_with("run `bead sync`")
+        );
     }
 
     #[test]
