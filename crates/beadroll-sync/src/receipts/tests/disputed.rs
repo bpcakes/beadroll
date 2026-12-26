@@ -5,7 +5,7 @@ use beadroll_store::encode_events;
 use beadroll_test_support::{Sandbox, built_bead};
 
 use super::order::Since;
-use super::{BETWEEN, CLAIMED, RELEASED, Unanswered, by, made, recognize, record_receipt};
+use super::{BETWEEN, CLAIMED, RELEASED, REPLICA, Unanswered, by, made, recognize, record_receipt};
 use crate::testing::command_request;
 
 #[track_caller]
@@ -62,15 +62,17 @@ fn what_was_written_since_counts_though_another_replica_has_a_record_of_the_same
 }
 
 #[test]
-fn what_the_same_actor_wrote_on_another_machine_does_not_count() {
+fn what_the_journal_of_another_machine_has_by_the_same_actor_does_not_count() {
     let sandbox = Sandbox::new(built_bead());
-    let store = Unanswered::new(&sandbox, "receipt-other-machine", "");
-    std::fs::remove_file(&store.claim.1).unwrap();
-    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
-    let there = by(&store.actor, BETWEEN, "comment", &[RELEASED]).replica("aaaa0000");
-    let there = there.actor(store.actor.value.clone());
-    on_another_replica(&store, &encode_events([there.json()]).unwrap());
-    recognize(&store.ws, &store.actor, &store.release.2);
+    for writer in ["aaaa0000", REPLICA] {
+        let store = Unanswered::new(&sandbox, &format!("other-machine-{writer}"), "");
+        std::fs::remove_file(&store.claim.1).unwrap();
+        std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+        let there = by(&store.actor, BETWEEN, "comment", &[RELEASED]).replica(writer);
+        let there = there.actor(store.actor.value.clone());
+        on_another_replica(&store, &encode_events([there.json()]).unwrap());
+        recognize(&store.ws, &store.actor, &store.release.2);
+    }
 }
 
 #[test]

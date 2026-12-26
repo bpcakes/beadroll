@@ -127,6 +127,12 @@ fn a_missing_event_does_not_matter_once_the_order_of_the_receipts_is_known() {
     repeated.finish().unwrap();
     assert_eq!(store.receipts(), (true, false));
 
+    // An attempt that cannot be read does not matter either, once another names it as a cause.
+    let store = Unanswered::new(&sandbox, "receipt-older-unread", "");
+    std::fs::write(&store.release.0, "{").unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    recognize(&store.ws, &store.actor, &store.claim.2);
+
     let store = Unanswered::new(&sandbox, "receipt-future-claim", "");
     std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
     let future = by(&store.actor, CLAIMED, "claim", &[RELEASED]).with("v", json!(2));

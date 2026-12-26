@@ -79,7 +79,19 @@ impl World {
             4 => (1, OURS),
             _ => (self.tape.below(2), self.theirs),
         };
-        let first = self.mint();
+        let mut first = self.mint();
+        let (here, there): (Vec<&Record>, Vec<&Record>) =
+            (self.records.iter()).partition(|record| record.found_in == found_in);
+        let is_free = |id: &String| here.iter().all(|record| record.id != *id);
+        let others = there.iter().map(|record| record.id.clone());
+        let others: Vec<String> = others.filter(is_free).collect();
+        // Another replica has something else under the same id.
+        if self.tape.once_in(12)
+            && let Some(taken) = self.one_of(&others)
+        {
+            self.sound = false;
+            first = taken;
+        }
         let is_attempt = self.tape.below(3) > 0;
         let mut ids = vec![first.clone()];
         if is_attempt && self.tape.once_in(3) {
@@ -116,15 +128,21 @@ impl World {
         from.get(at).cloned()
     }
 
-    /// Takes the contents of one of our attempt files away. What was forged of its other events
-    /// goes too: with nothing left to contradict it, nobody could tell.
+    /// Takes the contents of one of our attempt files away. Whatever else goes by the ids of its
+    /// other events goes too: with nothing left to contradict it, nobody could tell.
     fn empty(&mut self, file: &str) {
         let in_file =
             |record: &Record| record.found_in == OURS && record.attempt.as_deref() == Some(file);
         let (inside, mut rest): (Vec<Record>, Vec<Record>) =
             self.records.drain(..).partition(in_file);
-        let others: Vec<String> = inside.into_iter().map(|record| record.id).collect();
-        rest.retain(|record| !record.forged || record.id == file || !others.contains(&record.id));
+        let is_genuine = |record: &Record| record.written_by == OURS && !record.forged;
+        let is_left = |id: &String| {
+            let mut left = rest.iter().filter(|record| is_genuine(record));
+            id == file || left.any(|record| record.id == *id)
+        };
+        let lost = inside.into_iter().map(|record| record.id);
+        let lost: Vec<String> = lost.filter(|id| !is_left(id)).collect();
+        rest.retain(|record| !lost.contains(&record.id));
         self.records = rest;
     }
 
