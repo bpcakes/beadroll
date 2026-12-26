@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::code::Code;
@@ -8,8 +9,8 @@ use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use super::{damage_during, damage_gates, set_title_and_claim};
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, shared_issue,
-    sync_at, text, tracker, workspace,
+    Gate, RestoreMode, actor, alongside, claim, claim_command, coordinated, coordinated_at,
+    sandbox, shared_issue, sync_at, text, tracker, workspace,
 };
 
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
@@ -243,6 +244,74 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     assert!(ran_builder, "coordinated proceeded to run its builder");
     assert!(!ws.wrote());
     assert!(pending_files(&ws).unwrap().is_empty());
+}
+
+/// Claims at `remote`, where the store cannot be listed any more once the claim is confirmed.
+fn claim_with_the_store_unlistable(sandbox: &Sandbox, a: &Machine, key: &str, remote: &OsStr) {
+    let confirmed = Gate::new(sandbox, &format!("confirmed-{key}"));
+    let faults = confirmed.at("ownership.after-confirm");
+    let ws = workspace(a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let actor = actor(a);
+    let restore = RestoreMode(ws.events_dir.clone(), 0o700);
+    let (result, unlisted) = alongside(
+        || {
+            coordinated_at(&ws, &actor, Some(remote), "claim-unlisted", |tx, mode| {
+                claim(tx, mode, key)
+            })
+        },
+        |done| {
+            confirmed.meet(done, || {
+                let unlistable = std::fs::Permissions::from_mode(0o000);
+                std::fs::set_permissions(&ws.events_dir, unlistable).unwrap();
+            })
+        },
+    );
+    drop(restore);
+    assert!(unlisted.is_some(), "the claim was never confirmed");
+    assert_eq!(result.expect("the claim stands"), Mode::Online);
+}
+
+/// Everything there is was published with the claim, and the next offline write is not.
+#[track_caller]
+fn assert_only_later_writes_are_unpublished(a: &Machine) {
+    assert_eq!(a.info().get("unpublished"), None);
+    a.create_with("written offline", &["--offline"]);
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
+}
+
+#[test]
+fn an_accepted_claim_remembers_its_remote_though_the_store_cannot_be_listed_any_more() {
+    if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
+        return;
+    }
+    let (sandbox, a) = tracker();
+    let key = a.create("claimed at the mirror");
+    let mirror = sandbox.bare("mirror.git");
+    let before_tip = sandbox.journal_tip();
+    claim_with_the_store_unlistable(&sandbox, &a, &key, mirror.as_os_str());
+
+    assert_eq!(a.info()["remote"].as_str(), mirror.to_str());
+    assert!(a.show(&key).get("claim").is_some());
+    assert_only_later_writes_are_unpublished(&a);
+    a.create("goes where the claim went");
+    assert_eq!(sandbox.journal_tip(), before_tip);
+}
+
+#[test]
+fn a_claim_notes_what_it_published_though_the_store_cannot_be_listed_any_more() {
+    if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
+        return;
+    }
+    let sandbox = sandbox();
+    let [a] = sandbox.machines(["a"]);
+    a.bead(["init", "--prefix", "t", "--offline"]);
+    let first = a.create_with("claimed at once", &["--offline"]);
+    claim_with_the_store_unlistable(&sandbox, &a, &first, sandbox.origin().as_os_str());
+    assert_only_later_writes_are_unpublished(&a);
+
+    let second = a.create("claimed once there is something to compare with");
+    claim_with_the_store_unlistable(&sandbox, &a, &second, sandbox.origin().as_os_str());
+    assert_only_later_writes_are_unpublished(&a);
 }
 
 #[test]

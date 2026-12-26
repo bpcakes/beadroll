@@ -1,11 +1,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use beadroll_core::json::{Fields, Object, Value};
+use beadroll_core::code::Code;
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_git::{Cancel, Deadline, Oid, PushOutcome, SessionError};
 use beadroll_store::{
-    Endpoint, Error as StoreError, MetadataRead, RemoteSource, pending_files, receipt_files,
+    Endpoint, Error as StoreError, MetadataRead, RemoteSource, Workspace, pending_files,
+    receipt_files,
 };
 use beadroll_test_support::{
     Sandbox, alongside, built_bead, git_on_path, shell_quoted, wait_until,
@@ -257,57 +259,34 @@ fn cancellation_during_keep_published_still_confirms_an_accepted_push() {
     assert!(link.last_commit.is_some());
 }
 
-#[test]
-fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
-    let sandbox = Sandbox::new(built_bead());
-    let [machine] = sandbox.machines(["a"]);
-    let machine = machine.initialized("t");
-    let key = machine.create("claim me");
-    let base_ws = crate::testing::machine_workspace(&sandbox, &machine, "backoff@always=skip");
-
+/// Cancels a claim while its push is on its way, and returns what the claim then answers.
+fn claim_cancelled_in_push(sandbox: &Sandbox, base: &Workspace, thread: &str, key: &str) -> Error {
     let push_log = sandbox.root().join("push-log");
     let push_ready = sandbox.root().join("push-ready");
     let real_git = shell_quoted(git_on_path());
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = push ]; then\n  echo push >> \"$PUSH_LOG\"\n  : > \"$PUSH_READY\"\n  kill -STOP $$\nfi\nexec {real_git} \"$@\"\n"
     );
-    let mut vars = base_ws.settings.git.vars().clone();
+    let mut vars = base.settings.git.vars().clone();
     vars.insert("PATH".into(), sandbox.git_shim("push-bin", &script));
     vars.insert("PUSH_LOG".into(), push_log.clone().into());
     vars.insert("PUSH_READY".into(), push_ready.clone().into());
     let cancel = Arc::new(Cancel::new().unwrap());
-    let mut settings = (*base_ws.settings).clone();
+    let mut settings = (*base.settings).clone();
     settings.git = settings.git.with_vars(vars).unwrap().with_deadline(
         Deadline::after(Duration::from_secs(30)),
         Arc::clone(&cancel),
     );
-    let ws = beadroll_store::Workspace::new(
+    let ws = Workspace::new(
         Arc::new(settings),
-        &base_ws.id,
-        base_ws.name.clone(),
-        base_ws.origin.clone(),
-        base_ws.config.clone(),
+        &base.id,
+        base.name.clone(),
+        base.origin.clone(),
+        base.config.clone(),
     )
     .unwrap();
-    let (actor, signature) = command_request("t1", &format!("claim {key}"));
     let (result, ()) = alongside(
-        || {
-            crate::coordinated_until_answered::<(), Error>(
-                &ws,
-                &actor,
-                None,
-                &signature,
-                |tx, mode| {
-                    let uid = tx.state()?.resolve(&key).expect("issue uid").uid();
-                    let data = match Fields::new().with("mode", mode.as_str()).into_value() {
-                        Value::Object(map) => *map,
-                        _ => Object::new(),
-                    };
-                    tx.attempt().emit(OpName::Claim, Some(uid), data, None)?;
-                    Ok(())
-                },
-            )
-        },
+        || claim(&ws, thread, key),
         |finished| {
             wait_until("push to start", Duration::from_secs(10), || {
                 finished() || push_ready.exists()
@@ -316,8 +295,31 @@ fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
         },
     );
     assert!(push_ready.exists());
-    assert_eq!(result.unwrap_err(), Error::Store(StoreError::Cancelled));
     assert_eq!(std::fs::read_to_string(&push_log).unwrap(), "push\n");
+    result.unwrap_err()
+}
+
+fn claim(ws: &Workspace, thread: &str, key: &str) -> Result<(), Error> {
+    let (actor, signature) = command_request(thread, &format!("claim {key}"));
+    let online = crate::NetworkMode::Online;
+    crate::coordinated(ws, &actor, online, None, &signature, |tx, mode| {
+        let uid = tx.state()?.resolve(key).expect("issue uid").uid();
+        let data = Fields::new().with("mode", mode.as_str()).into_object();
+        tx.attempt().emit(OpName::Claim, Some(uid), data, None)?;
+        Ok(())
+    })
+    .map(drop)
+}
+
+#[test]
+fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
+    let sandbox = Sandbox::new(built_bead());
+    let [machine] = sandbox.machines(["a"]);
+    let machine = machine.initialized("t");
+    let key = machine.create("claim me");
+    let ws = crate::testing::machine_workspace(&sandbox, &machine, "backoff@always=skip");
+    let error = claim_cancelled_in_push(&sandbox, &ws, "t1", &key);
+    assert_eq!(error, Error::Store(StoreError::Cancelled));
     assert!(
         !pending_files(&ws).unwrap().is_empty(),
         "interrupted push must retain pending attempt"
@@ -326,6 +328,25 @@ fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
         !receipt_files(&ws).unwrap().is_empty(),
         "interrupted push must retain command receipt"
     );
+}
+
+#[test]
+fn a_recognized_claim_interrupted_in_its_fence_answers_that_it_was_cancelled() {
+    let sandbox = Sandbox::new(built_bead());
+    let machine = crate::testing::this_build(&sandbox, "a").initialized("t");
+    let [key, other] = ["accepted", "pending"].map(|title| machine.create(title));
+    let faults = "ownership.after-confirm=error(IO)";
+    let fails = crate::testing::machine_workspace(&sandbox, &machine, faults);
+    assert_eq!(claim(&fails, "t1", &key).unwrap_err().code(), Code::Io);
+    let dies = machine.cmd(["claim", &other]).thread("t2");
+    let dies = dies.failpoints("ownership.before-publish=exit(98)");
+    dies.run().assert_exit(98);
+
+    let ws = crate::testing::machine_workspace(&sandbox, &machine, "backoff@always=skip");
+    let error = claim_cancelled_in_push(&sandbox, &ws, "t1", &key);
+    assert_eq!(error, Error::Store(StoreError::Cancelled));
+    assert_eq!(pending_files(&ws).unwrap().len(), 1, "the other thread's");
+    assert_eq!(receipt_files(&ws).unwrap().len(), 2);
 }
 
 #[test]

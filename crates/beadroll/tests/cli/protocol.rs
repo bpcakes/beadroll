@@ -9,5 +9,6 @@ mod ownership_updates;
 mod published_counts;
 mod remote_validation;
 mod settled_attempts;
+mod standing_fences;
 mod takeovers;
 mod unanswered_releases;

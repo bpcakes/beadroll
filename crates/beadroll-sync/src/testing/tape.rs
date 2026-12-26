@@ -1,13 +1,13 @@
 /// The choices of one schedule. Every choice is a number whose zero is the quiet one, so that a
 /// failing tape shrinks towards few commands and few faults.
-pub(super) struct Tape {
+pub(crate) struct Tape {
     choices: Vec<u32>,
     at: usize,
     more: Option<fastrand::Rng>,
 }
 
 impl Tape {
-    pub(super) fn seeded(seed: u64) -> Self {
+    pub(crate) fn seeded(seed: u64) -> Self {
         Self {
             choices: Vec::new(),
             at: 0,
@@ -15,7 +15,7 @@ impl Tape {
         }
     }
 
-    pub(super) fn replayed(choices: &[u32]) -> Self {
+    pub(crate) fn replayed(choices: &[u32]) -> Self {
         Self {
             choices: choices.to_vec(),
             at: 0,
@@ -23,12 +23,12 @@ impl Tape {
         }
     }
 
-    pub(super) fn into_choices(self) -> Vec<u32> {
+    pub(crate) fn into_choices(self) -> Vec<u32> {
         self.choices
     }
 
     /// Whether a replayed tape has no choice left. Another would be zero.
-    pub(super) fn is_over(&self) -> bool {
+    pub(crate) fn is_over(&self) -> bool {
         self.more.is_none() && self.at == self.choices.len()
     }
 
@@ -43,17 +43,17 @@ impl Tape {
         self.choices[self.at - 1]
     }
 
-    pub(super) fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         ((u64::from(self.next()) * n as u64) >> 32) as usize
     }
 
-    pub(super) fn once_in(&mut self, n: u32) -> bool {
+    pub(crate) fn once_in(&mut self, n: u32) -> bool {
         self.next() > u32::MAX - u32::MAX / n
     }
 }
 
 /// The smallest tape found that still `fails`, by leaving out and zeroing ever shorter spans.
-pub(super) fn shrink(mut choices: Vec<u32>, fails: impl Fn(&[u32]) -> bool) -> Vec<u32> {
+pub(crate) fn shrink(mut choices: Vec<u32>, fails: impl Fn(&[u32]) -> bool) -> Vec<u32> {
     loop {
         let before = choices.clone();
         let mut size = choices.len();

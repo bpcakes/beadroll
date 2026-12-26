@@ -3,7 +3,7 @@ use std::path::Path;
 
 use beadroll_git::IoError;
 use beadroll_store::{
-    AttemptPayload, AttemptTarget, Error, Workspace, encode_events, load_pending,
+    AttemptPayload, AttemptTarget, Error, Workspace, drop_unlanded, encode_events, load_pending,
     load_pending_files, load_pending_files_into, pending_dir, pending_paths, sweep_pending,
 };
 use beadroll_test_support::events::{Event, id};
@@ -125,7 +125,7 @@ fn a_locked_read_skips_an_unreadable_pending_attempt_and_a_sweep_reports_it() {
 }
 
 #[test]
-fn load_pending_stays_read_only_and_sweep_removes_receipt_before_junk_attempt() {
+fn a_damaged_pending_attempt_is_swept_like_any_other_and_loses_its_receipt_first() {
     let home = tempfile::tempdir().unwrap();
     let ws = pending_workspace(home.path());
     let junk = pending_dir(&ws).join("01900000-0000-7000-8000-0000000000aa.json");
@@ -138,13 +138,16 @@ fn load_pending_stays_read_only_and_sweep_removes_receipt_before_junk_attempt() 
     assert_eq!(snapshot.listed, std::slice::from_ref(&junk));
     assert!(snapshot.attempts.is_empty());
     assert!(junk.exists() && receipt.is_dir());
-    io_failure(sweep_pending(&lock));
+    assert_eq!(sweep_pending(&lock).unwrap(), std::slice::from_ref(&junk));
+    assert!(junk.exists() && receipt.is_dir());
+    io_failure(drop_unlanded(&junk));
     assert!(
         junk.exists(),
         "junk attempt must remain if removing its receipt failed"
     );
     std::fs::remove_dir(&receipt).unwrap();
     std::fs::write(&receipt, b"{}").unwrap();
+    drop_unlanded(&junk).unwrap();
     assert!(sweep_pending(&lock).unwrap().is_empty());
     assert!(!junk.exists() && !receipt.exists());
 }

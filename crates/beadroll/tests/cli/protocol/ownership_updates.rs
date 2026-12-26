@@ -1,6 +1,9 @@
+use std::path::PathBuf;
+
 use beadroll_test_support::{Json, Machine, Sandbox, sync_in_order};
 
 use crate::commands::fixtures::published_issue;
+use crate::fixtures::pending_receipts;
 
 fn claimed_issue(sandbox: &Sandbox) -> (Machine, Machine, String) {
     let (a, key) = published_issue(sandbox);
@@ -64,5 +67,35 @@ fn failed_claim_does_not_publish_bundled_field_edit() {
     sync_in_order(&[&b, &a]);
     for machine in [&a, &b] {
         assert_eq!(machine.show(&key)["title"].as_str(), Some("root re-audit"));
+    }
+}
+
+#[test]
+fn claiming_close_through_update_does_not_publish_a_second_time() {
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b").synced();
+    let unclaimed = a.create("unclaimed close");
+    let held = a.create("already held close");
+    a.bead(["claim", &held]);
+
+    for (key, failpoint) in [
+        (&unclaimed, "fetch.result@nth(2)=error(REMOTE_UNREACHABLE)"),
+        (&held, "fetch.result@nth(2)=exit(97)"),
+    ] {
+        let updated = a
+            .cmd(["update", key, "--claim", "--status", "closed"])
+            .failpoints(failpoint)
+            .expect_json();
+        let result = &updated[0];
+        assert_eq!(result["status"].as_str(), Some("closed"), "{result:?}");
+        assert!(result.get("claim").is_none(), "{result:?}");
+        assert!(
+            result.get("unpublished").is_none(),
+            "already-published update --claim --status closed reported unpublished: {result:?}"
+        );
+        assert_eq!(pending_receipts(&a), Vec::<PathBuf>::new());
+        assert!(a.info().get("unpublished").is_none());
+        b.sync();
+        assert_eq!(b.show(key)["status"].as_str(), Some("closed"));
     }
 }

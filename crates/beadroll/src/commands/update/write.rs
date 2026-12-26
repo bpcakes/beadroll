@@ -2,9 +2,7 @@ use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
 use beadroll_core::state::State;
-use beadroll_sync::{
-    Accepted, Coordinated, Mode, coordinated_for_answer_with_state, writing_state,
-};
+use beadroll_sync::{Accepted, Coordinated, Mode, coordinated_with_state, writing_state};
 
 use super::super::ownership::{ClaimStep, claim_note, command_signature};
 use super::super::publish::TrackedEmit;
@@ -24,7 +22,7 @@ pub(super) enum CoordinatedSync {
 }
 
 pub(super) enum WrittenTargets {
-    Built(Vec<EventId>),
+    Built(Vec<EventId>, Option<Accepted>),
     Recognized(Accepted),
 }
 
@@ -60,7 +58,7 @@ pub(super) fn write_update(
             .with("status", status.map(str::to_owned))
             .into_value();
         let signature = command_signature(ctx.actor, &args.asked, Some(&request));
-        let (done, written) = coordinated_for_answer_with_state(
+        let (done, written) = coordinated_with_state(
             ctx.ws,
             ctx.actor,
             args.network,
@@ -97,9 +95,15 @@ pub(super) fn write_update(
                 answer.ended,
                 answer.tracked,
                 answer.status_changed,
-                WrittenTargets::Built(answer.resolved),
+                WrittenTargets::Built(answer.resolved, None),
             ),
-            Coordinated::Recognized(accepted) | Coordinated::Confirmed { accepted, .. } => (
+            Coordinated::Confirmed { answer, accepted } => (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                WrittenTargets::Built(answer.resolved, Some(accepted)),
+            ),
+            Coordinated::Recognized(accepted) => (
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -125,7 +129,7 @@ pub(super) fn write_update(
         ended: done.ended,
         tracked: done.tracked,
         status_changed: done.status_changed,
-        targets: WrittenTargets::Built(done.resolved),
+        targets: WrittenTargets::Built(done.resolved, None),
         written,
         notes: Vec::new(),
         check_held: false,

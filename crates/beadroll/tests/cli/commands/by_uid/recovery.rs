@@ -110,15 +110,21 @@ enum KeptEvent<'a> {
 }
 
 fn plant_partial(machine: &Machine, deps: &[&str], kept: KeptEvent<'_>) -> PathBuf {
+    let receipts = pending_receipts(machine);
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    let replaced = receipts[0].file_stem().and_then(|id| id.to_str());
+    let deps = [deps, &[replaced.expect("the attempt before it")]].concat();
     let event = match kept {
         KeptEvent::Claim(uid) => Event::claim(LATER_VALID_ID, "online", 1).issue(uid),
         KeptEvent::Release(uid) => Event::new(LATER_VALID_ID, "release").issue(uid),
     }
     .replica(&machine.id())
     .actor(json!({"agent": "codex", "thread": (machine.default_thread())}))
-    .deps(deps);
+    .deps(&deps);
     let bytes = beadroll_store::encode_events([event.json()]).expect("one event");
-    plant_matching_attempt(machine, &bytes).1
+    let (_, receipt) = plant_matching_attempt(machine, &bytes);
+    std::fs::remove_file(&receipts[0]).expect("replace original receipt");
+    receipt
 }
 
 #[track_caller]
@@ -338,7 +344,7 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
     std::fs::remove_file(&bad_receipt).expect("remove extra receipt");
 
     // Unreadable attempt path (replaced with a directory after merge_listing, right before
-    // settle_before_build) must fail with IO naming the path and keep the receipt.
+    // settle_receipts) must fail with IO naming the path and keep the receipt.
     let gate = Gate::new(&sandbox, "unreadable-attempt");
     let failpoints = format!("{NO_REBUILD};{}", gate.at("projection.read@nth(1)"));
     let release = setup

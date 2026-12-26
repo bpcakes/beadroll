@@ -5,14 +5,14 @@
 
 mod effects;
 mod schedule;
-mod tape;
 mod world;
 
 use std::collections::BTreeMap;
 
 use schedule::{Outcome, run};
-use tape::{Tape, shrink};
 use world::{Property, Undone};
+
+use crate::testing::tape::{Tape, shrink};
 
 const SCHEDULES: u64 = 5_000;
 

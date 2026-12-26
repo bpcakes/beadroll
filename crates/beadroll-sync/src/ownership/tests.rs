@@ -284,7 +284,7 @@ fn note_remote_published_matches_published_counts_key_order() {
         std::fs::write(b_claims.join(claim_3), b"{}\n").unwrap();
 
         let mut link = Link::new(&ws, &remote).unwrap();
-        let expected = link.published_counts().unwrap();
+        let expected = link.published_counts(None).unwrap();
 
         let remote_counts = HashMap::from([
             (format!("events/aaaa0001/claims/{claim_2}"), 1usize),

@@ -1,6 +1,7 @@
 mod board_sync;
 mod board_tx;
 mod counts;
+mod effects;
 mod error;
 mod link;
 mod ownership;
@@ -28,10 +29,7 @@ pub use board_tx::{
 pub use counts::{unpublished_count, unpublished_count_from, unpublished_count_strict};
 pub use error::Error;
 pub use link::{JournalFormat, Link, MergeProgress, PublishMode, SyncDirection};
-pub use ownership::{
-    Coordinated, Mode, coordinated_for_answer, coordinated_for_answer_with_state,
-    coordinated_until_answered, coordinated_until_answered_with_state, preview_ownership,
-};
+pub use ownership::{Coordinated, Mode, coordinated, coordinated_with_state, preview_ownership};
 pub use receipts::{Accepted, AttemptDep, AttemptEvent};
 pub use synchronise::{
     ExchangeOutcome, NetworkMode, Outclaimed, ROUNDS, SyncAttempt, SyncFailureKind,

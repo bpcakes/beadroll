@@ -1,15 +1,14 @@
 use std::path::PathBuf;
 
-use beadroll_core::json::Value;
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, AttemptPayload, PublicationState, Workspace, drop_unlanded, pending_paths,
+    Actor, AttemptPayload, PublicationState, Workspace, WorkspaceLock, drop_unlanded, sweep_pending,
 };
 
 use super::deferred::{Kept, with_lock_keeping};
 use super::{Spent, Tx};
 use crate::error::{Error, OWN_CHAIN};
-use crate::receipts::{matching_actor_receipts, retire_actor_receipts};
+use crate::receipts::actor_receipts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriteResult {
@@ -77,10 +76,10 @@ fn written<T, E: From<Error>>(
         }
         let (mut prepared, retained) = tx.prepare(deferred);
         if prepared.has_writes() {
-            let receipts = matching_actor_receipts(ws, &actor.value)?;
+            let receipts = actor_receipts(ws, &actor.value)?;
             prepared.write_local(ws)?;
             ws.set_wrote(PublicationState::Unpublished);
-            retire_actor_receipts(&receipts)?;
+            receipts.retire()?;
         }
         out.keep(retained);
         Ok(result)
@@ -88,23 +87,19 @@ fn written<T, E: From<Error>>(
     Ok((result?, spent.map(Kept::into_value).unwrap_or_default()))
 }
 
-pub(crate) struct SweptPending {
-    pub(crate) any: bool,
-    paths: Vec<PathBuf>,
-}
+pub(crate) struct SweptPending(Vec<PathBuf>);
 
 impl SweptPending {
-    pub(crate) fn from_swept(ws: &Workspace, attempts: Vec<Vec<Value>>) -> Self {
-        let any = !attempts.is_empty();
-        let paths = attempts
-            .iter()
-            .filter_map(|events| pending_paths(ws, events).map(|(pending, _)| pending))
-            .collect();
-        Self { any, paths }
+    pub(crate) fn read(lock: &WorkspaceLock<'_>) -> Result<Self, Error> {
+        Ok(Self(sweep_pending(lock)?))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub(crate) fn drop_files(&self) -> Result<(), Error> {
-        for pending in &self.paths {
+        for pending in &self.0 {
             drop_unlanded(pending)?;
         }
         Ok(())
@@ -129,7 +124,7 @@ mod tests {
     use crate::testing::{machine_workspace, store};
     use crate::tx::Tx;
     use crate::tx::tests::{append_waiting_event, machine_with_issue};
-    use crate::{Error, NetworkMode, coordinated_for_answer};
+    use crate::{Error, NetworkMode, coordinated};
 
     #[test]
     fn a_write_keeping_its_state_is_not_recorded_when_that_state_cannot_be_read() {
@@ -177,7 +172,7 @@ mod tests {
         assert!(ws.wrote() && ws.committed());
 
         let after = journal();
-        coordinated_for_answer(
+        coordinated(
             &ws,
             &actor,
             NetworkMode::Offline,
@@ -200,11 +195,14 @@ mod tests {
         write_attempt_file(&ws, &pending, &events).unwrap();
         std::fs::create_dir(&receipt).unwrap();
         let lock = ws.lock().unwrap();
-        let swept = SweptPending::from_swept(&ws, sweep_pending(&lock).unwrap());
-        assert!(swept.any);
+        let swept = SweptPending::read(&lock).unwrap();
+        assert!(!swept.is_empty());
 
         assert_eq!(swept.drop_files().unwrap_err().code(), Code::Io);
-        assert_eq!(sweep_pending(&lock).unwrap(), [events]);
+        assert_eq!(
+            sweep_pending(&lock).unwrap(),
+            std::slice::from_ref(&pending)
+        );
 
         std::fs::remove_dir(&receipt).unwrap();
         swept.drop_files().unwrap();

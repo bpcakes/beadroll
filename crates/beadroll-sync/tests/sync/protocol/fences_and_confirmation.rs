@@ -1,4 +1,4 @@
-use beadroll_store::{Endpoint, write_attempt_file};
+use beadroll_store::{Endpoint, segment_files, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked};
 use beadroll_test_support::{
     GIVE_UP_ON_A_HELD_PUSH, Json, Machine, PublishedPair, REMOTE_SETTLES, sync_in_order, wait_until,
@@ -146,4 +146,31 @@ fn release_recovers_a_successful_push_with_lost_acknowledgement() {
         result.is_ok(),
         "accepted release recovered from remote but command reports {result:?}"
     );
+}
+
+#[test]
+fn an_accepted_release_succeeds_when_what_is_published_cannot_be_noted() {
+    let s = setup();
+    s.a.bead(["claim", &s.key]);
+    let confirmed = Gate::new(&s.sandbox, "confirmed");
+    let ws = s.ws(&confirmed.at("ownership.after-confirm"));
+    let journal = segment_files(&ws).unwrap().swap_remove(0);
+    let unreadable = journal.with_file_name("000002.jsonl");
+    let actor = actor(&s.a);
+    let (released, stopped) = alongside(
+        || release_command(&ws, &actor, &s.key),
+        |done| {
+            confirmed.meet(done, || {
+                std::os::unix::fs::symlink("elsewhere", &unreadable).unwrap();
+            })
+        },
+    );
+    stopped.expect("the release was accepted");
+    std::fs::remove_file(&unreadable).unwrap();
+    assert_eq!(
+        released.expect("nobody else can answer for it"),
+        Mode::Online
+    );
+    s.b.sync();
+    assert!(s.b.show(&s.key).get("claim").is_none());
 }

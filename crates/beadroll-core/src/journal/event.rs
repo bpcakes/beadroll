@@ -373,6 +373,11 @@ impl Event {
         &self.rest().source.origin
     }
 
+    /// The replica in whose journal this record was found, whichever one it names itself.
+    pub fn found_in(&self) -> &str {
+        &self.rest().source.replica
+    }
+
     pub(crate) fn problem(&self) -> Option<&str> {
         match self.rest().trouble.as_deref() {
             Some(Trouble::Invalid(problem)) => Some(problem),

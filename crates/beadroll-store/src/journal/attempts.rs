@@ -368,14 +368,15 @@ pub fn load_pending_files_into(
     PendingRead::Snapshot(ws).load_into(attempts)
 }
 
-pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {
-    Ok(PendingRead::Sweep(lock).load()?.attempts)
+/// The pending files to sweep, damaged ones too: what they held may still be on its way, so they
+/// may only go once a fence has been accepted. Fails if the system cannot read one.
+pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<PathBuf>, Error> {
+    Ok(PendingRead::Snapshot(lock.workspace()).load()?.listed)
 }
 
 enum PendingRead<'a> {
     View(&'a Workspace),
     Snapshot(&'a Workspace),
-    Sweep(&'a WorkspaceLock<'a>),
 }
 
 impl PendingRead<'_> {
@@ -386,10 +387,7 @@ impl PendingRead<'_> {
     }
 
     fn load_into(self, attempts: &mut Vec<Vec<Value>>) -> Result<Vec<PathBuf>, Error> {
-        let ws = match self {
-            Self::View(ws) | Self::Snapshot(ws) => ws,
-            Self::Sweep(lock) => lock.workspace(),
-        };
+        let (Self::View(ws) | Self::Snapshot(ws)) = self;
         let listed = if matches!(self, Self::View(_)) {
             let dir = pending_dir(ws);
             reject_symlink_dir(&dir)?;
@@ -408,8 +406,6 @@ impl PendingRead<'_> {
             let events = attempt_events(path, Some(&data), None);
             if !events.is_empty() {
                 attempts.push(events);
-            } else if matches!(self, Self::Sweep(_)) {
-                drop_unlanded(path)?;
             }
         }
         Ok(listed)

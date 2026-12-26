@@ -13,8 +13,8 @@ use beadroll_store::{
 
 use super::super::protocol::LockBudget;
 use super::super::pull::{Landing, ReconciledUncertain};
-use super::tape::Tape;
 use crate::error::Error;
+use crate::testing::tape::Tape;
 
 pub(super) const STORES: usize = 3;
 
