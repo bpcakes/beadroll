@@ -217,6 +217,11 @@ impl<'a> Link<'a> {
         &self.endpoint
     }
 
+    pub(crate) fn listed_attempt(&self, path: &Path) -> Option<&Oid> {
+        self.known
+            .listed_blob(&beadroll_store::relative(self.ws, path))
+    }
+
     fn git_oid(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<Oid, Error> {
         Self::parse_oid(&self.git(args, input)?)
     }

@@ -81,6 +81,10 @@ pub(super) struct KnownObjects {
 }
 
 impl KnownObjects {
+    pub(super) fn listed_blob(&self, path: &str) -> Option<&Oid> {
+        self.listed.get(path).map(|entry| &entry.oid)
+    }
+
     pub(super) fn contains_blob(&self, path: &str, blob: &Oid) -> bool {
         self.made.contains(blob)
             || self

@@ -21,8 +21,7 @@ pub(crate) struct Order {
     followed: HashSet<EventId>,
     /// What is not known to have been followed by anything. In a sound journal, only the last.
     open: BTreeSet<EventId>,
-    /// Attempts of which not all events are known, since their files cannot be read or share some.
-    /// What seems to have followed one may be a part of it.
+    /// Attempts whose events, authorship or order cannot be established.
     unclear: BTreeSet<EventId>,
     /// An event without trustworthy causes, which may be why several are open.
     pub(crate) gap: Option<EventId>,
@@ -50,14 +49,22 @@ impl Order {
         let found = |record: &&Event| record.found_in() == named && record.replica() == named;
         for record in journal.records().filter(found) {
             let attempt = attempt_of(record);
+            let by_actor = record.actor() == Some(actor);
             if let Some(attempt) = attempt {
+                // A pending filename says nothing about a sequenced event with the same id.
+                if elsewhere.contains(&attempt) {
+                    continue;
+                }
                 // A file that starts with another event has the contents of another attempt.
                 let is_its_own = read.entry(attempt).or_insert(record.id() == attempt);
                 if !*is_its_own {
                     continue;
                 }
+                if !by_actor || journal.quarantined().contains_key(&record.id()) {
+                    unclear.insert(attempt);
+                }
             }
-            if record.actor() == Some(actor) {
+            if by_actor {
                 let id = record.id();
                 commands.entry(id).or_insert(id);
                 if let Some(attempt) = attempt {
@@ -70,15 +77,15 @@ impl Order {
             }
         }
         commands.extend(attempts);
-        let unread = accepted.iter().copied();
+        let unread = accepted.difference(elsewhere).copied();
         let unread: BTreeSet<EventId> = unread.filter(|id| read.get(id) != Some(&true)).collect();
         commands.extend(unread.iter().map(|id| (*id, *id)));
-        commands.retain(|_, command| !elsewhere.contains(command));
 
         let mut walk = Walk::new(journal, &unread);
         for &id in commands.keys() {
             walk.visit_from(id);
         }
+        unclear.extend(walk.cyclic.iter().filter_map(|id| commands.get(id)));
         let mut followed = HashSet::new();
         let mut gap = None;
         walk.reach(commands.keys().copied(), |id| {
@@ -110,7 +117,7 @@ impl Order {
             Place::Unknown
         } else if self.followed.contains(&accepted) {
             Place::Followed
-        } else if self.open.iter().all(|open| *open == accepted) {
+        } else if self.open.len() == 1 && self.open.contains(&accepted) {
             Place::Last
         } else {
             Place::Unknown

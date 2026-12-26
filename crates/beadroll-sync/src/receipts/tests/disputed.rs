@@ -5,7 +5,10 @@ use beadroll_store::encode_events;
 use beadroll_test_support::{Sandbox, built_bead};
 
 use super::order::Since;
-use super::{BETWEEN, CLAIMED, RELEASED, REPLICA, Unanswered, by, made, recognize, record_receipt};
+use super::{
+    BETWEEN, CLAIMED, RELEASED, REPLICA, Settlement, Unanswered, by, made, recognize,
+    record_receipt,
+};
 use crate::testing::command_request;
 
 #[track_caller]
@@ -15,6 +18,51 @@ fn assert_unresolved(store: &Unanswered, name: &str) {
     };
     assert_eq!(error.code(), Code::Unresolved, "{name}: {error}");
     assert!(store.release.1.exists(), "{name}");
+}
+
+#[test]
+fn a_cycle_in_the_only_attempt_keeps_its_receipt_unresolved() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "cyclic-release", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[RELEASED])).unwrap();
+    assert_unresolved(&store, "the release depends on itself");
+
+    let first = by(&store.actor, RELEASED, "release", &[]);
+    let second = by(&store.actor, BETWEEN, "release", &[RELEASED, BETWEEN]);
+    let attempt = encode_events([first.json(), second.json()]).unwrap();
+    std::fs::write(&store.release.0, attempt).unwrap();
+    assert_unresolved(&store, "the second event depends on itself");
+}
+
+#[test]
+fn a_receipt_cannot_answer_for_another_actors_release() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "different-actor", "");
+    let (other, _) = command_request("another-thread", "release");
+    let release = by(&other, RELEASED, "release", &[]);
+    std::fs::write(&store.release.0, encode_events([release.json()]).unwrap()).unwrap();
+    assert_unresolved(&store, "another actor wrote the release");
+
+    let first = by(&store.actor, RELEASED, "release", &[]);
+    let second = by(&other, BETWEEN, "release", &[RELEASED]);
+    let attempt = encode_events([first.json(), second.json()]).unwrap();
+    std::fs::write(&store.release.0, attempt).unwrap();
+    assert_unresolved(&store, "another actor wrote part of the release");
+}
+
+#[test]
+fn a_pending_filename_cannot_hide_a_later_sequenced_write() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "pending-comment", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    store.between(&made(BETWEEN, "comment", &[RELEASED]));
+    let pending = store.release.1.with_file_name(format!("{BETWEEN}.json"));
+    std::fs::write(&pending, "{").unwrap();
+
+    let Ok(Settlement::New { .. }) = store.repeat(&store.release.2) else {
+        panic!("the comment came after the release");
+    };
+    assert!(pending.exists());
 }
 
 /// Puts events in the journal of another replica, which is read before the one of `REPLICA`.
@@ -97,6 +145,18 @@ fn a_file_with_the_contents_of_another_attempt_does_not_tell_when_its_own_was_ma
     std::fs::write(&store.release.0, made(RELEASED, "release", &[BETWEEN])).unwrap();
     std::fs::write(&store.claim.0, &first).unwrap();
     assert_unresolved(&store, "the second claim reads as the first");
+}
+
+#[test]
+fn a_conflicting_segment_event_leaves_the_whole_release_unresolved() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "disputed-release", "");
+    let first = by(&store.actor, RELEASED, "release", &[]);
+    let second = by(&store.actor, BETWEEN, "release", &[RELEASED]);
+    let attempt = encode_events([first.json(), second.json()]).unwrap();
+    std::fs::write(&store.release.0, attempt).unwrap();
+    store.between(&made(BETWEEN, "comment", &[RELEASED]));
+    assert_unresolved(&store, "the second release event has conflicting records");
 }
 
 #[test]

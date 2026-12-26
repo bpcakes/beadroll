@@ -181,11 +181,14 @@ impl Effects for Simulated {
     type Retry = Retry;
     type Accepted = EventId;
 
-    fn is_accepted(&self, attempt: &EventId) -> bool {
+    fn is_accepted(&self, attempt: &EventId) -> Result<bool, Error> {
         let world = self.shared.borrow();
-        let accepted = world.stores[self.store].tree.attempts.contains(attempt);
+        let accepted = self
+            .fetched
+            .flatten()
+            .is_some_and(|tip| world.commits[tip].tree.attempts.contains(attempt));
         self.known.set(self.known.get() || accepted);
-        accepted
+        Ok(accepted)
     }
 
     fn is_empty(&self, swept: &Vec<EventId>) -> bool {
@@ -289,6 +292,9 @@ impl Effects for Simulated {
         _merged: &Self::Merged<'_>,
     ) -> Result<PushOutcome, Error> {
         self.check_lease(tip);
+        if tip.is_none() && !self.has_journals() {
+            return Err(self.nothing_published());
+        }
         let ours = self.shared.borrow().stores[self.store].tree.clone();
         Ok(self.fence_with(ours).await?)
     }

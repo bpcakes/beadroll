@@ -11,9 +11,9 @@ use beadroll_core::published::{JournalEntryPath, JournalPath};
 use beadroll_core::text::newlines;
 use beadroll_git::Oid;
 use beadroll_store::{
-    FileMode, Memo, Sourced, Unflushed, check_journal_destinations, complete_prefix,
-    extend_segment, pending_files, read, relative, repair_tail, replica_id, segment_files,
-    write_atomic, write_atomic_unflushed,
+    AttemptPayload, FileMode, Memo, Sourced, Unflushed, check_journal_destinations,
+    complete_prefix, extend_segment, pending_files, read, relative, repair_tail, replica_id,
+    segment_files, write_atomic, write_atomic_unflushed,
 };
 
 pub use self::types::MergeProgress;
@@ -334,7 +334,10 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
         let attempt_id = entry.file.strip_suffix(".json").unwrap_or(entry.file);
         let target = self.link.ws.dir.join(path);
-        let pending = self.pending.get(attempt_id);
+        let pending = self
+            .pending
+            .get(attempt_id)
+            .filter(|_| own.is_none_or(|replica| replica == entry.replica));
         if local.get(path) == Some(sha) && pending.is_none() {
             return Ok(false);
         }
@@ -460,10 +463,18 @@ fn pending_twin(
 ) -> Option<Twin> {
     let twin = if ours == theirs {
         Twin::Identical
-    } else if read_attempt(ours, "", None).is_empty() {
-        Twin::Damaged
     } else {
-        return Some(Twin::Different);
+        let pending = read_attempt(ours, "", None);
+        if !pending.is_empty() {
+            // Even without replica.json, a readable pending file can identify a fork.
+            let writer = own.or_else(|| {
+                AttemptPayload::parse(&pending)
+                    .ok()
+                    .map(AttemptPayload::replica)
+            });
+            return (writer == Some(entry.replica)).then_some(Twin::Different);
+        }
+        Twin::Damaged
     };
     // Replay ignores a misplaced attempt even when its bytes match the pending file.
     if own != Some(entry.replica) {

@@ -133,6 +133,7 @@ fn coordinate<T, E: From<Error>>(
         build,
         fetched: HashMap::new(),
         sent: Object::new(),
+        uncertain: Vec::new(),
     };
     let done = match completed(protocol::coordinate(&mut on)) {
         Some(Ok(done)) => done,

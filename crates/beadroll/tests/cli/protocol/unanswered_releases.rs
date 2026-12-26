@@ -368,6 +368,40 @@ fn a_claim_that_finds_nothing_to_do_outlives_a_release_whose_pending_file_is_dam
 }
 
 #[test]
+fn a_misplaced_release_cannot_answer_for_an_uncertain_push() {
+    let PublishedPair { sandbox, a, b, key } = claimed_target("misplaced", crate::this_build);
+    let between = Gate::new(&sandbox, "before-fetch");
+    let faults = format!(
+        "publish.result=error(REMOTE_UNREACHABLE);{}",
+        between.at("backoff")
+    );
+    let release = a.cmd(["release", &key, "--json"]).failpoints(&faults);
+    let (answer, receipt) = between.run_paused(release, || {
+        let [file]: [_; 1] = pending(&a).try_into().unwrap();
+        let ours = a.replica_id();
+        let bytes = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, "{").unwrap();
+        let folder = b.store().join("events").join(&ours).join("claims");
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = if ours == "aaaa0000" {
+            "aaaa0001"
+        } else {
+            "aaaa0000"
+        };
+        let foreign = bytes.replace(&ours, other);
+        assert_ne!(foreign, bytes);
+        std::fs::write(folder.join(file.file_name().unwrap()), foreign).unwrap();
+        b.sync();
+        file.with_extension("command")
+    });
+
+    answer.assert_error_code("UNRESOLVED");
+    assert!(receipt.exists());
+    assert!(receipt.with_extension("json").exists());
+    assert!(a.show(&key).get("claim").is_some());
+}
+
+#[test]
 fn an_accepted_release_is_known_again_though_its_pending_file_is_damaged() {
     let pair = claimed_target("damaged-accepted", crate::this_build);
     let PublishedPair { a, b, key, .. } = pair;

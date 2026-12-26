@@ -61,10 +61,6 @@ impl AttemptFiles {
         })
     }
 
-    pub(super) fn confirmed(&self) -> bool {
-        self.confirmed.exists()
-    }
-
     pub(super) fn drop_unlanded(&self) -> Result<(), Error> {
         Ok(drop_unlanded(&self.pending)?)
     }

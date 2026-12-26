@@ -1,4 +1,4 @@
-use beadroll_test_support::{Invocation, Machine, Run, Sandbox, executable};
+use beadroll_test_support::{Gate, Invocation, Machine, Run, Sandbox, executable};
 
 use crate::fixtures::{crash_after_confirm, crash_before_push, pending_receipts};
 
@@ -57,6 +57,52 @@ fn assert_accepted_before(run: &Run, code: &str) {
     {
         assert!(!run.stderr.contains(unfounded), "{}", run.stderr);
     }
+}
+
+#[test]
+fn a_damaged_pending_file_cannot_publish_an_uninitialized_tracker() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("empty");
+    machine
+        .run_json(["sync"])
+        .assert_error_code("NOT_INITIALIZED");
+    let pending = machine.store().join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    let file = pending.join("01900000-0000-7000-8000-0000000000aa.json");
+    std::fs::write(&file, "{").unwrap();
+
+    machine
+        .run_json(["claim", "--next"])
+        .assert_error_code("NOT_INITIALIZED");
+    assert_eq!(sandbox.remote_journal(), None);
+    assert!(file.exists());
+    machine
+        .run_json(["sync"])
+        .assert_error_code("NOT_INITIALIZED");
+}
+
+#[test]
+fn a_failed_receipt_removal_reports_the_release_that_was_delivered() {
+    let (sandbox, a) = crate::this_build_tracker("cleanup");
+    let key = a.create("to release");
+    a.bead(["claim", &key]);
+    let gate = Gate::new(&sandbox, "before-delivery");
+    let release = a.cmd(["release", &key, "--json"]);
+    let (run, receipt) = gate.run_at("atomic-write:meta.json", release, || {
+        let [receipt]: [_; 1] = pending_receipts(&a).try_into().unwrap();
+        std::fs::remove_file(&receipt).unwrap();
+        std::fs::create_dir(&receipt).unwrap();
+        receipt
+    });
+
+    assert_accepted_before(&run, "IO");
+    assert!(
+        run.stderr.contains(receipt.to_str().unwrap()),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("before retrying"), "{}", run.stderr);
+    assert!(!run.stdout.is_empty(), "the answer was already delivered");
+    assert!(a.show(&key).get("claim").is_none());
 }
 
 #[test]

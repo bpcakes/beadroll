@@ -4,9 +4,10 @@ use std::ffi::OsStr;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::Object;
 use beadroll_core::projection::Projection;
-use beadroll_git::{Oid, PushOutcome};
+use beadroll_git::{ObjectKind, Oid, PushOutcome, object_id};
 use beadroll_store::{
-    Actor, PublicationState, Sourced, Workspace, WorkspaceLock, pending_files, remove,
+    Actor, PublicationState, Sourced, Workspace, WorkspaceLock, encode_events, pending_files,
+    remove,
 };
 
 use super::attempt::{AttemptFiles, confirm};
@@ -21,7 +22,7 @@ use crate::link::{Link, Merged, PublishFailure};
 use crate::receipts::{
     self, Accepted, AttemptEvent, ReceiptFiles, RecognizedRetry, read_validated_attempt,
 };
-use crate::synchronise::{pause, refused, refused_attempt};
+use crate::synchronise::{pause, refused, refused_attempt, require_tracker};
 use crate::tx::{Deferred, DeferredGuard, PreparedWrite, Spent, SweptPending, Tx};
 
 /// The lock is released before what was deferred under it is dropped.
@@ -50,6 +51,8 @@ pub(super) struct OnTracker<'w, B> {
     /// How much of each the version has that was last sent. It is counted before, since nothing
     /// that fails later may keep an accepted version from being noted.
     pub(super) sent: Object,
+    /// What we sent, even if another command settles or damages the pending file during backoff.
+    pub(super) uncertain: Vec<u8>,
 }
 
 impl<B> OnTracker<'_, B> {
@@ -84,8 +87,17 @@ where
     type Retry = RecognizedRetry;
     type Accepted = Accepted;
 
-    fn is_accepted(&self, attempt: &AttemptFiles) -> bool {
-        attempt.confirmed()
+    fn is_accepted(&self, attempt: &AttemptFiles) -> Result<bool, Error> {
+        let Some(listed) = self.link.listed_attempt(&attempt.confirmed) else {
+            return Ok(false);
+        };
+        if object_id(ObjectKind::Blob, &self.uncertain, listed.format()) != *listed {
+            return Err(Error::InvalidAcceptedAttempt(format!(
+                "the remote attempt at {} differs from the one sent",
+                attempt.confirmed.display()
+            )));
+        }
+        Ok(true)
     }
 
     fn is_empty(&self, swept: &SweptPending) -> bool {
@@ -189,6 +201,7 @@ where
         tip: Option<&Oid>,
         merged: &Self::Merged<'_>,
     ) -> Result<PushOutcome, Error> {
+        require_tracker(&lock.lock, &self.link, tip)?;
         self.sent = self.link.published_counts(None)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         let deferred = Some(&lock.deferred);
@@ -276,13 +289,16 @@ where
             projection,
             Some(&lock.deferred),
         );
-        match published {
-            Ok(PushOutcome::Ok) => {
-                self.ws.set_wrote(PublicationState::Published);
-                Ok(PushOutcome::Ok)
+        let outcome = self.uncertain_once_sent(published)?;
+        match outcome {
+            PushOutcome::Ok => self.ws.set_wrote(PublicationState::Published),
+            PushOutcome::Uncertain => {
+                self.uncertain = encode_events(payload.events())
+                    .map_err(|error| PublishFailure::AfterPushStarted(error.into()))?;
             }
-            published => self.uncertain_once_sent(published),
+            PushOutcome::Rejected | PushOutcome::Refused => {}
         }
+        Ok(outcome)
     }
 
     async fn drop_unlanded(

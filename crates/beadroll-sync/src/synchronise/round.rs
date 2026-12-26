@@ -231,14 +231,11 @@ struct PublishedMerge {
     interrupted: Option<Error>,
 }
 
-fn publish_merged(
+pub(crate) fn require_tracker(
     lock: &WorkspaceLock<'_>,
-    link: &mut Link<'_>,
+    link: &Link<'_>,
     tip: Option<&Oid>,
-    merged: &Merged<'_>,
-    deferred: &Deferred,
-    failure_kind: &mut SyncFailureKind,
-) -> Result<Option<PublishedMerge>, Error> {
+) -> Result<(), Error> {
     let ws = lock.workspace();
     if tip.is_none()
         && !segment_files(ws)?
@@ -247,6 +244,18 @@ fn publish_merged(
     {
         return Err(nothing_published(ws, link.endpoint()));
     }
+    Ok(())
+}
+
+fn publish_merged(
+    lock: &WorkspaceLock<'_>,
+    link: &mut Link<'_>,
+    tip: Option<&Oid>,
+    merged: &Merged<'_>,
+    deferred: &Deferred,
+    failure_kind: &mut SyncFailureKind,
+) -> Result<Option<PublishedMerge>, Error> {
+    require_tracker(lock, link, tip)?;
     let pushed = link.unpublished_after(merged)?;
     let remaining = SweptPending::read(lock)?;
     let fence = if remaining.is_empty() {

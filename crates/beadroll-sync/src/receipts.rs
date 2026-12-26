@@ -148,8 +148,7 @@ impl Accepted {
     }
 
     pub fn retire(self) -> Result<(), Error> {
-        remove(&self.receipt)?;
-        Ok(())
+        remove(&self.receipt).map_err(|error| Error::from(error).after_acceptance())
     }
 }
 
@@ -325,8 +324,7 @@ fn unordered(gap: Option<EventId>) -> Error {
         format!(" (event {gap} is missing or damaged)")
     });
     let unknown = Error::InvalidAcceptedAttempt(format!(
-        "this command was accepted before, but nothing tells whether you have written anything \
-         since{hidden}"
+        "the journal cannot confirm that this command was your last accepted write{hidden}"
     ));
     Error::WithHint {
         source: Box::new(unknown),

@@ -135,7 +135,10 @@ impl PendingClaim {
         let (sandbox, writer) = crate::this_build_tracker("published-by");
         let key = writer.create("claimed, but never sent");
         writer.sync();
-        let claimer = crate::this_build(&sandbox, "claimed-by").synced();
+        let claimer = crate::this_build(&sandbox, "claimed-by");
+        std::fs::create_dir_all(claimer.home()).unwrap();
+        std::fs::write(claimer.home().join("replica.json"), r#"{"id":"aaaa0001"}"#).unwrap();
+        claimer.sync();
         crash_before_push(claimer.cmd(["claim", &key]));
         let pending = pending_attempts(&claimer).remove(0);
         let held = std::fs::read_to_string(&pending).unwrap();
@@ -221,6 +224,30 @@ fn a_damaged_pending_attempt_is_confirmed_once_though_another_replica_has_its_id
         let id = claim.pending.file_stem().unwrap().to_str().unwrap();
         assert_eq!(claim.confirmed(), [id], "{another}");
     }
+}
+
+#[test]
+fn a_cached_foreign_attempt_cannot_hide_a_fork_in_the_pending_replica() {
+    let claim = PendingClaim::new();
+    let own = claim.claimer.replica_id();
+    let foreign = claim.held.replace(&own, "aaaa0000");
+    claim.publish_as("aaaa0000", &foreign);
+    let cache = claim.claimer.store().join("events/aaaa0000/claims");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join(claim.pending.file_name().unwrap()), foreign).unwrap();
+    claim.publish_as(&own, &format!("{}\n", claim.held));
+    claim.writer.sync();
+
+    let check_fork = || {
+        claim
+            .claimer
+            .run_json(["sync"])
+            .assert_error_code("ATTEMPT_FORK");
+        assert_eq!(std::fs::read_to_string(&claim.pending).unwrap(), claim.held);
+    };
+    check_fork();
+    std::fs::remove_file(claim.claimer.home().join("replica.json")).unwrap();
+    check_fork();
 }
 
 #[test]
