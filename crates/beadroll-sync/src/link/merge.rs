@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::{JournalOrder, read_attempt};
+use beadroll_core::json::Value;
 use beadroll_core::published::{JournalEntryPath, JournalPath};
 use beadroll_core::text::newlines;
 use beadroll_git::Oid;
@@ -54,6 +55,8 @@ struct Merging<'l, 'w, 'b, 'd> {
     link: &'l mut Link<'w>,
     baseline: &'b mut RenameBaseline,
     pending_cleanup: PendingCleanup,
+    /// The files that are pending, by the ids of their attempts, until they are settled.
+    pending: HashMap<String, PathBuf>,
     deferred: &'d Deferred,
     facts: DeferredOwned<'d, MergeFacts>,
     wrote: bool,
@@ -148,6 +151,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             link,
             baseline,
             pending_cleanup,
+            pending: HashMap::new(),
             deferred,
             facts: deferred.hold_owned(MergeFacts::default()),
             wrote: false,
@@ -183,12 +187,12 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             None
         };
         let own = replica_id(&self.link.ws.settings).map_err(|e| plain(e.into()))?;
-        let pending: HashMap<String, PathBuf> = pending_files(self.link.ws)
+        self.pending = pending_files(self.link.ws)
             .map_err(|e| plain(e.into()))?
             .into_iter()
             .map(|path| (stem(&path), path))
             .collect();
-        pulled += match self.merge_listing(tip, &pending, own) {
+        pulled += match self.merge_listing(tip, own) {
             Ok(merged) => merged,
             Err(error) => {
                 let unwritten = matches!(error, Error::SyncRepoDamaged(_))
@@ -219,12 +223,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         Ok((merged, pulled))
     }
 
-    fn merge_listing(
-        &mut self,
-        tip: Option<&Oid>,
-        pending: &HashMap<String, PathBuf>,
-        own: Option<ReplicaId>,
-    ) -> Result<i64, Error> {
+    fn merge_listing(&mut self, tip: Option<&Oid>, own: Option<ReplicaId>) -> Result<i64, Error> {
         let mut pulled = 0;
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
@@ -236,7 +235,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
                     .filter_map(JournalPath::canonical),
             )?;
-            if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
+            if local.is_empty() && self.pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
                 for entry in listing {
@@ -248,15 +247,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     };
                     match parsed.kind {
                         JournalOrder::Attempt => {
-                            let ours = pending_twin(&parsed, pending, own)?;
-                            if self.merge_attempt(
-                                tip,
-                                &path,
-                                parsed.file,
-                                &entry.oid,
-                                &local,
-                                ours,
-                            )? {
+                            if self.merge_attempt(tip, &path, &parsed, &entry.oid, &local, own)? {
                                 pulled += 1;
                             }
                         }
@@ -319,14 +310,14 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.link.memo().wrote(path, target, data, blob);
     }
 
-    fn retire_pending_twin(&mut self, pending_path: &Path, accepted: &Path) -> Result<(), Error> {
+    fn retire_pending_twin(&mut self, attempt_id: &str, accepted: &Path) -> Result<(), Error> {
+        let Some(twin) = self.pending.remove(attempt_id) else {
+            return Ok(());
+        };
         beadroll_store::flush_parent(accepted, &self.link.ws.settings.failpoints)?;
         match self.pending_cleanup {
-            PendingCleanup::Immediate => beadroll_store::remove(pending_path)?,
-            PendingCleanup::Deferred => self
-                .facts
-                .confirmed_pending
-                .push(pending_path.to_path_buf()),
+            PendingCleanup::Immediate => beadroll_store::remove(&twin)?,
+            PendingCleanup::Deferred => self.facts.confirmed_pending.push(twin),
         }
         Ok(())
     }
@@ -335,40 +326,47 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         &mut self,
         tip: &Oid,
         path: &str,
-        file: &str,
+        entry: &JournalEntryPath<'_>,
         sha: &Oid,
         local: &BTreeMap<String, Oid>,
-        ours_pending: Option<&PathBuf>,
+        own: Option<ReplicaId>,
     ) -> Result<bool, Error> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
-        let attempt_id = file.strip_suffix(".json").unwrap_or(file).to_owned();
+        let attempt_id = entry.file.strip_suffix(".json").unwrap_or(entry.file);
         let target = self.link.ws.dir.join(path);
-        if local.get(path) == Some(sha) && ours_pending.is_none() {
+        let twin = self.pending.get(attempt_id);
+        let mut ours = twin.map(|twin| read(twin)).transpose()?;
+        if local.get(path) == Some(sha) && ours.is_none() {
             return Ok(false);
         }
         let theirs = self.link.blob(tip, sha)?;
-        if let Some(pending_path) = ours_pending {
-            let ours = read(pending_path)?;
-            if ours == theirs {
+        // Nothing but the attempt that this replica made can tell what a damaged one was.
+        ours = ours.filter(|ours| {
+            let is_damaged = read_attempt(ours, "", None).is_empty();
+            !is_damaged || (own == Some(entry.replica) && is_made_by(&theirs, entry, attempt_id))
+        });
+        if let Some(ours) = &ours {
+            if *ours == theirs {
                 if local.get(path) != Some(sha) {
                     self.write_journal(path, &target, &theirs, Some(sha))?;
                     self.link.ws.forget_claims(&target);
                 }
-                self.retire_pending_twin(pending_path, &target)?;
-                self.facts.confirmed.push(attempt_id);
+                self.retire_pending_twin(attempt_id, &target)?;
+                self.facts.confirmed.push(attempt_id.to_owned());
                 return Ok(false);
             }
             if target.exists() && read(&target)? == theirs {
-                self.retire_pending_twin(pending_path, &target)?;
+                self.retire_pending_twin(attempt_id, &target)?;
                 return Ok(false);
             }
-            // A damaged one says nothing against what the remote has.
-            if !read_attempt(&ours, "", None).is_empty() {
+            if !read_attempt(ours, "", None).is_empty() {
                 return Err(Error::AttemptFork(format!(
                     "{path} on the remote is not the attempt this machine has pending under that \
                      id: the machine identity is in use somewhere else"
                 )));
             }
+        } else if local.get(path) == Some(sha) {
+            return Ok(false);
         }
         let new = if target.exists() {
             write_atomic(
@@ -384,9 +382,9 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         };
         self.write_journal(path, &target, &theirs, Some(sha))?;
         self.link.ws.forget_claims(&target);
-        if let Some(damaged) = ours_pending {
-            self.retire_pending_twin(damaged, &target)?;
-            self.facts.confirmed.push(attempt_id);
+        if ours.is_some() {
+            self.retire_pending_twin(attempt_id, &target)?;
+            self.facts.confirmed.push(attempt_id.to_owned());
             return Ok(false);
         }
         Ok(new)
@@ -448,20 +446,13 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
     }
 }
 
-/// What this store has pending under the id of an attempt on the remote. If it is damaged, only an
-/// attempt of this replica tells what it was.
-fn pending_twin<'p>(
-    remote: &JournalEntryPath<'_>,
-    pending: &'p HashMap<String, PathBuf>,
-    own: Option<ReplicaId>,
-) -> Result<Option<&'p PathBuf>, Error> {
-    let id = remote.file.strip_suffix(".json").unwrap_or(remote.file);
-    let Some(twin) = pending.get(id) else {
-        return Ok(None);
-    };
-    let is_own = Some(remote.replica) == own;
-    let is_ours = is_own || !read_attempt(&read(twin)?, "", None).is_empty();
-    Ok(is_ours.then_some(twin))
+/// Whether the replica of the `entry` made the attempt, and under the id that its file names.
+fn is_made_by(attempt: &[u8], entry: &JournalEntryPath<'_>, id: &str) -> bool {
+    let events = read_attempt(attempt, "", None);
+    let first = events.first().and_then(|event| event.get("id"));
+    let replica = Some(entry.replica.as_str());
+    first.and_then(Value::as_str) == Some(id)
+        && (events.iter()).all(|event| event.get("replica").and_then(Value::as_str) == replica)
 }
 
 #[cfg(test)]

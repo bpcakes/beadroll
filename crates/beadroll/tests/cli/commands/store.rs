@@ -3,7 +3,7 @@ use std::process::Command;
 
 use beadroll_test_support::{Machine, Run, Sandbox, code, git, parse_json, skipped_as_root};
 
-use crate::fixtures::confirmed_attempts;
+use crate::fixtures::{confirmed_attempts, crash_before_push, pending_attempts, remote_kinds};
 
 fn journal_commits(sandbox: &Sandbox) -> u64 {
     let origin = sandbox.origin().to_str().unwrap();
@@ -119,6 +119,81 @@ fn an_attempt_of_another_machine_does_not_confirm_a_damaged_pending_one() {
     );
     assert!(!planted.exists());
     assert!(reader.show(&key).get("claim").is_some());
+}
+
+/// A claim that was never sent, and what its pending file held before it was damaged.
+struct DamagedClaim {
+    sandbox: Sandbox,
+    writer: Machine,
+    claimer: Machine,
+    pending: PathBuf,
+    held: String,
+}
+
+impl DamagedClaim {
+    fn new() -> Self {
+        let (sandbox, writer) = crate::this_build_tracker("published-by");
+        let key = writer.create("claimed, but never sent");
+        writer.sync();
+        let claimer = crate::this_build(&sandbox, "claimed-by").synced();
+        crash_before_push(claimer.cmd(["claim", &key]));
+        let pending = pending_attempts(&claimer).remove(0);
+        let held = std::fs::read_to_string(&pending).unwrap();
+        std::fs::write(&pending, "{").unwrap();
+        Self {
+            sandbox,
+            writer,
+            claimer,
+            pending,
+            held,
+        }
+    }
+
+    /// Has the other machine publish an attempt under the same id.
+    fn publish_as(&self, replica: &str, attempt: &str) {
+        let claims = self.writer.store().join("events").join(replica);
+        let claims = claims.join("claims");
+        std::fs::create_dir_all(&claims).unwrap();
+        std::fs::write(claims.join(self.pending.file_name().unwrap()), attempt).unwrap();
+    }
+
+    fn confirmed(&self) -> Vec<String> {
+        self.writer.sync();
+        let synced = self.claimer.expect_json(["sync"]);
+        assert!(!self.pending.exists());
+        let confirmed = synced["confirmed"].as_array().unwrap().iter();
+        confirmed
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+#[test]
+fn an_attempt_that_names_another_replica_does_not_confirm_a_damaged_pending_one() {
+    let claim = DamagedClaim::new();
+    let own = claim.claimer.id();
+    let named = |replica: &str| format!("\"replica\":\"{replica}\"");
+    let foreign = claim.held.replace(&named(&own), &named("00000001"));
+    assert_ne!(foreign, claim.held);
+    claim.publish_as(&own, &foreign);
+    assert_eq!(claim.confirmed(), Vec::<String>::new());
+    let kinds = remote_kinds(&claim.sandbox);
+    assert_eq!(
+        kinds.last().unwrap(),
+        "sync",
+        "a fence goes before its files"
+    );
+}
+
+#[test]
+fn a_damaged_pending_attempt_is_confirmed_once_though_another_replica_has_its_id_too() {
+    for another in ["00000001", "ffffffff"] {
+        let claim = DamagedClaim::new();
+        claim.publish_as(&claim.claimer.id(), &claim.held);
+        claim.publish_as(another, &claim.held);
+        let id = claim.pending.file_stem().unwrap().to_str().unwrap();
+        assert_eq!(claim.confirmed(), [id], "{another}");
+    }
 }
 
 #[test]
