@@ -136,8 +136,22 @@ fn an_accepted_attempt_with_an_unknown_operation_keeps_its_receipt() {
     }
 }
 
+fn change_writer(record: &str, writer: &str) -> String {
+    let foreign = if writer == "aaaa0001" {
+        "aaaa0002"
+    } else {
+        "aaaa0001"
+    };
+    let changed = record.replace(
+        &format!("\"replica\":\"{writer}\""),
+        &format!("\"replica\":\"{foreign}\""),
+    );
+    assert_ne!(changed, record);
+    changed
+}
+
 #[test]
-fn a_release_with_a_misplaced_second_event_cannot_answer_for_both_targets() {
+fn a_mixed_release_cannot_answer_its_own_retry_but_allows_a_later_claim_to_answer() {
     let pair = PublishedPair::with_machines(
         crate::sandbox(),
         ["mixed-a", "mixed-b"],
@@ -153,12 +167,7 @@ fn a_release_with_a_misplaced_second_event_cannot_answer_for_both_targets() {
     let original = fs::read_to_string(&pending).unwrap();
     let (first, second) = original.split_once('\n').unwrap();
     let writer = a.replica_id();
-    let foreign = if writer == "aaaa0001" {
-        "aaaa0002"
-    } else {
-        "aaaa0001"
-    };
-    let batch = format!("{first}\n{}", second.replace(&writer, foreign));
+    let batch = format!("{first}\n{}", change_writer(second, &writer));
     let folder = b.store().join("events").join(writer).join("claims");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join(pending.file_name().unwrap()), batch).unwrap();
@@ -168,6 +177,72 @@ fn a_release_with_a_misplaced_second_event_cannot_answer_for_both_targets() {
     assert!(pending.with_extension("command").exists());
     assert!(a.show(&key).get("claim").is_none());
     assert!(a.show(&other).get("claim").is_some());
+
+    a.sync();
+    let third = a.create("next");
+    let claim = ["claim", &third];
+    crash_after_push(&a, &claim);
+    a.run_json(claim).assert_ok();
+    assert!(a.show(&third).get("claim").is_some());
+}
+
+#[test]
+fn a_mixed_writer_pending_update_cannot_overwrite_a_later_edit_on_retry() {
+    for sync_first in [false, true] {
+        let PublishedPair { sandbox, a, b, key } = PublishedPair::with_machines(
+            crate::sandbox(),
+            ["recover-a", "recover-b"],
+            "original",
+            crate::this_build,
+        );
+        let update = ["update", &key, "--claim", "--title", "accepted"];
+        crash_after_push(&a, &update);
+        let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+        let original = fs::read_to_string(&pending).unwrap();
+        let (first, rest) = original.split_once('\n').unwrap();
+        let writer = a.replica_id();
+        assert!(rest.contains(&writer));
+        let batch = format!("{}\n{rest}", change_writer(first, &writer));
+        fs::write(&pending, batch).unwrap();
+        b.sync();
+        b.bead(["update", &key, "--title", "later edit"]);
+        b.sync();
+        let before = sandbox.journal_tip();
+        if sync_first {
+            let sync = a.expect_json(["sync"]);
+            assert_eq!(
+                sync["confirmed"][0].as_str(),
+                pending.file_stem().unwrap().to_str()
+            );
+            assert!(pending.with_extension("command").exists());
+        }
+        a.run_json(update).assert_ok();
+        assert_eq!(a.show(&key)["title"].as_str(), Some("later edit"));
+        assert_eq!(sandbox.journal_tip(), before);
+        assert!(!pending.with_extension("command").exists());
+    }
+}
+
+#[test]
+fn a_malformed_pending_claim_payload_can_be_recovered_from_the_published_claim() {
+    let (_sandbox, a) = crate::this_build_tracker("recover-mode");
+    let key = a.create("target");
+    let claim = ["claim", &key];
+    crash_after_push(&a, &claim);
+    let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+    let original = fs::read_to_string(&pending).unwrap();
+    let broken = original.replace("\"mode\":\"online\"", "\"mode\":false");
+    assert_ne!(broken, original);
+    fs::write(&pending, broken).unwrap();
+    let sync = a.expect_json(["sync"]);
+    let [confirmed] = sync["confirmed"].as_array().unwrap() else {
+        panic!("expected exactly the accepted claim, got {sync:?}");
+    };
+    assert_eq!(confirmed.as_str(), pending.file_stem().unwrap().to_str());
+    assert!(!pending.exists());
+    assert!(pending.with_extension("command").exists());
+    a.run_json(claim).assert_ok();
+    assert!(a.show(&key).get("claim").is_some());
 }
 
 #[test]

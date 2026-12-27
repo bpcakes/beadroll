@@ -7,6 +7,30 @@ fn line_for(n: u64, replica: &str, op: &str, data: &str) -> String {
     )
 }
 
+#[test]
+fn a_pending_writer_needs_consistent_records_but_can_use_unfamiliar_operations() {
+    let writer = crate::id::ReplicaId::from_u32(17);
+    let replica = writer.as_str();
+    let first = line_for(1, replica, "claim", "{}");
+    let second = line_for(2, replica, "future_op", "{}");
+    let foreign = line_for(1, "aaaa0002", "claim", "{}");
+    let malformed = line_for(2, replica, "claim", r#"{"mode":false}"#);
+    let future = malformed.replace("\"v\":1", "\"v\":2");
+    for next in [&second, &future] {
+        assert_eq!(
+            pending_attempt_writer(&segment(&[&first, next])),
+            Some(writer)
+        );
+    }
+    for (a, b) in [
+        (&foreign, &second),
+        (&second, &foreign),
+        (&first, &malformed),
+    ] {
+        assert_eq!(pending_attempt_writer(&segment(&[a, b])), None);
+    }
+}
+
 fn reference(journal: &mut Journal, value: Value, replica: &str, order: JournalOrder) {
     let digest = journal.shared.digester.digest_of(&value);
     let admitted = Admitted::for_replay(Envelope::from_value(value), order).unwrap();

@@ -51,6 +51,25 @@ fn a_receipt_cannot_answer_for_another_actors_release() {
 }
 
 #[test]
+fn a_later_claim_can_follow_the_valid_first_event_of_a_mixed_release() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "mixed-release", "");
+    let first = by(&store.actor, RELEASED, "release", &[]);
+    let second = by(&store.actor, BETWEEN, "release", &[RELEASED]).replica("aaaa0002");
+    let attempt = encode_events([first.json(), second.json()]).unwrap();
+    std::fs::write(&store.release.0, attempt).unwrap();
+    assert_unresolved(&store, "part of the release belongs to another replica");
+
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[])).unwrap();
+    assert_eq!(
+        store.repeat(&store.claim.2).err().unwrap().code(),
+        Code::Unresolved
+    );
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[RELEASED])).unwrap();
+    recognize(&store.ws, &store.actor, &store.claim.2);
+}
+
+#[test]
 fn a_pending_filename_cannot_hide_a_later_sequenced_write() {
     let sandbox = Sandbox::new(built_bead());
     let store = Unanswered::new(&sandbox, "pending-comment", "");

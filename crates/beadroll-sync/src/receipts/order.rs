@@ -57,7 +57,9 @@ impl Order {
             let attempt = attempt_of(record);
             if record.replica() != named {
                 if let Some(attempt) = attempt {
-                    read.insert(attempt, false);
+                    // A misplaced later event cannot undo the identity of the first.
+                    read.entry(attempt).or_insert(false);
+                    unapplied.insert(attempt);
                 }
                 continue;
             }

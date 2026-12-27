@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_core::journal::{attempt_identity, read_attempt};
+use beadroll_core::journal::{attempt_identity, pending_attempt_writer, read_attempt};
 use beadroll_core::published::JournalEntryPath;
 use beadroll_git::Oid;
 use beadroll_store::{AttemptPayload, FileMode, read, write_atomic};
@@ -105,7 +105,7 @@ fn pending_twin(
 ) -> Option<Twin> {
     let identical = ours == theirs;
     if !identical {
-        if let Some((writer, _)) = attempt_identity(ours) {
+        if let Some(writer) = pending_attempt_writer(ours) {
             return (writer == entry.replica).then_some(Twin::Different);
         }
         // Only a damaged pending file needs the machine identity to tell us its writer.
