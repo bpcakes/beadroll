@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_core::code::{Code, RetryPolicy};
+use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::{Rename, State};
@@ -84,7 +84,7 @@ impl Failure {
         const ACCEPTED: &str =
             "the remote has accepted this command, but it could not be completed";
         let spec = self.code.spec();
-        let is_sent_again = spec.retryability == RetryPolicy::Always;
+        let is_sent_again = spec.retryable_by_default();
         let first = match (self.hint(), self.code) {
             (_, Code::SyncRepoDamaged) => {
                 "delete the sync.git directory (nothing in it is the sole copy)"
@@ -157,7 +157,7 @@ impl Failure {
         match self.retryable() {
             Some(Retryability::Retryable) => true,
             Some(Retryability::NotRetryable) => false,
-            None => self.code.spec().retryability == RetryPolicy::Always,
+            None => self.code.spec().retryable_by_default(),
         }
     }
 

@@ -114,15 +114,16 @@ fn replay_ordered<O: StepObserver>(
         .map(|(id, _)| *id)
         .collect();
     st.placed_heads = placed_heads;
-    for entry in invalid {
-        st.integrity.push(Integrity {
+    st.integrity
+        .extend(invalid.into_iter().map(|entry| Integrity {
             event: entry.event,
             issue: None,
             problem: entry.problem,
             origin: Some(entry.origin),
-        });
-    }
+        }));
     let mut inert = observe(&mut st.knowledge, &order, &applying, &quarantined);
+    // Even when a broken chain suppresses its diagnostic, a placeholder cannot confirm a write.
+    st.unapplied.extend(quarantined);
     order.forget_causes();
     let knowledge = std::mem::take(&mut st.knowledge);
     let count = i128::try_from(applying.len()).unwrap_or(i128::MAX);
@@ -423,6 +424,7 @@ fn apply_one<'k, O: StepObserver>(
     };
     observer.on_step(st, id, event, StepStage::Before);
     if let Some(reason) = inert {
+        st.unapplied.insert(id);
         if !reason.is_empty() {
             let issue = event
                 .issue
@@ -451,6 +453,10 @@ fn apply_one<'k, O: StepObserver>(
     let stage = if applied || matches!(event.op, Op::Create(_)) {
         StepStage::AfterApplied
     } else {
+        // Init sets tracker metadata without applying an issue edit.
+        if !matches!(event.op, Op::Init { .. }) {
+            st.unapplied.insert(id);
+        }
         StepStage::AfterIgnored
     };
     observer.on_step(st, id, event, stage);

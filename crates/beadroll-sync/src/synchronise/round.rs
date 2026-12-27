@@ -29,7 +29,7 @@ pub(super) struct Published {
     pub counts: Object,
     pub state: Box<Kept<Sourced>>,
     pub confirmed: Vec<String>,
-    pub interrupted: Option<Error>,
+    pub local_error: Option<Error>,
 }
 
 enum LockOutcome {
@@ -38,7 +38,7 @@ enum LockOutcome {
         repacked: bool,
         counts: Object,
         confirmed: Vec<String>,
-        interrupted: Option<Error>,
+        local_error: Option<Error>,
     },
     Contended,
 }
@@ -151,14 +151,13 @@ pub(super) fn sync_round(
             &mut push_uncertain,
         ) {
             Ok(Some(published)) => {
-                let confirmed = merged.confirmed();
                 out.keep(merged.state);
                 Ok(LockOutcome::Published {
                     pushed: published.pushed,
                     repacked: published.repacked,
                     counts: published.counts,
-                    confirmed,
-                    interrupted: published.interrupted,
+                    confirmed: published.confirmed,
+                    local_error: published.local_error,
                 })
             }
             Ok(None) => {
@@ -200,7 +199,7 @@ fn round_outcome(
                 repacked,
                 counts,
                 confirmed,
-                interrupted,
+                local_error,
             }),
             Some(state),
         ) => (
@@ -210,7 +209,7 @@ fn round_outcome(
                 counts,
                 state: Box::new(state),
                 confirmed,
-                interrupted,
+                local_error,
             })),
             None,
         ),
@@ -229,7 +228,8 @@ struct PublishedMerge {
     pushed: i64,
     repacked: bool,
     counts: Object,
-    interrupted: Option<Error>,
+    confirmed: Vec<String>,
+    local_error: Option<Error>,
 }
 
 pub(crate) fn require_tracker(
@@ -257,13 +257,21 @@ fn publish_merged(
     failure_kind: &mut SyncFailureKind,
 ) -> Result<Option<PublishedMerge>, Error> {
     require_tracker(lock, link, tip)?;
+    let confirmed = merged.confirmed()?;
+    // Intact twins belong to this round, but a failed replay read must leave them recoverable.
+    for path in &merged.facts.intact_pending {
+        beadroll_store::remove(path)?;
+    }
     let pushed = link.unpublished_after(merged)?;
-    let remaining = SweptPending::read(lock)?;
+    // Keep damaged twins through contention so the successful round can recheck replay.
+    let mut remaining = SweptPending::read(lock)?;
+    remaining.retain(|path| !merged.facts.damaged_pending.contains_key(path));
     let fence = if remaining.is_empty() {
         PublishMode::IfChanged
     } else {
         PublishMode::Fence
     };
+    let counts = link.published_counts(None)?;
     let projection = merged.state.as_ref().map(Sourced::projection);
     let outcome =
         match link.publish_with_projection(tip, "sync", None, fence, projection, Some(deferred)) {
@@ -276,18 +284,22 @@ fn publish_merged(
         };
     match outcome {
         PushOutcome::Ok => {
-            remaining.drop_files()?;
-            let (repacked, interrupted) = match link.maintain() {
-                Ok(repacked) => (repacked, None),
-                Err(error) if error.interrupted() => (false, Some(error)),
-                Err(_) => (false, None),
-            };
-            let counts = link.published_counts(None)?;
+            // A local failure after publication cannot change what the remote accepted.
+            let mut repacked = false;
+            let cleanup = remaining.drop_files().and_then(|()| {
+                match link.maintain() {
+                    Ok(done) => repacked = done,
+                    Err(error) if error.interrupted() => return Err(error),
+                    Err(_) => {}
+                }
+                merged.retire_reported(lock.workspace())
+            });
             Ok(Some(PublishedMerge {
                 pushed,
                 repacked,
                 counts,
-                interrupted,
+                confirmed,
+                local_error: cleanup.err(),
             }))
         }
         PushOutcome::Refused => Err(refused(link)),

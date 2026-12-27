@@ -84,6 +84,35 @@ fn status_conflict_hint_stays_conceptual_and_carries_issue_identity_in_details()
 }
 
 #[test]
+fn sync_errors_require_callers_to_check_retryability_before_repeating_a_command() {
+    let (_sandbox, a) = crate::tracker("sync-retries");
+    let schema = a.expect_json(["schema"]);
+    let prime = a.run(["prime"]);
+    prime.assert_ok();
+    for code in ["REMOTE_UNREACHABLE", "SYNC_CONFLICT"] {
+        let entry = json_find(&schema["error_codes"], "code", code);
+        assert_eq!(
+            entry["retryability"].as_str(),
+            Some("conditional"),
+            "{entry:?}"
+        );
+        let row = prime
+            .stdout
+            .lines()
+            .find(|line| line.contains(code))
+            .unwrap();
+        assert!(!row.contains("Retryable"), "{row}");
+        for advice in [row, entry["recovery"].as_str().unwrap()] {
+            assert!(
+                advice.contains("retryable") && advice.contains("hint"),
+                "{advice}"
+            );
+            assert!(advice.contains("accepted"), "{advice}");
+        }
+    }
+}
+
+#[test]
 fn error_hints_qualify_workspace_mismatch_unresolved_remote_and_unreachable_recovery() {
     let (sandbox, a) = crate::tracker("hint-contracts");
     let schema = a.expect_json(["schema"]);

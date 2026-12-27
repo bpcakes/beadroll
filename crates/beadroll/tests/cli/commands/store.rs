@@ -227,6 +227,127 @@ fn a_damaged_pending_attempt_is_confirmed_once_though_another_replica_has_its_id
 }
 
 #[test]
+fn sync_requires_every_attempt_to_be_read_before_confirming_an_installed_claim() {
+    for (claim, disputed) in [
+        (PendingClaim::damaged(), true),
+        (PendingClaim::damaged(), false),
+        (PendingClaim::new(), false),
+    ] {
+        let own = claim.claimer.replica_id();
+        let install = |replica: &str, data: &str| {
+            claim.publish_as(replica, data);
+            let folder = claim
+                .claimer
+                .store()
+                .join("events")
+                .join(replica)
+                .join("claims");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(claim.pending.file_name().unwrap()), data).unwrap();
+        };
+        install(&own, &claim.held);
+        if disputed {
+            install("aaaa0002", &claim.held.replace(&own, "aaaa0002"));
+        }
+        claim.writer.sync();
+        let before = claim.sandbox.journal_tip();
+        let cache = claim.claimer.store().join("projection");
+        if cache.exists() {
+            std::fs::remove_file(cache).unwrap();
+        }
+        let failed = claim
+            .claimer
+            .cmd(["sync", "--json"])
+            .failpoints("journal.read-attempt@nth(1)=errno(EIO)")
+            .run();
+        failed.assert_error_code("IO");
+        assert!(
+            failed.stderr.contains("events/aaaa0001/claims/"),
+            "{}",
+            failed.stderr
+        );
+        assert!(claim.pending.exists());
+        assert!(claim.pending.with_extension("command").exists());
+        let id = claim.pending.file_stem().unwrap().to_str().unwrap();
+        let expected = if disputed { vec![] } else { vec![id] };
+        let report = claim.claimer.expect_json(["sync"]);
+        let confirmed = report["confirmed"].as_array().unwrap();
+        assert_eq!(
+            confirmed
+                .iter()
+                .map(|id| id.as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(!claim.pending.exists());
+        assert!(claim.pending.with_extension("command").exists());
+        assert_eq!(claim.sandbox.journal_tip(), before);
+    }
+}
+
+#[test]
+fn a_partial_merge_preserves_a_recovered_claim_for_the_next_successful_sync() {
+    let claim = PendingClaim::damaged();
+    claim.publish_as(&claim.claimer.replica_id(), &claim.held);
+    let event = parse_json(&claim.held).unwrap();
+    let issue = event["issue"].as_str().unwrap();
+    let comment = beadroll_test_support::events::id(1);
+    crate::fixtures::plant_foreign_comments(
+        &claim.writer,
+        issue,
+        &[(&comment, &[issue], "another writer")],
+    );
+    claim.writer.sync();
+    let before = claim.sandbox.journal_tip();
+    let sync = claim
+        .claimer
+        .cmd(["sync", "--json"])
+        .failpoints("atomic-write:events/0000000f/000001.jsonl=errno(ENOSPC)");
+    sync.run().assert_error_code("IO");
+    let installed = claim
+        .claimer
+        .store()
+        .join("events/aaaa0001/claims")
+        .join(claim.pending.file_name().unwrap());
+    assert_eq!(std::fs::read_to_string(installed).unwrap(), claim.held);
+    assert!(claim.pending.exists());
+    assert!(claim.pending.with_extension("command").exists());
+    let id = claim.pending.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(claim.confirmed(), [id]);
+    assert!(
+        claim.claimer.expect_json(["sync"])["confirmed"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(claim.sandbox.journal_tip(), before);
+}
+
+#[test]
+fn a_foreign_match_cannot_hide_a_conflicting_local_writer_in_either_listing_order() {
+    for other in ["aaaa0000", "aaaa0002"] {
+        let claim = PendingClaim::new();
+        let own = claim.claimer.replica_id();
+        let foreign = claim.held.replace(&own, other);
+        std::fs::write(&claim.pending, &foreign).unwrap();
+        claim.publish_as(&own, &claim.held);
+        claim.publish_as(other, &foreign);
+        claim.writer.sync();
+        let before = claim.sandbox.journal_tip();
+
+        for command in [&["sync"][..], &["claim", "--next"][..]] {
+            claim
+                .claimer
+                .run_json(command)
+                .assert_error_code("ATTEMPT_FORK");
+            assert_eq!(std::fs::read_to_string(&claim.pending).unwrap(), foreign);
+            assert!(claim.pending.with_extension("command").exists());
+            assert_eq!(claim.sandbox.journal_tip(), before);
+        }
+    }
+}
+
+#[test]
 fn a_cached_foreign_attempt_cannot_hide_a_fork_in_the_pending_replica() {
     let claim = PendingClaim::new();
     let own = claim.claimer.replica_id();

@@ -181,12 +181,8 @@ impl Effects for Simulated {
     type Retry = Retry;
     type Accepted = EventId;
 
-    fn is_accepted(&self, attempt: &EventId) -> Result<bool, Error> {
-        let world = self.shared.borrow();
-        let accepted = self
-            .fetched
-            .flatten()
-            .is_some_and(|tip| world.commits[tip].tree.attempts.contains(attempt));
+    fn is_accepted(&self, attempt: &EventId, merged: &Merged) -> Result<bool, Error> {
+        let accepted = merged.theirs.attempts.contains(attempt);
         self.known.set(self.known.get() || accepted);
         Ok(accepted)
     }

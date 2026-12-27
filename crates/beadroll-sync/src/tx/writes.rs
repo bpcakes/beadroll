@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::state::State;
 use beadroll_store::{
@@ -96,6 +96,10 @@ impl SweptPending {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.0.retain(|pending| keep(pending));
     }
 
     pub(crate) fn drop_files(&self) -> Result<(), Error> {

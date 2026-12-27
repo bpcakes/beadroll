@@ -405,6 +405,28 @@ fn the_events_of_one_attempt_do_not_count_as_written_after_it() {
 }
 
 #[test]
+fn an_attempt_cannot_follow_itself_through_another_actors_comment() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "receipt-interleaved", "");
+    let (other, _) = command_request("another-thread", "comment");
+    let comment = by(&other, BETWEEN, "comment", &[RELEASED]);
+    store.between(&encode_events([comment.json()]).unwrap());
+    let first = by(&store.actor, RELEASED, "release", &[]);
+    let second = by(&store.actor, &id(2), "release", &[BETWEEN]).issue(&id(3));
+    let attempt = encode_events([first.json(), second.json()]).unwrap();
+    std::fs::write(&store.release.0, attempt).unwrap();
+    let recognized = recognize(&store.ws, &store.actor, &store.release.2);
+    assert_eq!(recognized.finish().unwrap().events().len(), 2);
+
+    // A distinct command reached through the same comment does supersede the release.
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[BETWEEN])).unwrap();
+    assert!(matches!(
+        store.repeat(&store.release.2),
+        Ok(Settlement::New { .. })
+    ));
+}
+
+#[test]
 fn an_attempt_that_only_another_remote_accepted_does_not_count_as_written_since() {
     let sandbox = Sandbox::new(built_bead());
     let store = Unanswered::new(&sandbox, "receipt-elsewhere", "");

@@ -368,6 +368,28 @@ fn a_claim_that_finds_nothing_to_do_outlives_a_release_whose_pending_file_is_dam
 }
 
 #[test]
+fn a_lost_release_reply_cannot_be_confirmed_after_its_event_is_quarantined() {
+    let PublishedPair { sandbox, a, b, key } = claimed_target("disputed", crate::this_build);
+    let uid = a.show(&key)["uid"].as_str().unwrap().to_owned();
+    let between = Gate::new(&sandbox, "quarantine");
+    let faults = format!("push.reply=fail-reply;{}", between.at("backoff"));
+    let release = a.cmd(["release", &key, "--json"]).failpoints(&faults);
+    let (answer, receipt) = between.run_paused(release, || {
+        let [file]: [_; 1] = pending(&a).try_into().unwrap();
+        let id = file.file_stem().unwrap().to_str().unwrap();
+        crate::fixtures::plant_foreign_comments(&b, &uid, &[(id, &[], "same id")]);
+        b.sync();
+        file.with_extension("command")
+    });
+    answer.assert_error_code("UNRESOLVED");
+    assert!(receipt.exists());
+    assert!(a.show(&key).get("claim").is_some());
+    a.run_json(["release", &key])
+        .assert_error_code("UNRESOLVED");
+    assert!(receipt.exists());
+}
+
+#[test]
 fn a_misplaced_release_cannot_answer_for_an_uncertain_push() {
     let PublishedPair { sandbox, a, b, key } = claimed_target("misplaced", crate::this_build);
     let between = Gate::new(&sandbox, "before-fetch");

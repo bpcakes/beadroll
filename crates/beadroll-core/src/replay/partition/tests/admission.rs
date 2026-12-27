@@ -116,7 +116,7 @@ fn periodic_and_skewed_workloads_are_classified_accurately() {
     let mut j = journal(&skewed_records);
     let expected = replay(j.clone()).unwrap();
     assert!(expected.integrity.is_empty(), "{:?}", expected.integrity);
-    assert_eq!(expected.orphans, 0);
+    assert!(expected.orphans().is_empty());
     let (order, _) = Order::with_frontier(j.settled_view());
     let mut events = j.into_parts().events;
     let applying: Vec<_> = events

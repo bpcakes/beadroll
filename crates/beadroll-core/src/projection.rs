@@ -29,7 +29,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 31;
+pub const ENCODING: u32 = 33;
 
 pub const COMPACTED: usize = 8;
 
@@ -149,6 +149,11 @@ impl Projection {
 
     pub fn event_ids(&self) -> &BTreeSet<EventId> {
         &self.ids
+    }
+
+    /// True for events applied by replay, even if a later edit changed their effect.
+    pub fn applied(&self, id: EventId) -> bool {
+        self.ids.contains(&id) && !self.state().unapplied.contains(&id)
     }
 
     pub fn event_count(&self) -> usize {

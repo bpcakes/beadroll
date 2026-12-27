@@ -13,8 +13,8 @@ use beadroll_store::{
 use super::attempt::{AttemptFiles, confirm};
 use super::protocol::{Effects, ReadRetry, Settlement, Stopped};
 use super::{
-    Mode, contended, drop_confirmed_pending, note_fetched_for, note_published,
-    note_remote_published_with, refused_standing, unresolved, unresolved_standing,
+    Mode, contended, note_fetched_for, note_published, note_remote_published_with,
+    refused_standing, unresolved, unresolved_standing,
 };
 use crate::PublishMode;
 use crate::error::Error;
@@ -87,7 +87,7 @@ where
     type Retry = RecognizedRetry;
     type Accepted = Accepted;
 
-    fn is_accepted(&self, attempt: &AttemptFiles) -> Result<bool, Error> {
+    fn is_accepted(&self, attempt: &AttemptFiles, merged: &Merged<'_>) -> Result<bool, Error> {
         let Some(listed) = self.link.listed_attempt(&attempt.confirmed) else {
             return Ok(false);
         };
@@ -97,6 +97,7 @@ where
                 attempt.confirmed.display()
             )));
         }
+        merged.require_sent_applied(&self.uncertain)?;
         Ok(true)
     }
 
@@ -167,10 +168,13 @@ where
             &lock.deferred,
         )?;
         Ok(match settled {
-            receipts::Settlement::Accepted(retry) => Settlement::Accepted {
-                id: retry.id,
-                retry,
-            },
+            receipts::Settlement::Accepted(retry) => {
+                merged.require_applied(&retry.events)?;
+                Settlement::Accepted {
+                    id: retry.id,
+                    retry,
+                }
+            }
             receipts::Settlement::New { superseded } => Settlement::New { superseded },
         })
     }
@@ -180,7 +184,7 @@ where
         _lock: &Held<'w>,
         merged: &Self::Merged<'_>,
     ) -> Result<(), Error> {
-        drop_confirmed_pending(&merged.facts.confirmed_pending)
+        merged.drop_confirmed_pending()
     }
 
     async fn retire(&mut self, _lock: &Held<'w>, receipts: ReceiptFiles) -> Result<(), Error> {

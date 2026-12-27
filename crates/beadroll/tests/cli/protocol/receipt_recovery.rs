@@ -1,6 +1,6 @@
 use std::fs;
 
-use beadroll_test_support::PublishedPair;
+use beadroll_test_support::{Gate, Json, PublishedPair, json, json_lines};
 
 use crate::fixtures::{crash_after_confirm, crash_after_push, crash_before_push, pending_attempts};
 
@@ -67,6 +67,88 @@ fn a_release_waiting_for_a_dependency_cannot_be_confirmed() {
 #[test]
 fn an_unfamiliar_release_is_preserved_without_confirming_it() {
     check_unapplied_release(|bytes| bytes.replacen("\"v\":1", "\"v\":2", 1));
+}
+
+#[test]
+fn a_release_naming_a_different_claim_cannot_be_confirmed() {
+    check_unapplied_release(|bytes| {
+        let event = beadroll_test_support::parse_json(bytes).unwrap();
+        bytes.replace(
+            event["data"]["claim"].as_str().unwrap(),
+            "01900000-0000-7000-8000-000000000000",
+        )
+    });
+}
+
+#[test]
+fn a_release_whose_target_did_not_exist_at_replay_cannot_be_confirmed() {
+    check_unapplied_release(|bytes| {
+        let event = beadroll_test_support::parse_json(bytes).unwrap();
+        bytes.replace(
+            event["issue"].as_str().unwrap(),
+            "01900000-0000-7000-8000-000000000000",
+        )
+    });
+}
+
+#[test]
+fn a_release_before_its_targets_creation_cannot_answer_a_retry_with_matching_uids() {
+    for sync_first in [false, true] {
+        let PublishedPair { sandbox, a, b, key } = PublishedPair::with_machines(
+            crate::sandbox(),
+            ["early-a", "early-b"],
+            "first target",
+            crate::this_build,
+        );
+        let other = a.create("second target");
+        let [one, two] = [&key, &other].map(|issue| {
+            a.bead(["claim", issue]);
+            a.show(issue)["uid"].as_str().unwrap().to_owned()
+        });
+        let release = ["release", "--by-uid", &one, &two];
+        crash_before_push(a.cmd(release));
+        let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+        let [first, second]: [_; 2] = crate::fixtures::events(&pending).try_into().unwrap();
+        let early = "00000000-0000-7000-8000-000000000001";
+        let bridge = "00000000-0000-7000-8000-000000000002";
+        let mut deps = vec![early];
+        deps.extend(
+            first["deps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap()),
+        );
+        crate::fixtures::plant_foreign_comments(&b, &one, &[(bridge, &deps, "between releases")]);
+        let (Json::Object(mut first), Json::Object(mut second)) = (first, second) else {
+            panic!("expected two release events");
+        };
+        first.insert("id".into(), json!(early));
+        first.insert("deps".into(), json!([]));
+        second.insert("deps".into(), json!([bridge]));
+        let batch = json_lines(&[Json::Object(first), Json::Object(second)]);
+        let renamed = pending.with_file_name(format!("{early}.json"));
+        let receipt = renamed.with_extension("command");
+        fs::rename(pending.with_extension("command"), &receipt).unwrap();
+        fs::remove_file(pending).unwrap();
+        fs::write(&renamed, "{").unwrap();
+        let folder = b.store().join("events").join(a.replica_id()).join("claims");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(renamed.file_name().unwrap()), batch).unwrap();
+        b.sync();
+        let before = sandbox.journal_tip();
+        if sync_first {
+            let sync = a.expect_json(["sync"]);
+            assert!(sync["confirmed"].as_array().unwrap().is_empty(), "{sync:?}");
+        }
+        for _ in 0..2 {
+            a.run_json(release).assert_error_code("UNRESOLVED");
+            assert!(receipt.exists());
+            assert!(a.show(&key).get("claim").is_some());
+            assert!(a.show(&other).get("claim").is_none());
+            assert_eq!(sandbox.journal_tip(), before);
+        }
+    }
 }
 
 #[test]
@@ -148,6 +230,121 @@ fn change_writer(record: &str, writer: &str) -> String {
     );
     assert_ne!(changed, record);
     changed
+}
+
+#[test]
+fn a_conflicting_pending_writer_cannot_lose_an_accepted_claim_next() {
+    for installed in [false, true] {
+        let (sandbox, a) = crate::this_build_tracker("conflicting-writer");
+        let issues = ["first", "second"].map(|title| a.create(title));
+        let claim = ["claim", "--next"];
+        if installed {
+            crash_after_confirm(a.cmd(claim));
+        } else {
+            crash_after_push(&a, &claim);
+        }
+        let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+        let original = fs::read_to_string(&pending).unwrap();
+        let damaged = change_writer(&original, &a.replica_id());
+        fs::write(&pending, &damaged).unwrap();
+        let before = sandbox.journal_tip();
+        for command in [&claim[..], &["sync"][..]] {
+            a.run_json(command).assert_error_code("ATTEMPT_FORK");
+            assert_eq!(fs::read_to_string(&pending).unwrap(), damaged);
+            assert!(pending.with_extension("command").exists());
+            assert_eq!(sandbox.journal_tip(), before);
+        }
+        fs::write(&pending, original).unwrap();
+        a.run_json(claim).assert_ok();
+        assert_eq!(sandbox.journal_tip(), before);
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|key| a.show(key).get("claim").is_some())
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_damaged_pending_copy_is_confirmed_once_even_when_already_installed() {
+    let (_sandbox, a) = crate::this_build_tracker("installed-claim");
+    let key = a.create("target");
+    let claim = ["claim", &key];
+    crash_after_confirm(a.cmd(claim));
+    let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+    fs::write(&pending, "{").unwrap();
+    let sync = a.expect_json(["sync"]);
+    let [confirmed] = sync["confirmed"].as_array().unwrap() else {
+        panic!("expected exactly the accepted claim, got {sync:?}");
+    };
+    assert_eq!(confirmed.as_str(), pending.file_stem().unwrap().to_str());
+    assert!(!pending.exists());
+    assert!(pending.with_extension("command").exists());
+    assert!(
+        a.expect_json(["sync"])["confirmed"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    a.run_json(claim).assert_ok();
+}
+
+#[test]
+fn a_broken_foreign_chain_cannot_confirm_a_quarantined_release() {
+    let pair = PublishedPair::with_machines(
+        crate::sandbox(),
+        ["broken-a", "broken-b"],
+        "target",
+        crate::this_build,
+    );
+    let PublishedPair { a, b, key, .. } = pair;
+    let issue = a.show(&key);
+    let uid = issue["uid"].as_str().unwrap();
+    a.bead(["claim", &key]);
+    crash_after_confirm(a.cmd(["release", &key]));
+    let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+    fs::write(&pending, "{").unwrap();
+    let id = pending.file_stem().unwrap().to_str().unwrap();
+    let first = beadroll_test_support::events::id(42);
+    crate::fixtures::plant_foreign_comments(
+        &b,
+        uid,
+        &[(&first, &[uid], "first"), (id, &[uid], "same id")],
+    );
+    b.sync();
+    assert_eq!(a.expect_json(["sync"])["confirmed"], json!([]));
+    assert!(a.show(&key).get("claim").is_some());
+    a.run_json(["release", &key])
+        .assert_error_code("UNRESOLVED");
+    assert!(pending.with_extension("command").exists());
+}
+
+#[test]
+fn sync_reports_a_recovered_claim_once_across_a_rejected_push() {
+    let PublishedPair { sandbox, a, b, key } = PublishedPair::with_machines(
+        crate::sandbox(),
+        ["retry-a", "retry-b"],
+        "target",
+        crate::this_build,
+    );
+    crash_after_confirm(a.cmd(["claim", &key]));
+    let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+    fs::write(&pending, "{").unwrap();
+    a.bead(["create", "local work", "--offline"]);
+    let gate = Gate::new(&sandbox, "sync-race");
+    let faults = format!("{};backoff@always=skip", gate.at("push.before"));
+    let sync = a.cmd(["sync", "--json"]).failpoints(&faults);
+    let (answer, ()) = gate.run_paused(sync, || {
+        b.create("concurrent change");
+        b.sync();
+    });
+    let report = answer.assert_json();
+    assert_eq!(report["attempts"].as_i64(), Some(2));
+    let id = pending.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(report["confirmed"], json!([id]));
+    assert_eq!(a.expect_json(["sync"])["confirmed"], json!([]));
 }
 
 #[test]

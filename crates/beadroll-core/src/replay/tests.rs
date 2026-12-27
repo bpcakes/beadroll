@@ -95,7 +95,7 @@ fn answers(state: &State, flawed: HistoryKind) -> Vec<(String, String)> {
     say("integrity".into(), integrity.join("\n"));
     let pending: BTreeSet<EventId> = state.pending().iter().copied().collect();
     say("pending".into(), format!("{pending:?}"));
-    say("orphans".into(), state.orphans().to_string());
+    say("orphans".into(), format!("{:?}", state.orphans()));
     say("comments".into(), state.comment_count().to_string());
     say("by thread".into(), format!("{:?}", state.last_by_thread()));
     say("by owner".into(), format!("{:?}", state.last_by_owner()));
@@ -349,7 +349,8 @@ fn stamps_follow_applied_edits_while_imports_keep_the_previous_time() {
     }
     let state = replay(journal).unwrap();
     assert!(state.integrity().is_empty(), "{:?}", state.integrity());
-    assert_eq!(state.orphans(), 1);
+    assert_eq!(state.orphans(), &[ordered_event_id(6)]);
+    assert_eq!(state.unapplied, [5, 6].map(ordered_event_id).into());
     let issue = state.issue(ordered_event_id(2)).unwrap();
     assert_eq!(issue.stale().len(), 1);
     assert_eq!(issue.updated_at(), event_time(ordered_event_id(3).millis()));

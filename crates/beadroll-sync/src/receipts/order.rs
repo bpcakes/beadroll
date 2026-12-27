@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -5,6 +6,7 @@ use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::{Event, SettledJournal};
 use beadroll_core::json::Value;
 use beadroll_core::order::causal_order;
+use beadroll_core::query::visit_components;
 
 use crate::error::Error;
 
@@ -22,8 +24,8 @@ pub(crate) enum Place {
 /// since a clock may go back, but the causes of an event hold all that its store could read then.
 pub(crate) struct Order {
     followed: HashSet<EventId>,
-    /// What is not known to have been followed by anything. In a sound journal, only the last.
-    open: BTreeSet<EventId>,
+    last: Option<EventId>,
+    pub(super) last_events: Vec<EventId>,
     /// Attempts whose events, authorship or order cannot be established.
     unclear: BTreeSet<EventId>,
     /// An event without trustworthy causes, which may be why several are open.
@@ -99,25 +101,10 @@ impl Order {
         commands.extend(unread.iter().map(|id| (*id, *id)));
 
         let mut walk = Walk::new(journal, &unread);
-        for &id in commands.keys() {
-            walk.visit_from(id);
-        }
+        let conflicts = walk.find_cycles(&commands);
+        unapplied.extend(&conflicts);
         unclear.extend(walk.cyclic.iter().filter_map(|id| commands.get(id)));
-        let mut followed = HashSet::new();
-        let mut gap = None;
-        walk.reach(commands.keys().copied(), |id| {
-            if gap.is_none() && walk.is_doubtful(id) {
-                gap = Some(id);
-            }
-            for cause in walk
-                .trusted(id)
-                .iter()
-                .filter(|cause| !walk.is_disputed(**cause))
-            {
-                let earlier = commands.get(cause);
-                followed.extend(earlier.filter(|earlier| commands.get(&id) != Some(*earlier)));
-            }
-        });
+        let (followed, gap) = walk.followed(&commands, &conflicts);
         let mut open: BTreeSet<EventId> = commands.values().copied().collect();
         open.retain(|id| !followed.contains(id));
         // A later write can supersede an earlier one even while it waits on a missing cause.
@@ -127,9 +114,15 @@ impl Order {
             unapplied.extend(pending.iter().filter_map(|id| commands.get(id)));
         }
         unclear.extend(open.intersection(&unapplied));
+        let last = open.first().copied().filter(|_| open.len() == 1);
+        let last_events = commands
+            .into_iter()
+            .filter_map(|(event, command)| (Some(command) == last).then_some(event))
+            .collect();
         Order {
             followed,
-            open,
+            last,
+            last_events,
             unclear: &unclear | &unread,
             gap,
         }
@@ -165,7 +158,7 @@ impl Order {
             Place::Unknown
         } else if self.followed.contains(&accepted) {
             Place::Followed
-        } else if self.open.len() == 1 && self.open.contains(&accepted) {
+        } else if self.last == Some(accepted) {
             Place::Last
         } else {
             Place::Unknown
@@ -183,12 +176,7 @@ struct Walk<'a> {
     /// Attempts whose own records are not there. Whatever else goes by their ids is not theirs.
     unread: &'a BTreeSet<EventId>,
     doubtful: HashSet<EventId>,
-    next_index: usize,
-    index: HashMap<EventId, usize>,
-    lowlink: HashMap<EventId, usize>,
-    on_stack: HashSet<EventId>,
-    stack: Vec<EventId>,
-    cyclic: HashSet<EventId>,
+    cyclic: BTreeSet<EventId>,
 }
 
 impl<'a> Walk<'a> {
@@ -199,12 +187,7 @@ impl<'a> Walk<'a> {
             journal,
             unread,
             doubtful: invalid.chain(quarantined).collect(),
-            next_index: 0,
-            index: HashMap::new(),
-            lowlink: HashMap::new(),
-            on_stack: HashSet::new(),
-            stack: Vec::new(),
-            cyclic: HashSet::new(),
+            cyclic: BTreeSet::new(),
         }
     }
 
@@ -217,7 +200,8 @@ impl<'a> Walk<'a> {
     }
 
     fn deps(&self, id: EventId) -> &'a [EventId] {
-        if self.is_disputed(id) {
+        // Replay can place an invalid envelope using just the readable part of its causes.
+        if self.doubtful.contains(&id) || self.is_disputed(id) {
             return &[];
         }
         self.journal.event(id).map_or(&[], |event| event.deps())
@@ -235,73 +219,102 @@ impl<'a> Walk<'a> {
         self.journal.event(id).is_none() || self.doubtful.contains(&id) || self.cyclic.contains(&id)
     }
 
-    /// Meets the events and all that is known to have come before them, once each.
-    fn reach(&self, events: impl IntoIterator<Item = EventId>, mut meet: impl FnMut(EventId)) {
-        let mut waiting: Vec<EventId> = events.into_iter().collect();
-        let mut seen = HashSet::new();
-        while let Some(id) = waiting.pop() {
-            if seen.insert(id) {
-                meet(id);
-                waiting.extend_from_slice(self.trusted(id));
-            }
-        }
-    }
-
-    fn discover(&mut self, id: EventId) {
-        let discovered = self.next_index;
-        self.next_index += 1;
-        self.index.insert(id, discovered);
-        self.lowlink.insert(id, discovered);
-        self.stack.push(id);
-        self.on_stack.insert(id);
-    }
-
-    /// Finds the events on cycles.
-    fn visit_from(&mut self, root: EventId) {
-        if self.index.contains_key(&root) {
-            return;
-        }
-        self.discover(root);
-        let mut frames = vec![(root, 0usize)];
-        while let Some((node, next_dep)) = frames.last_mut() {
-            let node = *node;
-            if let Some(&dep) = self.deps(node).get(*next_dep) {
-                *next_dep += 1;
-                if dep == node {
-                    self.cyclic.insert(node);
-                } else if !self.index.contains_key(&dep) {
-                    self.discover(dep);
-                    frames.push((dep, 0));
-                } else if self.on_stack.contains(&dep)
-                    && let Some(&dep_index) = self.index.get(&dep)
-                    && let Some(node_low) = self.lowlink.get_mut(&node)
-                {
-                    *node_low = (*node_low).min(dep_index);
-                }
+    fn followed(
+        &self,
+        commands: &BTreeMap<EventId, EventId>,
+        conflicts: &HashSet<EventId>,
+    ) -> (HashSet<EventId>, Option<EventId>) {
+        let mut followed = HashSet::new();
+        let mut gap = None;
+        let mut origins = HashMap::new();
+        let mut waiting = Vec::new();
+        for (&event, &command) in commands.iter().rev() {
+            if conflicts.contains(&command) {
                 continue;
             }
-            frames.pop();
-            let node_low = self.lowlink.get(&node).copied();
-            if node_low == self.index.get(&node).copied() {
-                if self.stack.last() == Some(&node) {
-                    self.stack.pop();
-                    self.on_stack.remove(&node);
-                } else {
-                    while let Some(member) = self.stack.pop() {
-                        self.on_stack.remove(&member);
-                        self.cyclic.insert(member);
-                        if member == node {
-                            break;
+            waiting.push(event);
+            while let Some(id) = waiting.pop() {
+                if gap.is_none() && self.is_doubtful(id) {
+                    gap = Some(id);
+                }
+                for &cause in self.trusted(id) {
+                    if let Some(&earlier) = commands.get(&cause) {
+                        if earlier != command && !self.is_disputed(cause) {
+                            followed.insert(earlier);
+                        }
+                        // Only an independent later command can order the members of a cycle.
+                        if !conflicts.contains(&earlier) {
+                            continue;
                         }
                     }
+                    // Keep the originating command when following indirect dependencies.
+                    // Two distinct origins suffice since at most one can be the earlier command.
+                    match origins.entry(cause) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(Some(command));
+                        }
+                        Entry::Occupied(mut slot) if slot.get().is_some_and(|c| c != command) => {
+                            slot.insert(None);
+                        }
+                        Entry::Occupied(_) => continue,
+                    }
+                    waiting.push(cause);
                 }
             }
-            if let Some(node_low) = node_low
-                && let Some(&(parent, _)) = frames.last()
-                && let Some(parent_low) = self.lowlink.get_mut(&parent)
-            {
-                *parent_low = (*parent_low).min(node_low);
+        }
+        (followed, gap)
+    }
+
+    fn find_cycles(&mut self, commands: &BTreeMap<EventId, EventId>) -> HashSet<EventId> {
+        let events = self.journal.events();
+        let mut edges: Vec<Vec<usize>> = events
+            .keys()
+            .map(|&id| {
+                self.deps(id)
+                    .iter()
+                    .filter_map(|dep| events.get_index_of(dep))
+                    .collect()
+            })
+            .collect();
+        let id_at = |&at: &usize| events.get_index(at).map(|(&id, _)| id);
+        visit_components(events.len(), &edges, |members| {
+            if members.len() > 1 || members.first().is_some_and(|&i| edges[i].contains(&i)) {
+                self.cyclic.extend(members.iter().filter_map(id_at));
+            }
+        });
+
+        let mut conflicts = HashSet::new();
+        if commands.iter().all(|(event, command)| event == command) {
+            return conflicts;
+        }
+        for id in &self.cyclic {
+            if let Some(i) = events.get_index_of(id) {
+                edges[i].clear();
             }
         }
+        // Joining each batch can put different commands on a cycle even in an acyclic journal.
+        let mut first = HashMap::new();
+        for (event, command) in commands {
+            if let Some(i) = events.get_index_of(event) {
+                let j = *first.entry(command).or_insert(i);
+                if i != j {
+                    edges[i].push(j);
+                    edges[j].push(i);
+                }
+            }
+        }
+        visit_components(events.len(), &edges, |members| {
+            let mut group = members
+                .iter()
+                .filter_map(id_at)
+                .filter_map(|id| commands.get(&id));
+            if let Some(first) = group.next()
+                && group.clone().any(|other| other != first)
+            {
+                conflicts.insert(*first);
+                conflicts.extend(group);
+            }
+        });
+        conflicts
     }
 }

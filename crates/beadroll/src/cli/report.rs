@@ -204,7 +204,7 @@ pub(crate) fn exit_code(failure: &Failure) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use beadroll_core::code::{Code, RetryPolicy};
+    use beadroll_core::code::Code;
     use beadroll_core::json::{self, Fields};
 
     use super::{exit_code, json_error, json_warning};
@@ -252,7 +252,7 @@ mod tests {
             assert_eq!(err.get("message").and_then(|v| v.as_str()), Some("boom"));
             assert_eq!(
                 err.get("retryable").and_then(|v| v.as_bool()),
-                Some(spec.retryability == RetryPolicy::Always),
+                Some(spec.retryable_by_default()),
                 "{code}"
             );
             assert_eq!(

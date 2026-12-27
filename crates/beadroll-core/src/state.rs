@@ -15,6 +15,8 @@ mod small;
 mod texts;
 mod tips;
 
+use std::collections::BTreeSet;
+
 use indexmap::IndexMap;
 
 use crate::event::PARENT_CHILD;
@@ -135,7 +137,8 @@ pub struct State {
     pub(crate) integrity: Vec<Integrity>,
     pub(crate) pending: Vec<EventId>,
     pub(crate) placed_heads: Vec<EventId>,
-    pub(crate) orphans: u64,
+    pub(crate) orphans: Vec<EventId>,
+    pub(crate) unapplied: BTreeSet<EventId>,
     pub(crate) comment_count: u64,
     pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
     pub(crate) last_by_owner: IndexMap<String, EventId>,
@@ -159,7 +162,8 @@ impl State {
             integrity: Vec::new(),
             pending: Vec::new(),
             placed_heads: Vec::new(),
-            orphans: 0,
+            orphans: Vec::new(),
+            unapplied: BTreeSet::new(),
             comment_count: 0,
             last_by_thread: IndexMap::new(),
             last_by_owner: IndexMap::new(),
@@ -253,9 +257,9 @@ impl State {
         &self.placed_heads
     }
 
-    #[cfg(test)]
-    pub(crate) fn orphans(&self) -> u64 {
-        self.orphans
+    /// Events whose target issue did not exist when replay reached them.
+    pub fn orphans(&self) -> &[EventId] {
+        &self.orphans
     }
 
     #[cfg(test)]

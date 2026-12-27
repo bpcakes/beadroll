@@ -11,14 +11,23 @@ use super::{Merging, PendingCleanup, fork_path};
 use crate::error::Error;
 
 impl Merging<'_, '_, '_, '_> {
-    fn retire_pending_twin(&mut self, attempt_id: &str, accepted: &Path) -> Result<(), Error> {
+    fn retire_pending_twin(
+        &mut self,
+        attempt_id: &str,
+        accepted: &Path,
+        kind: Twin,
+    ) -> Result<(), Error> {
         let Some(twin) = self.pending.remove(attempt_id) else {
             return Ok(());
         };
         beadroll_store::flush_parent(accepted, &self.link.ws.settings.failpoints)?;
-        match self.pending_cleanup {
-            PendingCleanup::Immediate => beadroll_store::remove(&twin)?,
-            PendingCleanup::Deferred => self.facts.confirmed_pending.push(twin),
+        match (self.pending_cleanup, kind) {
+            (PendingCleanup::Ownership, _) => self.facts.confirmed_pending.push(twin),
+            (PendingCleanup::Sync, Twin::Damaged(bytes)) => {
+                self.facts.damaged_pending.insert(twin, bytes);
+            }
+            (PendingCleanup::Sync, Twin::Identical) => self.facts.intact_pending.push(twin),
+            _ => beadroll_store::remove(&twin)?,
         }
         Ok(())
     }
@@ -41,48 +50,45 @@ impl Merging<'_, '_, '_, '_> {
         }
         let theirs = self.link.blob(tip, sha)?;
         let twin = match pending {
-            Some(file) => pending_twin(&read(file)?, &theirs, entry, attempt_id, own),
+            Some(file) => pending_twin(read(file)?, &theirs, entry, attempt_id, own),
             None => None,
         };
-        if let Some(Twin::Identical) = twin {
-            if local.get(path) != Some(sha) {
-                self.write_journal(path, &target, &theirs, Some(sha))?;
-                self.link.ws.forget_claims(&target);
+        let installed = match twin {
+            Some(Twin::ConflictingWriter(writer)) => {
+                return Err(Error::AttemptFork(format!(
+                    "{path} on the remote belongs to this machine, but the pending attempt names \
+                     replica {writer}"
+                )));
             }
-            self.retire_pending_twin(attempt_id, &target)?;
-            self.facts.matched.extend(matched_events(&theirs));
-            return Ok(false);
-        }
-        if let Some(twin) = &twin {
-            if target.exists() && read(&target)? == theirs {
-                self.retire_pending_twin(attempt_id, &target)?;
-                return Ok(false);
-            }
-            if matches!(twin, Twin::Different) {
+            Some(Twin::Different) => {
+                if target.exists() && read(&target)? == theirs {
+                    self.retire_pending_twin(attempt_id, &target, Twin::Different)?;
+                    return Ok(false);
+                }
                 return Err(Error::AttemptFork(format!(
                     "{path} on the remote is not the attempt this machine has pending under that \
                      id: the machine identity is in use somewhere else"
                 )));
             }
-        } else if local.get(path) == Some(sha) {
-            return Ok(false);
-        }
-        let new = if target.exists() {
-            write_atomic(
-                &fork_path(self.link, &target),
-                &read(&target)?,
-                FileMode::Private,
-                &self.link.ws.settings.failpoints,
-            )?;
-            self.facts.forks.push(path.to_owned());
-            false
-        } else {
-            true
+            Some(Twin::Damaged(_)) => target.exists() && read(&target)? == theirs,
+            Some(Twin::Identical) | None => local.get(path) == Some(sha),
         };
-        self.write_journal(path, &target, &theirs, Some(sha))?;
-        self.link.ws.forget_claims(&target);
-        if let Some(Twin::Damaged) = twin {
-            self.retire_pending_twin(attempt_id, &target)?;
+        let new = !installed && !target.exists();
+        if !installed {
+            if !new && !matches!(twin, Some(Twin::Identical)) {
+                write_atomic(
+                    &fork_path(self.link, &target),
+                    &read(&target)?,
+                    FileMode::Private,
+                    &self.link.ws.settings.failpoints,
+                )?;
+                self.facts.forks.push(path.to_owned());
+            }
+            self.write_journal(path, &target, &theirs, Some(sha))?;
+            self.link.ws.forget_claims(&target);
+        }
+        if let Some(kind) = twin {
+            self.retire_pending_twin(attempt_id, &target, kind)?;
             self.facts.matched.extend(matched_events(&theirs));
             return Ok(false);
         }
@@ -92,39 +98,36 @@ impl Merging<'_, '_, '_, '_> {
 
 enum Twin {
     Identical,
-    Damaged,
+    Damaged(Vec<u8>),
     Different,
+    ConflictingWriter(ReplicaId),
 }
 
 fn pending_twin(
-    ours: &[u8],
+    ours: Vec<u8>,
     theirs: &[u8],
     entry: &JournalEntryPath<'_>,
     id: &str,
     own: Option<ReplicaId>,
 ) -> Option<Twin> {
-    let identical = ours == theirs;
-    if !identical {
-        if let Some(writer) = pending_attempt_writer(ours) {
-            return (writer == entry.replica).then_some(Twin::Different);
-        }
-        // Only a damaged pending file needs the machine identity to tell us its writer.
-        if own != Some(entry.replica) {
-            return None;
-        }
+    let placed = attempt_identity(theirs)
+        .map(|(writer, first)| writer == entry.replica && Some(first) == EventId::parse(id));
+    if ours == theirs
+        && let Some(matches) = placed
+    {
+        return matches.then_some(Twin::Identical);
     }
-    if attempt_identity(theirs)? != (entry.replica, EventId::parse(id)?) {
-        return None;
+    match pending_attempt_writer(&ours) {
+        Some(writer) if writer == entry.replica => Some(Twin::Different),
+        // An unreadable publication at our own path cannot prove the command never landed.
+        _ if own != Some(entry.replica) || placed == Some(false) => None,
+        Some(writer) => Some(Twin::ConflictingWriter(writer)),
+        None => Some(Twin::Damaged(ours)),
     }
-    Some(if identical {
-        Twin::Identical
-    } else {
-        Twin::Damaged
-    })
 }
 
 // An accepted file keeps its receipt even if this client cannot confirm its events.
-fn matched_events(data: &[u8]) -> Option<Vec<EventId>> {
+pub(super) fn matched_events(data: &[u8]) -> Option<Vec<EventId>> {
     let events = read_attempt(data, "", None);
     AttemptPayload::parse(&events).ok()?;
     events

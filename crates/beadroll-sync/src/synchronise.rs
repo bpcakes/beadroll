@@ -258,7 +258,7 @@ fn finish_exchange(
             side_effects: SyncSideEffects::default(),
         };
     }
-    if let Some(error) = published.interrupted {
+    if let Some(error) = published.local_error {
         facts.record_state_opt(baseline, Some(published.state));
         return ExchangeResult::err(
             error,

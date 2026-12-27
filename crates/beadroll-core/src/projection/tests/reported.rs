@@ -1,9 +1,36 @@
-use super::super::{Extended, Record, project};
+use super::super::{Extended, Projection, Record, project};
 use super::fixture::{HERE, THERE, at, base, event, event_id, fields, id, journal, record};
 use super::same;
 use super::shown::replayed;
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
+use crate::testing::creation;
+
+#[test]
+fn a_cached_projection_remembers_an_orphan_even_after_its_target_is_created() {
+    let mut records = base();
+    records.push(at(4, HERE, &[3], "set", 5, fields("too early")));
+    records.push(at(5, HERE, &[4], "create", 5, creation("pr-later")));
+    let (encoded, _) = project(journal(&records)).unwrap().encode(0);
+    let restored = Projection::decode(encoded).unwrap();
+    assert!(restored.state().issue(event_id(5)).is_some());
+    assert_eq!(restored.state().orphans(), &[event_id(4)]);
+    assert!(!restored.applied(event_id(4)));
+    assert!(restored.applied(event_id(5)));
+}
+
+#[test]
+fn cached_replay_distinguishes_stale_releases_from_applied_edits() {
+    let mut records = base();
+    let mut stale = Object::new();
+    stale.insert("claim".into(), Value::from(id(1)));
+    records.push(at(4, HERE, &[3], "release", 2, stale));
+    let (encoded, _) = project(journal(&records)).unwrap().encode(0);
+    let restored = Projection::decode(encoded).unwrap();
+    assert!(restored.state().integrity().is_empty());
+    assert!(restored.applied(event_id(3)));
+    assert!(!restored.applied(event_id(4)));
+}
 
 fn taken_after(flawed: &[Record], problem: &str, batch: Vec<Record>) -> bool {
     let mut held = base();

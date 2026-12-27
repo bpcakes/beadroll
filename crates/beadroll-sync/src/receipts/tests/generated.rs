@@ -146,6 +146,29 @@ impl World {
         self.records = rest;
     }
 
+    fn interleave_actor(&mut self) {
+        let id = self.mint();
+        let Some(later) = self.records.iter_mut().find(|r| {
+            r.found_in == OURS
+                && r.actor == 0
+                && r.attempt.as_ref().is_some_and(|first| first != &r.id)
+        }) else {
+            return;
+        };
+        let causes = std::mem::replace(&mut later.causes, vec![id.clone()]);
+        self.trace
+            .push(format!("{id} by t1 between {causes:?} and {}", later.id));
+        self.records.push(Record {
+            id,
+            causes,
+            actor: 1,
+            written_by: OURS,
+            found_in: OURS,
+            attempt: None,
+            conflicting: false,
+        });
+    }
+
     fn damage(&mut self) {
         self.sound = false;
         let ours = |record: &&Record| record.found_in == OURS;
@@ -155,7 +178,7 @@ impl World {
         let in_file = |record: &Record, file: &String| {
             record.found_in == OURS && record.attempt.as_ref() == Some(file)
         };
-        match self.tape.below(6) {
+        match self.tape.below(7) {
             // An attempt that cannot be read.
             0 => {
                 if let Some(file) = self.one_of(&attempts) {
@@ -222,6 +245,7 @@ impl World {
                     });
                 }
             }
+            5 => self.interleave_actor(),
             // The same record again, in a segment.
             _ => {
                 let at = self.tape.below(self.records.len().max(1));

@@ -67,12 +67,19 @@ pub struct Group<'a> {
     keys: Vec<(&'a str, EventId)>,
     knowledge: &'a Knowledge,
     takeovers: &'a Takeovers,
-    ready: OnceLock<Option<Issues>>,
+    ready: OnceLock<Option<GroupResult>>,
+}
+
+#[derive(Default)]
+struct GroupResult {
+    issues: Issues,
+    ignored: Vec<EventId>,
 }
 
 impl Group<'_> {
-    fn compute(&self) -> Option<Issues> {
-        let mut issues = Issues::default();
+    fn compute(&self) -> Option<GroupResult> {
+        let mut result = GroupResult::default();
+        let issues = &mut result.issues;
         let names = Names::default();
         let mut keys = self.keys.iter();
         issues.reserve(keys.len());
@@ -116,11 +123,10 @@ impl Group<'_> {
                     superseded: &self.takeovers.superseded,
                 },
             );
-            if matches!(
-                outcome,
-                apply::LocalOutcome::Integrity(_) | apply::LocalOutcome::Shared(_)
-            ) {
-                return None;
+            match outcome {
+                apply::LocalOutcome::Applied => {}
+                apply::LocalOutcome::Ignored => result.ignored.push(id),
+                apply::LocalOutcome::Integrity(_) | apply::LocalOutcome::Shared(_) => return None,
             }
             #[cfg(test)]
             if issues.len() >= 2
@@ -133,7 +139,7 @@ impl Group<'_> {
         if keys.next().is_some() {
             return None;
         }
-        Some(issues)
+        Some(result)
     }
 
     pub fn has_work(&self) -> bool {
@@ -144,7 +150,7 @@ impl Group<'_> {
         let _ = self.ready.get_or_init(|| self.compute());
     }
 
-    fn finish(self) -> Option<Issues> {
+    fn finish(self) -> Option<GroupResult> {
         self.apply();
         self.ready.into_inner()?
     }
@@ -337,7 +343,11 @@ fn partition(
     prepare(&jobs);
     let mut decoded = jobs
         .into_iter()
-        .map(|job| Some(job.finish()?.into_values()))
+        .map(|job| {
+            let result = job.finish()?;
+            st.unapplied.extend(result.ignored);
+            Some(result.issues.into_values())
+        })
         .collect::<Option<Vec<_>>>()?;
     st.issues.reserve(st.by_key.len());
     for &uid in st.by_key.values() {

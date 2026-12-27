@@ -175,6 +175,7 @@ pub(crate) struct AttemptFile {
 
 pub(crate) struct Loaded {
     pub(crate) journal: Journal,
+    pub(crate) attempt_error: Option<IoError>,
     pub(crate) whole: bool,
     pub(crate) segments: Vec<(
         Option<FileKey>,
@@ -186,6 +187,7 @@ pub(crate) struct Loaded {
 
 struct LoadedMeta {
     ignored_attempt_deps: BTreeSet<EventId>,
+    attempt_error: Option<IoError>,
     whole: bool,
     segments: Vec<(
         Option<FileKey>,
@@ -204,6 +206,7 @@ pub(crate) fn load_listed(
     let meta = load_listed_into(ws, segments, summed, ws.attempt_reads, &mut journal)?;
     Ok(Loaded {
         journal,
+        attempt_error: meta.attempt_error,
         whole: meta.whole,
         segments: meta.segments,
         attempts: meta.attempts,
@@ -237,6 +240,7 @@ fn load_listed_into(
     });
     window::read(journal, ws.settings.prepare_workers, files)?;
     let mut attempts = Vec::new();
+    let mut attempt_error = None;
     let listing = claim_files_afresh(ws)?;
     ahead::visit(ws, &listing.0, |path, bytes| {
         let origin = path.display().to_string();
@@ -261,7 +265,8 @@ fn load_listed_into(
             Err(e) if e.kind() == io::ErrorKind::OutOfMemory || reads == AttemptReads::Strict => {
                 return Err(IoError::at(&e, path).into());
             }
-            Err(_) => {
+            Err(error) => {
+                attempt_error.get_or_insert_with(|| IoError::at(&error, path));
                 journal.report(unreadable_attempt(origin));
                 (None, None)
             }
@@ -276,6 +281,7 @@ fn load_listed_into(
     journal.settle();
     Ok(LoadedMeta {
         ignored_attempt_deps,
+        attempt_error,
         whole,
         segments: held,
         attempts,

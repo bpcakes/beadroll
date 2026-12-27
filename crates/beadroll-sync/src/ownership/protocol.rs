@@ -76,7 +76,11 @@ pub(super) trait Effects {
     type Retry;
     type Accepted;
 
-    fn is_accepted(&self, attempt: &Self::Attempt) -> Result<bool, Error>;
+    fn is_accepted(
+        &self,
+        attempt: &Self::Attempt,
+        merged: &Self::Merged<'_>,
+    ) -> Result<bool, Error>;
     fn is_empty(&self, swept: &Self::Swept) -> bool;
     fn changes_ownership(&self, change: &Self::Change<'_>) -> bool;
 
@@ -325,7 +329,7 @@ async fn settle<E: Effects>(
     known: &mut Known,
 ) -> Result<Settled<E>, Error> {
     if let Some(sent) = uncertain.as_ref()
-        && on.is_accepted(&sent.attempt)?
+        && on.is_accepted(&sent.attempt, merged)?
     {
         *known = Known::Accepted;
         on.note_accepted(lock, merged).await;

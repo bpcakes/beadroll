@@ -242,7 +242,7 @@ fn with_prime_blocks<T>(render: impl FnOnce(&[Block<'_>]) -> T) -> T {
     render(&blocks)
 }
 
-fn prime_error_abouts() -> [String; 5] {
+fn prime_error_abouts() -> [String; ErrorGroup::ALL.len()] {
     let specs: Vec<_> = Code::ALL.into_iter().map(Code::spec).collect();
     ErrorGroup::ALL.map(|group| {
         let mut members: Vec<_> = specs

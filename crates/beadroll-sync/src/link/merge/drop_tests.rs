@@ -146,7 +146,7 @@ fn dropping_a_locked_merge_defers_its_facts_until_unlocked() {
         let mut merged = link.merge_from(tip.as_ref(), deferred)?;
         merged.facts.drop_probe = Some(DropProbe::new(ws.dir.join("lock"), Arc::clone(&observed)));
         let _forks = std::mem::take(&mut merged.facts.forks);
-        let _confirmed = merged.confirmed();
+        let _confirmed = merged.confirmed()?;
         drop(merged);
         Ok(())
     })

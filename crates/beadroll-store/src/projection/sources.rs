@@ -4,6 +4,7 @@ use std::sync::Arc;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
+use beadroll_git::IoError;
 
 use super::file::Made;
 use super::kept;
@@ -16,13 +17,27 @@ use crate::workspace::Workspace;
 pub struct Sourced {
     projection: Projection,
     pub(super) sources: Option<Sources>,
+    attempt_error: Option<IoError>,
 }
 
 impl Sourced {
-    pub(super) fn new(projection: Projection, sources: Option<Sources>) -> Sourced {
+    pub(super) fn new(
+        projection: Projection,
+        sources: Option<Sources>,
+        attempt_error: Option<IoError>,
+    ) -> Sourced {
         Sourced {
             projection,
             sources,
+            attempt_error,
+        }
+    }
+
+    /// An unreadable attempt might conflict with an event that otherwise appears applied.
+    pub fn projection_for_confirmation(&self) -> Result<&Projection, IoError> {
+        match &self.attempt_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(&self.projection),
         }
     }
 

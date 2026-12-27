@@ -78,6 +78,31 @@ impl OnRecord {
         let attempts = files.iter().filter(|path| has_suffix(path, ".json"));
         Ok(attempts.filter_map(|path| file_id(path)).collect())
     }
+
+    fn accepted_here(&self, ws: &Workspace, receipt: &Path) -> Result<bool, Error> {
+        if is_there(&self.attempt(receipt))? {
+            return Ok(true);
+        }
+        // Receipts have no replica in their filename. Replacing replica.json must not
+        // turn an accepted command into a fresh one, even after sync removed its twin.
+        for dir in dir_entries(&ws.events_dir)? {
+            let Some(writer) = dir
+                .file_name()
+                .and_then(OsStr::to_str)
+                .and_then(ReplicaId::parse)
+            else {
+                continue;
+            };
+            let attempt = Self::of(ws, writer).attempt(receipt);
+            if is_there(&attempt)? {
+                return Err(Error::InvalidAcceptedAttempt(format!(
+                    "the matching attempt belongs to another machine identity ({})",
+                    attempt.display()
+                )));
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn is_there(path: &Path) -> Result<bool, Error> {
@@ -231,6 +256,7 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
 
 pub(crate) struct RecognizedRetry {
     pub(crate) id: EventId,
+    pub(crate) events: Vec<EventId>,
     accepted: PathBuf,
     attempt: PathBuf,
     obsolete: ReceiptFiles,
@@ -272,7 +298,7 @@ pub(crate) fn settle(
     for path in receipt_files(ws)? {
         match Receipt::read(actor, &path, signature, confirmed_pending)? {
             Receipt::Elsewhere => {}
-            Receipt::Same if is_there(&on_record.attempt(&path))? => repeated.push(path),
+            Receipt::Same if on_record.accepted_here(ws, &path)? => repeated.push(path),
             Receipt::Same | Receipt::Other => others.push(path),
         }
     }
@@ -282,6 +308,7 @@ pub(crate) fn settle(
         .collect();
     let mut gap = None;
     let mut placed = Vec::new();
+    let mut last_events = Vec::new();
     // A command that repeats no accepted one is new, whatever came last.
     if !repeated.is_empty() || recognized.is_some() {
         let mut journal = deferred.hold_any(Journal::new());
@@ -299,10 +326,12 @@ pub(crate) fn settle(
         );
         placed = order.repeated(repeated, recognized, |path| file_id(path))?;
         gap = order.gap;
+        last_events = order.last_events;
     }
     match judge(placed, others) {
         Judged::Recognized { accepted, obsolete } => Ok(Settlement::Accepted(RecognizedRetry {
             id: file_id(&accepted).ok_or_else(|| unordered(gap))?,
+            events: last_events,
             attempt: on_record.attempt(&accepted),
             accepted,
             obsolete: ReceiptFiles(obsolete),

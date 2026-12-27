@@ -2,7 +2,7 @@
 
 use beadroll_core::code::Code;
 use beadroll_store::encode_events;
-use beadroll_test_support::{Sandbox, built_bead};
+use beadroll_test_support::{Sandbox, built_bead, json};
 
 use super::order::Since;
 use super::{
@@ -32,6 +32,39 @@ fn a_cycle_in_the_only_attempt_keeps_its_receipt_unresolved() {
     let attempt = encode_events([first.json(), second.json()]).unwrap();
     std::fs::write(&store.release.0, attempt).unwrap();
     assert_unresolved(&store, "the second event depends on itself");
+}
+
+#[test]
+fn a_cycle_between_commands_cannot_make_an_unrelated_attempt_last() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "interleaved-commands", "");
+    let (other, _) = command_request("another-thread", "comment");
+    let [end_claim, bridge, end_release] = [20, 21, 22].map(beadroll_test_support::events::id);
+    let batch = |start, op, end, dependency: &str| {
+        let first = by(&store.actor, start, op, &[]);
+        let second = by(&store.actor, end, op, &[dependency]);
+        encode_events([first.json(), second.json()]).unwrap()
+    };
+    std::fs::write(&store.claim.0, batch(CLAIMED, "claim", &end_claim, BETWEEN)).unwrap();
+    std::fs::write(
+        &store.release.0,
+        batch(RELEASED, "release", &end_release, &bridge),
+    )
+    .unwrap();
+    let ours = by(&store.actor, BETWEEN, "comment", &[CLAIMED]);
+    let theirs = by(&other, &bridge, "comment", &[RELEASED]);
+    store.between(&encode_events([ours.json(), theirs.json()]).unwrap());
+
+    assert_unresolved(&store, "the release may predate the claim and comment");
+    assert_eq!(
+        store.repeat(&store.claim.2).err().unwrap().code(),
+        Code::Unresolved
+    );
+    assert_eq!(store.receipts(), (true, true));
+
+    let later = by(&store.actor, RELEASED, "release", &[&end_claim]);
+    std::fs::write(&store.release.0, encode_events([later.json()]).unwrap()).unwrap();
+    recognize(&store.ws, &store.actor, &store.release.2);
 }
 
 #[test]
@@ -89,6 +122,36 @@ fn on_another_replica(store: &Unanswered, events: &[u8]) {
     let folder = store.ws.events_dir.join("aaaa0000");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("000001.jsonl"), events).unwrap();
+}
+
+#[test]
+fn a_partial_dependency_list_cannot_supersede_a_receipt() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "partial-causes", "");
+    std::fs::remove_file(&store.claim.1).unwrap();
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    let invalid = by(&store.actor, BETWEEN, "comment", &[])
+        .without("op")
+        .with("deps", json!([RELEASED, null]));
+    store.between(&encode_events([invalid.json()]).unwrap());
+    assert_unresolved(&store, "a damaged command may have come before the release");
+}
+
+#[test]
+fn a_misplaced_invalid_placeholder_cannot_order_two_attempts() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "misplaced-causes", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    std::fs::write(&store.claim.0, made(CLAIMED, "claim", &[BETWEEN])).unwrap();
+    let (other, _) = command_request("another-thread", "comment");
+    let invalid = by(&other, BETWEEN, "comment", &[]).with("deps", json!([RELEASED, null]));
+    on_another_replica(&store, &encode_events([invalid.json()]).unwrap());
+    assert_unresolved(&store, "the only dependency crosses a damaged record");
+    assert_eq!(
+        store.repeat(&store.claim.2).err().unwrap().code(),
+        Code::Unresolved
+    );
+    assert_eq!(store.receipts(), (true, true));
 }
 
 #[test]

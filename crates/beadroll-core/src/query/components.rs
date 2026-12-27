@@ -1,6 +1,8 @@
 const UNVISITED: usize = usize::MAX;
 
-pub(crate) fn visit_components(count: usize, adj: &[Vec<usize>], mut visit: impl FnMut(&[usize])) {
+/// Visits the strongly connected components of a dependency graph, dependencies first.
+/// Nodes are numbered from zero to `count - 1`. Edges outside that range are ignored.
+pub fn visit_components(count: usize, adj: &[Vec<usize>], mut visit: impl FnMut(&[usize])) {
     let mut index = vec![UNVISITED; count];
     let mut low = vec![UNVISITED; count];
     let mut on_stack = vec![false; count];

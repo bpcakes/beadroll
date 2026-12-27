@@ -89,6 +89,7 @@ pub(crate) fn same(a: &State, b: &State) -> bool {
         && a.pending == b.pending
         && a.placed_heads == b.placed_heads
         && a.orphans == b.orphans
+        && a.unapplied == b.unapplied
         && a.comment_count == b.comment_count
         && a.last_by_thread.iter().eq(b.last_by_thread.iter())
         && a.last_by_owner.iter().eq(b.last_by_owner.iter())

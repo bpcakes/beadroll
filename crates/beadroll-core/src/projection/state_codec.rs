@@ -94,7 +94,8 @@ pub(crate) fn write_state(
     }
     w.ids(st.pending.iter());
     w.ids(st.placed_heads.iter());
-    w.number(st.orphans);
+    w.ids(st.orphans.iter());
+    w.ids(st.unapplied.iter());
     w.number(st.comment_count);
     w.count(st.last_by_thread.len());
     for (thread, id) in &st.last_by_thread {
@@ -199,7 +200,8 @@ pub(crate) fn read_state(
     })?;
     st.pending = r.ids()?;
     st.placed_heads = r.ids()?;
-    st.orphans = r.number()?;
+    st.orphans = r.ids()?;
+    st.unapplied = r.ids()?.into_iter().collect();
     st.comment_count = r.number()?;
     for _ in 0..r.count()? {
         let thread = ThreadKey {

@@ -48,7 +48,8 @@ fn stem(path: &Path) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PendingCleanup {
     Immediate,
-    Deferred,
+    Sync,
+    Ownership,
 }
 
 struct Merging<'l, 'w, 'b, 'd> {
@@ -93,7 +94,7 @@ impl Link<'_> {
         baseline: &mut RenameBaseline,
         deferred: &'d Deferred,
     ) -> Result<Merged<'d>, MergeError<'d>> {
-        self.merge_internal(tip, baseline, PendingCleanup::Immediate, deferred)
+        self.merge_internal(tip, baseline, PendingCleanup::Sync, deferred)
     }
 
     pub(crate) fn merge_from<'d>(
@@ -102,7 +103,7 @@ impl Link<'_> {
         deferred: &'d Deferred,
     ) -> Result<Merged<'d>, Error> {
         let mut baseline = RenameBaseline::Skip;
-        self.merge_internal(tip, &mut baseline, PendingCleanup::Deferred, deferred)
+        self.merge_internal(tip, &mut baseline, PendingCleanup::Ownership, deferred)
             .map_err(|failed| failed.error)
     }
 
@@ -120,8 +121,11 @@ impl Link<'_> {
                 if merging.wrote || !merging.facts.matched.is_empty() {
                     failed.progress = MergeProgress::Merged;
                 }
-                for path in &merging.facts.confirmed_pending {
-                    let _ = beadroll_store::remove(path);
+                // Sync still needs damaged twins to report recovery on its next successful round.
+                if pending_cleanup == PendingCleanup::Ownership {
+                    for path in &merging.facts.confirmed_pending {
+                        let _ = beadroll_store::remove(path);
+                    }
                 }
                 return Err(failed);
             }
@@ -227,7 +231,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         let mut pulled = 0;
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
-            let listing = self.link.listing(tip)?;
+            let mut listing = self.link.listing(tip)?;
             check_journal_destinations(
                 self.link.ws,
                 listing
@@ -238,6 +242,14 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             if local.is_empty() && self.pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
+                // Pending files share an id across replicas. Check our copy before a foreign
+                // match can retire the only evidence of a conflicting writer.
+                if let Some(own) = own
+                    && !self.pending.is_empty()
+                {
+                    let prefix = format!("events/{own}/claims/");
+                    listing.sort_by_key(|entry| !entry.path.starts_with(prefix.as_bytes()));
+                }
                 for entry in listing {
                     let Ok(path) = String::from_utf8(entry.path) else {
                         continue;

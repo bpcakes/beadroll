@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::path::PathBuf;
 
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::op::{CONFIRMED, PROVISIONAL};
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, Endpoint, MetadataRead, PublicationState, SyncMeta, Workspace, ensure_replica_id, remove,
+    Actor, Endpoint, MetadataRead, PublicationState, SyncMeta, Workspace, ensure_replica_id,
 };
 
 use crate::NetworkMode;
@@ -80,7 +79,7 @@ pub fn preview_ownership(ws: &Workspace, named: Option<&OsStr>) -> Result<Option
         let result = with_lock_deferred(ws, |_, deferred| {
             let tip = link.fetch()?;
             let merged = link.merge_from(tip.as_ref(), deferred)?;
-            drop_confirmed_pending(&merged.facts.confirmed_pending)?;
+            merged.drop_confirmed_pending()?;
             note_fetched_for(ws, link.sync_meta(), named, &merged.facts.remote_counts);
             merged.state.release_for_replacement().ok_or_else(|| {
                 Error::Validation("missing projection after fetching claims".to_owned())
@@ -157,21 +156,6 @@ fn coordinate<T, E: From<Error>>(
         Done::Recognized(accepted) => Coordinated::Recognized(accepted),
     };
     Ok((answer, None))
-}
-
-fn drop_confirmed_pending(paths: &[PathBuf]) -> Result<(), Error> {
-    let mut first = None;
-    for path in paths {
-        if let Err(error) = remove(path)
-            && first.is_none()
-        {
-            first = Some(error.into());
-        }
-    }
-    match first {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
 }
 
 fn contended(link: &Link<'_>) -> Error {

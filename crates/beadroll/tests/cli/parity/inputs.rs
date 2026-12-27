@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use beadroll_core::code::{Code, RetryPolicy};
+use beadroll_core::code::Code;
 use beadroll_core::text::json_ascii_bytes;
 use beadroll_test_support::{Json, Machine, json_id, json_ids, parse_json};
 
@@ -243,7 +243,7 @@ pub(super) fn with_error_defaults(stderr: &str) -> String {
         return stderr.to_owned();
     };
     let spec = code.spec();
-    let retryable = if spec.retryability == RetryPolicy::Always {
+    let retryable = if spec.retryable_by_default() {
         "true"
     } else {
         "false"
