@@ -7,6 +7,7 @@
 
 use std::ops::ControlFlow;
 
+use beadroll_core::id::EventId;
 use beadroll_git::{Oid, PushOutcome};
 
 use crate::error::Error;
@@ -30,7 +31,7 @@ impl<R> From<Error> for Stopped<R> {
 /// What the receipts of earlier commands say of this one.
 pub(super) enum Settlement<E: Effects + ?Sized> {
     /// It ran before, and the remote accepted that attempt.
-    Accepted(E::Retry),
+    Accepted { id: EventId, retry: E::Retry },
     New {
         /// Receipts that this command makes obsolete once it succeeds.
         superseded: E::Receipts,
@@ -42,6 +43,8 @@ pub(super) enum Settlement<E: Effects + ?Sized> {
 enum Known {
     Nothing,
     Accepted,
+    /// A rejected standing fence can outlive the receipt that identified this attempt.
+    Recognized(EventId),
 }
 
 pub(super) enum Done<E: Effects + ?Sized> {
@@ -95,6 +98,7 @@ pub(super) trait Effects {
         &mut self,
         lock: &Self::Lock,
         merged: &Self::Merged<'_>,
+        recognized: Option<EventId>,
     ) -> Result<Settlement<Self>, Error>;
     /// Removes the pending files of attempts that the merge found accepted.
     async fn drop_accepted_pending(
@@ -204,7 +208,7 @@ enum Settled<E: Effects + ?Sized> {
 pub(super) async fn coordinate<E: Effects>(on: &mut E) -> Result<Done<E>, Stopped<E::Refusal>> {
     let mut known = Known::Nothing;
     match rounds(on, &mut known).await {
-        Err(Stopped::Failed(error)) if known == Known::Accepted => {
+        Err(Stopped::Failed(error)) if known != Known::Nothing => {
             Err(error.after_acceptance().into())
         }
         ended => ended,
@@ -332,9 +336,13 @@ async fn settle<E: Effects>(
             None => Round::Again,
         }));
     }
-    let superseded = match on.settle_receipts(lock, merged).await {
-        Ok(Settlement::Accepted(retry)) => {
-            *known = Known::Accepted;
+    let recognized = match *known {
+        Known::Recognized(id) => Some(id),
+        Known::Nothing | Known::Accepted => None,
+    };
+    let superseded = match on.settle_receipts(lock, merged, recognized).await {
+        Ok(Settlement::Accepted { id, retry }) => {
+            *known = Known::Recognized(id);
             on.note_accepted(lock, merged).await;
             on.drop_accepted_pending(lock, merged).await?;
             return Ok(Settled::Ended(match stands(on, lock, tip).await? {

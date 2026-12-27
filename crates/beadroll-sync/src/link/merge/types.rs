@@ -41,6 +41,7 @@ impl Merged<'_> {
             return Vec::new();
         };
         let state = sourced.state();
+        let all = sourced.projection().event_ids();
         // A bad copy at another path has its own diagnostic and need not affect the placed event.
         let ignored = state
             .integrity()
@@ -58,7 +59,7 @@ impl Merged<'_> {
             .filter(|events| {
                 events
                     .iter()
-                    .all(|id| state.contains_event(*id) && !blocked.contains(id))
+                    .all(|id| all.contains(id) && !blocked.contains(id))
             })
             .filter_map(|events| events.first().map(ToString::to_string))
             .collect()

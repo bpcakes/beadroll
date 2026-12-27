@@ -6,6 +6,8 @@ use beadroll_core::journal::{Event, SettledJournal};
 use beadroll_core::json::Value;
 use beadroll_core::order::causal_order;
 
+use crate::error::Error;
+
 /// Where an accepted attempt stands among all that its actor wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -48,9 +50,17 @@ impl Order {
         // The events of an attempt stand or fall together, even if a segment repeats one.
         let mut commands: BTreeMap<EventId, EventId> = BTreeMap::new();
         let named = replica.as_str();
-        let found = |record: &&Event| record.found_in() == named && record.replica() == named;
-        for record in journal.records().filter(found) {
+        for record in journal
+            .records()
+            .filter(|record| record.found_in() == named)
+        {
             let attempt = attempt_of(record);
+            if record.replica() != named {
+                if let Some(attempt) = attempt {
+                    read.insert(attempt, false);
+                }
+                continue;
+            }
             let by_actor = record.actor() == Some(actor);
             if let Some(attempt) = attempt {
                 // A pending filename says nothing about a sequenced event with the same id.
@@ -121,6 +131,30 @@ impl Order {
             unclear: &unclear | &unread,
             gap,
         }
+    }
+
+    /// Losing a receipt during backoff cannot turn an accepted retry into a new command.
+    pub(crate) fn repeated<N>(
+        &self,
+        receipts: Vec<N>,
+        recognized: Option<EventId>,
+        identify: impl Fn(&N) -> Option<EventId>,
+    ) -> Result<Vec<(N, Place)>, Error> {
+        if let Some(id) = recognized
+            && !receipts.iter().any(|receipt| identify(receipt) == Some(id))
+            && self.place(id) != Place::Followed
+        {
+            return Err(Error::InvalidAcceptedAttempt(format!(
+                "the receipt for accepted attempt {id} is missing or has changed"
+            )));
+        }
+        Ok(receipts
+            .into_iter()
+            .map(|receipt| {
+                let place = identify(&receipt).map_or(Place::Unknown, |id| self.place(id));
+                (receipt, place)
+            })
+            .collect())
     }
 
     /// The place of an attempt that a receipt says is the actor's.

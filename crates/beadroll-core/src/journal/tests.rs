@@ -209,6 +209,17 @@ fn a_staged_attempt_record_fits_in_the_space_of_its_parsed_line() {
 }
 
 #[test]
+fn an_unfamiliar_operation_still_identifies_its_attempt() {
+    let writer = crate::id::ReplicaId::from_u32(17);
+    let first = line(1, "future_op", None, "{}").replace("\"a\"", &format!("\"{writer}\""));
+    let batch = segment(&[" ", &first, &line(2, "init", None, "{}")]);
+    assert_eq!(attempt_identity(&batch), Some((writer, eid(1))));
+    assert!(read_attempt(&batch, "attempt", None).is_empty());
+    assert_eq!(attempt_identity(&segment(&["{", &first])), None);
+    assert_eq!(attempt_identity(&segment(&[&first, "{"])), None);
+}
+
+#[test]
 fn an_attempt_is_read_whole_or_not_at_all() {
     let good = segment(&[
         &line(1, "init", None, r#"{"prefix":"ex"}"#),

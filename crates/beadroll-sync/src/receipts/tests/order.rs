@@ -190,6 +190,7 @@ fn two_unordered_matching_receipts_keep_both_and_do_not_leak_for_a_later_command
         &actor,
         &signature,
         &[],
+        None,
         &Deferred::new(),
     ) else {
         panic!("unordered matching receipts for distinct issues must not guess");
@@ -213,6 +214,7 @@ fn two_unordered_matching_receipts_keep_both_and_do_not_leak_for_a_later_command
         &actor,
         &signature,
         &[],
+        None,
         &Deferred::new(),
     ) else {
         panic!("a later invocation must run anew once the delivered receipt is retired");
@@ -422,6 +424,7 @@ fn an_attempt_that_only_another_remote_accepted_does_not_count_as_written_since(
         &store.actor,
         release,
         &confirmed,
+        None,
         &Deferred::new(),
     );
     assert!(

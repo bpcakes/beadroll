@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::content::{Digest, Digester};
 use super::{Admitted, Journal, PreparedRecord, Problem};
 use crate::event::{Envelope, checked_attempt};
-use crate::id::EventId;
+use crate::id::{EventId, ReplicaId};
 use crate::journal::JournalOrder;
 use crate::json::{self, ParseError, Value};
 use crate::text::strip_bytes;
@@ -276,6 +276,22 @@ fn scan_unadmitted_attempt(data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<Legac
         }
     }
     out
+}
+
+/// The first record identifies a complete batch even when its operations are unfamiliar.
+/// A torn batch can still be recovered from another copy.
+pub fn attempt_identity(data: &[u8]) -> Option<(ReplicaId, EventId)> {
+    let mut identity = None;
+    for (_, line) in nonblank_lines(data) {
+        let event = json::deserialize::<Envelope>(line).ok()?;
+        if event.problem().is_some() {
+            return None;
+        }
+        if identity.is_none() {
+            identity = Some((ReplicaId::parse(event.replica.as_deref()?)?, event.id?));
+        }
+    }
+    identity
 }
 
 pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {

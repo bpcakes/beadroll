@@ -33,6 +33,7 @@ fn recognize(ws: &Workspace, actor: &Actor, signature: &str) -> RecognizedRetry 
         actor,
         signature,
         &[],
+        None,
         &Deferred::new(),
     )
     .expect("settle") else {
@@ -94,7 +95,15 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
     // Directory at the attempt path forces an OS read error with its path.
     std::fs::create_dir(&attempt).unwrap();
     let replica = writer_id(REPLICA);
-    let unread = settle(&ws, replica, &actor, &signature, &[], &Deferred::new());
+    let unread = settle(
+        &ws,
+        replica,
+        &actor,
+        &signature,
+        &[],
+        None,
+        &Deferred::new(),
+    );
     let Err(io_err) = unread else {
         panic!("unreadable attempt fails with IO");
     };
@@ -123,7 +132,15 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
         &bad_second_issue[..],
     ] {
         std::fs::write(&attempt, bad).unwrap();
-        let settled = settle(&ws, replica, &actor, &signature, &[], &Deferred::new());
+        let settled = settle(
+            &ws,
+            replica,
+            &actor,
+            &signature,
+            &[],
+            None,
+            &Deferred::new(),
+        );
         let finished = settled.and_then(|settled| match settled {
             Settlement::Accepted(recognized) => recognized.finish(),
             Settlement::New { .. } => panic!("{bad:?} says nothing against its acceptance"),
@@ -219,6 +236,31 @@ fn made(event: &str, op: &str, deps: &[&str]) -> Vec<u8> {
     encode_events([by(&actor, event, op, deps).json()]).unwrap()
 }
 
+#[test]
+fn a_recognized_attempt_needs_evidence_of_a_later_write_before_it_can_be_forgotten() {
+    let sandbox = Sandbox::new(built_bead());
+    let store = Unanswered::new(&sandbox, "receipt-lost-during-backoff", "");
+    std::fs::write(&store.release.0, made(RELEASED, "release", &[])).unwrap();
+    let retry = recognize(&store.ws, &store.actor, &store.release.2);
+    std::fs::remove_file(&store.release.1).unwrap();
+    let again = || {
+        settle(
+            &store.ws,
+            writer_id(REPLICA),
+            &store.actor,
+            &store.release.2,
+            &[],
+            Some(retry.id),
+            &Deferred::new(),
+        )
+    };
+    assert_eq!(again().err().unwrap().code(), Code::Unresolved);
+    store.between(&made(BETWEEN, "comment", &[]));
+    assert_eq!(again().err().unwrap().code(), Code::Unresolved);
+    store.between(&made(BETWEEN, "comment", &[RELEASED]));
+    assert!(matches!(again(), Ok(Settlement::New { .. })));
+}
+
 /// A release and a claim, both accepted and neither answered for.
 struct Unanswered {
     ws: Workspace,
@@ -256,6 +298,7 @@ impl Unanswered {
             &self.actor,
             signature,
             &[],
+            None,
             &Deferred::new(),
         )
     }

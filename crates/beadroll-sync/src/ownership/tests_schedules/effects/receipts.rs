@@ -8,7 +8,7 @@ use super::super::super::protocol::Settlement;
 use super::super::world::{ACTORS, Undone, World, replica};
 use super::{Merged, Retry, Simulated};
 use crate::error::Error;
-use crate::receipts::{Judged, Order, Place, judge};
+use crate::receipts::{Judged, Order, judge};
 
 impl Simulated {
     /// The receipts of this very command that was accepted before, and the others of its actor.
@@ -34,12 +34,7 @@ impl Simulated {
 
     /// Where each stands among all that the actor wrote, and whether anything happened that may
     /// leave that unknown.
-    fn places(
-        &self,
-        world: &mut World,
-        merged: &Merged,
-        repeated: Vec<EventId>,
-    ) -> (Vec<(EventId, Place)>, bool) {
+    fn order(&self, world: &mut World, merged: &Merged) -> (Order, bool) {
         let pending = &world.stores[self.store].pending;
         let elsewhere = pending.iter().filter(|id| !merged.accepted.contains(id));
         let elsewhere: BTreeSet<EventId> = elsewhere.copied().collect();
@@ -66,22 +61,29 @@ impl Simulated {
             &elsewhere,
         );
         let excused = garbled || disputed || world.unordered[self.actor];
-        let placed = repeated.into_iter().map(|id| (id, order.place(id)));
-        (placed.collect(), excused)
+        (order, excused)
     }
 
     pub(super) async fn judge_receipts(
         &mut self,
         merged: &Merged,
+        recognized: Option<EventId>,
     ) -> Result<Settlement<Self>, Error> {
         self.read("read receipts").await?;
         let mut world = self.shared.borrow_mut();
         let (repeated, others) = self.receipts_found(&mut world, merged);
-        let (repeated, excused) = match repeated.is_empty() {
-            true => (Vec::new(), false),
-            false => self.places(&mut world, merged, repeated),
-        };
+        let order =
+            (!repeated.is_empty() || recognized.is_some()).then(|| self.order(&mut world, merged));
         drop(world);
+        let (repeated, excused) = match order {
+            None => (Vec::new(), false),
+            Some((order, excused)) => {
+                let placed = order
+                    .repeated(repeated, recognized, |id| Some(*id))
+                    .map_err(|error| self.gives(error))?;
+                (placed, excused)
+            }
+        };
         let judged = match judge(repeated, others) {
             Judged::Recognized { accepted, .. } if self.undone(Undone::Recognize) => Judged::New {
                 superseded: vec![accepted],
@@ -94,9 +96,10 @@ impl Simulated {
             Judged::Unordered => self.known.get(),
         });
         match judged {
-            Judged::Recognized { accepted, obsolete } => {
-                Ok(Settlement::Accepted(Retry { accepted, obsolete }))
-            }
+            Judged::Recognized { accepted, obsolete } => Ok(Settlement::Accepted {
+                id: accepted,
+                retry: Retry { accepted, obsolete },
+            }),
             Judged::New { superseded } => Ok(Settlement::New { superseded }),
             Judged::Unordered => {
                 let error = Error::InvalidAcceptedAttempt("simulated".to_owned());

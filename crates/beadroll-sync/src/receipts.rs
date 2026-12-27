@@ -230,6 +230,7 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
 }
 
 pub(crate) struct RecognizedRetry {
+    pub(crate) id: EventId,
     accepted: PathBuf,
     attempt: PathBuf,
     obsolete: ReceiptFiles,
@@ -263,6 +264,7 @@ pub(crate) fn settle(
     actor: &Actor,
     signature: &str,
     confirmed_pending: &[PathBuf],
+    recognized: Option<EventId>,
     deferred: &Deferred,
 ) -> Result<Settlement, Error> {
     let on_record = OnRecord::of(ws, replica);
@@ -281,7 +283,7 @@ pub(crate) fn settle(
     let mut gap = None;
     let mut placed = Vec::new();
     // A command that repeats no accepted one is new, whatever came last.
-    if !repeated.is_empty() {
+    if !repeated.is_empty() || recognized.is_some() {
         let mut journal = deferred.hold_any(Journal::new());
         load_journal_strict_into(ws, &mut journal)?;
         let pending = pending_files(ws)?;
@@ -295,14 +297,12 @@ pub(crate) fn settle(
             &on_record.ids()?,
             &elsewhere.filter_map(|path| file_id(path)).collect(),
         );
-        placed.extend(repeated.into_iter().map(|path| {
-            let place = file_id(&path).map_or(Place::Unknown, |id| order.place(id));
-            (path, place)
-        }));
+        placed = order.repeated(repeated, recognized, |path| file_id(path))?;
         gap = order.gap;
     }
     match judge(placed, others) {
         Judged::Recognized { accepted, obsolete } => Ok(Settlement::Accepted(RecognizedRetry {
+            id: file_id(&accepted).ok_or_else(|| unordered(gap))?,
             attempt: on_record.attempt(&accepted),
             accepted,
             obsolete: ReceiptFiles(obsolete),

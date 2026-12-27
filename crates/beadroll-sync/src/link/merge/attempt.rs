@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_core::journal::read_attempt;
+use beadroll_core::journal::{attempt_identity, read_attempt};
 use beadroll_core::published::JournalEntryPath;
 use beadroll_git::Oid;
 use beadroll_store::{AttemptPayload, FileMode, read, write_atomic};
@@ -44,13 +44,13 @@ impl Merging<'_, '_, '_, '_> {
             Some(file) => pending_twin(&read(file)?, &theirs, entry, attempt_id, own),
             None => None,
         };
-        if let Some(Twin::Identical(events)) = twin {
+        if let Some(Twin::Identical) = twin {
             if local.get(path) != Some(sha) {
                 self.write_journal(path, &target, &theirs, Some(sha))?;
                 self.link.ws.forget_claims(&target);
             }
             self.retire_pending_twin(attempt_id, &target)?;
-            self.facts.matched.push(events);
+            self.facts.matched.extend(matched_events(&theirs));
             return Ok(false);
         }
         if let Some(twin) = &twin {
@@ -81,9 +81,9 @@ impl Merging<'_, '_, '_, '_> {
         };
         self.write_journal(path, &target, &theirs, Some(sha))?;
         self.link.ws.forget_claims(&target);
-        if let Some(Twin::Damaged(events)) = twin {
+        if let Some(Twin::Damaged) = twin {
             self.retire_pending_twin(attempt_id, &target)?;
-            self.facts.matched.push(events);
+            self.facts.matched.extend(matched_events(&theirs));
             return Ok(false);
         }
         Ok(new)
@@ -91,8 +91,8 @@ impl Merging<'_, '_, '_, '_> {
 }
 
 enum Twin {
-    Identical(Vec<EventId>),
-    Damaged(Vec<EventId>),
+    Identical,
+    Damaged,
     Different,
 }
 
@@ -105,33 +105,30 @@ fn pending_twin(
 ) -> Option<Twin> {
     let identical = ours == theirs;
     if !identical {
-        let pending = read_attempt(ours, "", None);
-        if !pending.is_empty() {
-            let writer = AttemptPayload::parse(&pending)
-                .ok()
-                .map(AttemptPayload::replica)
-                .or(own);
-            return (writer == Some(entry.replica)).then_some(Twin::Different);
+        if let Some((writer, _)) = attempt_identity(ours) {
+            return (writer == entry.replica).then_some(Twin::Different);
         }
         // Only a damaged pending file needs the machine identity to tell us its writer.
         if own != Some(entry.replica) {
             return None;
         }
     }
-    let events = read_attempt(theirs, "", None);
-    if AttemptPayload::parse(&events).ok()?.replica() != entry.replica {
-        return None;
-    }
-    let ids = events
-        .iter()
-        .map(|event| EventId::parse(event.get("id")?.as_str()?))
-        .collect::<Option<Vec<_>>>()?;
-    if *ids.first()? != EventId::parse(id)? {
+    if attempt_identity(theirs)? != (entry.replica, EventId::parse(id)?) {
         return None;
     }
     Some(if identical {
-        Twin::Identical(ids)
+        Twin::Identical
     } else {
-        Twin::Damaged(ids)
+        Twin::Damaged
     })
+}
+
+// An accepted file keeps its receipt even if this client cannot confirm its events.
+fn matched_events(data: &[u8]) -> Option<Vec<EventId>> {
+    let events = read_attempt(data, "", None);
+    AttemptPayload::parse(&events).ok()?;
+    events
+        .iter()
+        .map(|event| EventId::parse(event.get("id")?.as_str()?))
+        .collect()
 }

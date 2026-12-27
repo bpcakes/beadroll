@@ -247,8 +247,9 @@ impl Effects for Simulated {
         &mut self,
         _lock: &Lock,
         merged: &Self::Merged<'_>,
+        recognized: Option<EventId>,
     ) -> Result<Settlement<Self>, Error> {
-        self.judge_receipts(merged).await
+        self.judge_receipts(merged, recognized).await
     }
 
     async fn drop_accepted_pending(

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Gate, Invocation, Machine, Run, Sandbox, executable};
+use beadroll_test_support::{Gate, Invocation, Machine, Run, Sandbox, beside, executable};
 
 use crate::fixtures::{crash_after_confirm, crash_before_push, pending_receipts};
 
@@ -160,4 +160,31 @@ fn a_repeated_claim_whose_fence_fails_does_not_say_that_it_stands_after_a_takeov
     assert_accepted_before(&unheard, "UNRESOLVED");
     assert_accepted_before(&tracker.refused(), "REMOTE_REFUSED");
     tracker.again().run().assert_error_code("ALREADY_CLAIMED");
+}
+
+#[test]
+fn a_rejected_fence_cannot_turn_a_known_claim_into_a_second_claim_when_its_receipt_is_lost() {
+    let (sandbox, a) = crate::this_build_tracker("claim-next");
+    let first = a.create("only ready issue");
+    crash_after_confirm(a.cmd(["claim", "--next"]));
+    let [receipt]: [_; 1] = pending_receipts(&a).try_into().unwrap();
+    let b = crate::this_build(&sandbox, "other").synced();
+    let second = b.create("ready after the first claim");
+    crash_before_push(a.cmd(["claim", &second]).thread("t-2"));
+    let push = Gate::new(&sandbox, "before-fence");
+    let backoff = Gate::new(&sandbox, "after-rejection");
+    let faults = format!("{};{}", push.at("publish.before"), backoff.at("backoff"));
+    let retry = a.cmd(["claim", "--next", "--json"]).failpoints(&faults);
+    let (run, stopped) = beside(
+        || retry.run(),
+        |finished| {
+            push.meet(finished, || b.create("competing publication"))?;
+            backoff.meet(finished, || std::fs::write(&receipt, "{").unwrap())
+        },
+    );
+    assert!(stopped.is_some(), "{run:?}");
+    assert_accepted_before(&run, "UNRESOLVED");
+    assert!(a.show(&first).get("claim").is_some());
+    assert!(a.show(&second).get("claim").is_none());
+    assert_eq!(pending_receipts(&a).len(), 2);
 }

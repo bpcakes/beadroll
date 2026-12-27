@@ -2,7 +2,7 @@ use std::fs;
 
 use beadroll_test_support::PublishedPair;
 
-use crate::fixtures::{crash_after_push, crash_before_push, pending_attempts};
+use crate::fixtures::{crash_after_confirm, crash_after_push, crash_before_push, pending_attempts};
 
 fn check_unapplied_release(change: fn(&str) -> String) {
     for sync_first in [false, true] {
@@ -93,5 +93,120 @@ fn an_intact_pending_attempt_identifies_its_writer_independently_of_the_replica_
         assert!(pending.with_extension("command").exists());
         a.run_json(release).assert_ok();
         assert!(a.show(&key).get("claim").is_none());
+    }
+}
+
+#[test]
+fn an_accepted_attempt_with_an_unknown_operation_keeps_its_receipt() {
+    for sync_first in [false, true] {
+        let PublishedPair { sandbox, a, b, key } = PublishedPair::with_machines(
+            crate::sandbox(),
+            ["unknown-a", "unknown-b"],
+            "release target",
+            crate::this_build,
+        );
+        a.bead(["claim", &key]);
+        let uid = a.show(&key)["uid"].as_str().unwrap().to_owned();
+        let release = ["release", "--by-uid", &uid];
+        crash_before_push(a.cmd(release));
+        let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+        let original = fs::read_to_string(&pending).unwrap();
+        let id = pending.file_stem().unwrap().to_str().unwrap();
+        let extra = original
+            .replace(id, "01900000-0000-7000-8000-000000000001")
+            .replace("\"op\":\"release\"", "\"op\":\"future_op\"");
+        assert!(extra.contains("future_op"));
+        let batch = original + &extra;
+        fs::write(&pending, &batch).unwrap();
+        let folder = b.store().join("events").join(a.replica_id()).join("claims");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(pending.file_name().unwrap()), &batch).unwrap();
+        b.sync();
+        let before = sandbox.journal_tip();
+        if sync_first {
+            let sync = a.expect_json(["sync"]);
+            assert!(sync["confirmed"].as_array().unwrap().is_empty(), "{sync:?}");
+        }
+        for _ in 0..2 {
+            a.run_json(release).assert_error_code("UNRESOLVED");
+            assert!(pending.with_extension("command").exists());
+            assert!(a.show(&key).get("claim").is_some());
+            assert_eq!(sandbox.journal_tip(), before);
+        }
+    }
+}
+
+#[test]
+fn a_release_with_a_misplaced_second_event_cannot_answer_for_both_targets() {
+    let pair = PublishedPair::with_machines(
+        crate::sandbox(),
+        ["mixed-a", "mixed-b"],
+        "first",
+        crate::this_build,
+    );
+    let PublishedPair { a, b, key, .. } = pair;
+    let other = a.create("second");
+    a.bead(["claim", &key, &other]);
+    let release = ["release", &key, &other];
+    crash_before_push(a.cmd(release));
+    let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+    let original = fs::read_to_string(&pending).unwrap();
+    let (first, second) = original.split_once('\n').unwrap();
+    let writer = a.replica_id();
+    let foreign = if writer == "aaaa0001" {
+        "aaaa0002"
+    } else {
+        "aaaa0001"
+    };
+    let batch = format!("{first}\n{}", second.replace(&writer, foreign));
+    let folder = b.store().join("events").join(writer).join("claims");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(pending.file_name().unwrap()), batch).unwrap();
+    b.sync();
+    fs::remove_file(&pending).unwrap();
+    a.run_json(release).assert_error_code("UNRESOLVED");
+    assert!(pending.with_extension("command").exists());
+    assert!(a.show(&key).get("claim").is_none());
+    assert!(a.show(&other).get("claim").is_some());
+}
+
+#[test]
+fn a_truncated_second_record_can_be_recovered_from_the_published_batch() {
+    let (_sandbox, a) = crate::this_build_tracker("partial-batch");
+    let [one, two] = ["first", "second"].map(|title| a.create(title));
+    a.bead(["claim", &one, &two]);
+    let release = ["release", &one, &two];
+    crash_after_push(&a, &release);
+    let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+    let original = fs::read_to_string(&pending).unwrap();
+    let (first, rest) = original.split_once('\n').unwrap();
+    assert!(rest.starts_with('{'));
+    fs::write(&pending, format!("{first}\n{{")).unwrap();
+    a.run_json(release).assert_ok();
+    assert!(a.show(&one).get("claim").is_none());
+    assert!(a.show(&two).get("claim").is_none());
+}
+
+#[test]
+fn a_batch_is_confirmed_whether_or_not_sync_rebuilds_the_projection() {
+    for rebuild in [false, true] {
+        let (_sandbox, a) = crate::this_build_tracker("confirm-batch");
+        let [one, two] =
+            ["first", "second"].map(|title| a.create_with(title, &["--labels", "urgent"]));
+        crash_after_confirm(a.cmd(["update", &one, &two, "--claim", "--remove-label", "urgent"]));
+        let [pending]: [_; 1] = pending_attempts(&a).try_into().unwrap();
+        if rebuild {
+            fs::remove_file(a.store().join("projection")).unwrap();
+        }
+        let sync = a.expect_json(["sync"]);
+        let [confirmed] = sync["confirmed"].as_array().unwrap() else {
+            panic!("expected confirmation with rebuild={rebuild}, got {sync:?}");
+        };
+        assert_eq!(confirmed.as_str(), pending.file_stem().unwrap().to_str());
+        for key in [one, two] {
+            let shown = a.show(&key);
+            assert!(shown.get("claim").is_some());
+            assert!(shown.get("labels").is_none());
+        }
     }
 }

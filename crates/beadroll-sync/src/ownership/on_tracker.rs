@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 
-use beadroll_core::id::ReplicaId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::Object;
 use beadroll_core::projection::Projection;
 use beadroll_git::{ObjectKind, Oid, PushOutcome, object_id};
@@ -155,6 +155,7 @@ where
         &mut self,
         lock: &Held<'w>,
         merged: &Self::Merged<'_>,
+        recognized: Option<EventId>,
     ) -> Result<Settlement<Self>, Error> {
         let settled = receipts::settle(
             self.ws,
@@ -162,10 +163,14 @@ where
             self.actor,
             self.signature,
             &merged.facts.confirmed_pending,
+            recognized,
             &lock.deferred,
         )?;
         Ok(match settled {
-            receipts::Settlement::Accepted(retry) => Settlement::Accepted(retry),
+            receipts::Settlement::Accepted(retry) => Settlement::Accepted {
+                id: retry.id,
+                retry,
+            },
             receipts::Settlement::New { superseded } => Settlement::New { superseded },
         })
     }
