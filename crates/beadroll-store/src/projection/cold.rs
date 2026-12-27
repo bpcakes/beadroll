@@ -4,7 +4,7 @@ use std::thread;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::replay::Group;
 
-use super::{Held, Made, Now, Sources, TextsGeneration, kept, save};
+use super::{Held, Made, Now, Sourced, Sources, TextsGeneration, kept, save};
 use crate::journal::{ContentSums, load_listed};
 use crate::view::ViewError;
 use crate::workspace::Workspace;
@@ -42,7 +42,11 @@ pub(super) fn rebuild(ws: &Workspace, segments: &[PathBuf], build: &str) -> Resu
             &mut projection,
         );
     }
-    Ok(Now::Projection(Box::new(projection), sources))
+    Ok(Now::Projection(Box::new(Sourced::new(
+        projection,
+        sources,
+        loaded.attempt_error,
+    ))))
 }
 
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;

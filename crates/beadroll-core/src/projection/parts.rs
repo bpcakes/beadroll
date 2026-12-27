@@ -422,7 +422,12 @@ fn held(
     let applied = names(state).all(|id| knowledge.observed(id));
     let among = (ids.iter()).filter(|id| knowledge.events.contains_key(*id));
     let kept = among.count() == knowledge.events.len();
-    let mut named = lasts.values().chain(superseded).chain(&state.placed_heads);
+    let mut named = lasts
+        .values()
+        .chain(superseded)
+        .chain(&state.placed_heads)
+        .chain(state.orphans())
+        .chain(&state.unapplied);
     if applied && kept && named.all(|id| ids.binary_search(id).is_ok()) {
         Ok(())
     } else {

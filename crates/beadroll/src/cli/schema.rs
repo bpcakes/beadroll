@@ -222,7 +222,7 @@ pub(super) fn error_schema(code: Code) -> Value {
         .with("human_required", spec.human_required)
         .with("group", spec.group.label())
         .with("description", spec.description)
-        .with("recovery", spec.default_hint)
+        .with("recovery", spec.recovery())
         .into_value()
 }
 

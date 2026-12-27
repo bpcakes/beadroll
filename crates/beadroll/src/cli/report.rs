@@ -204,7 +204,7 @@ pub(crate) fn exit_code(failure: &Failure) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use beadroll_core::code::{Code, RetryPolicy};
+    use beadroll_core::code::Code;
     use beadroll_core::json::{self, Fields};
 
     use super::{exit_code, json_error, json_warning};
@@ -252,7 +252,7 @@ mod tests {
             assert_eq!(err.get("message").and_then(|v| v.as_str()), Some("boom"));
             assert_eq!(
                 err.get("retryable").and_then(|v| v.as_bool()),
-                Some(spec.retryability == RetryPolicy::Always),
+                Some(spec.retryable_by_default()),
                 "{code}"
             );
             assert_eq!(
@@ -385,6 +385,53 @@ mod tests {
 
         assert_eq!(exit_code(&Failure::from(beadroll_store::Error::Timeout)), 1);
         assert_eq!(exit_code(&Failure::new(Code::Usage, "bad flag")), 2);
+    }
+
+    #[test]
+    fn a_failure_after_acceptance_says_so_and_keeps_its_code_path_and_hint() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/store/\xff"));
+        let eio = beadroll_git::IoError::at(&std::io::Error::from_raw_os_error(5), path);
+        let eio = beadroll_sync::Error::Store(beadroll_store::Error::Io(eio));
+        let failed = Failure::from(beadroll_sync::Error::AfterAcceptance(Box::new(eio)));
+        assert_eq!(failed.code, Code::Io);
+        assert!(!failed.is_retryable());
+        let raw = failed.raw.as_deref().expect("the path as it is");
+        assert!(raw.starts_with(b"the remote has accepted this command, but"));
+        assert!(raw.ends_with(b": /store/\xff"));
+        assert!(failed.message.starts_with("the remote has accepted"));
+        let hint = failed.hint().expect("a hint");
+        assert!(hint.starts_with("check path permissions"), "{hint}");
+        assert!(!hint.contains("retry"), "{hint}");
+        assert!(hint.contains("`bead claims`"), "{hint}");
+
+        let after = |error| Failure::from(beadroll_sync::Error::AfterAcceptance(Box::new(error)));
+        for failed in [
+            after(beadroll_sync::Error::RemoteUnreachable("offline".into())),
+            after(beadroll_sync::Error::SyncConflict("moving".into())),
+            after(beadroll_sync::Error::SyncRepoDamaged("broken".into())),
+        ] {
+            assert!(!failed.is_retryable(), "{failed:?}");
+            let hint = failed.hint().expect("a hint");
+            assert!(!hint.contains("retry"), "{hint}");
+            assert!(hint.ends_with("only if it should be done again"), "{hint}");
+        }
+        let damaged = beadroll_sync::Error::SyncRepoDamaged("broken".into());
+        let hint = Code::SyncRepoDamaged.spec().default_hint;
+        assert_eq!(
+            Failure::from(damaged).hint(),
+            Some(hint),
+            "text shows it too"
+        );
+        // Here this means to run `bead sync`, not the command.
+        let unresolved = after(beadroll_sync::Error::Unresolved("a push".into()));
+        assert!(unresolved.is_retryable());
+        assert!(
+            unresolved
+                .hint()
+                .expect("a hint")
+                .starts_with("run `bead sync`")
+        );
     }
 
     #[test]

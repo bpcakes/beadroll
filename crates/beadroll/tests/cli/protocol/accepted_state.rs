@@ -52,6 +52,47 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
 }
 
 #[test]
+fn an_incomplete_publication_cannot_cost_a_damaged_batch_its_receipt() {
+    for sync_first in [false, true] {
+        let (sandbox, a) = crate::this_build_tracker("incomplete-a");
+        let b = crate::this_build(&sandbox, "incomplete-b");
+        let keys = ["first", "second"].map(|title| a.create(title));
+        a.bead(["claim", &keys[0], &keys[1]]);
+        b.sync();
+        let release = ["release", &keys[0], &keys[1]];
+        crate::fixtures::crash_before_push(a.cmd(release));
+        let [pending]: [_; 1] = crate::fixtures::pending_attempts(&a).try_into().unwrap();
+        let original = read_text(&pending);
+        let (first, last) = original.split_once('\n').unwrap();
+        let tail = if sync_first {
+            last.replacen("\"deps\":[", "\"deps\":[null,", 1)
+        } else {
+            "{".to_owned()
+        };
+        assert_ne!(last, tail);
+        let dir = b.store().join("events").join(a.replica_id()).join("claims");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(pending.file_name().unwrap()),
+            format!("{first}\n{tail}"),
+        )
+        .unwrap();
+        std::fs::write(&pending, "{").unwrap();
+        b.sync();
+        let tip = sandbox.journal_tip();
+        if sync_first {
+            assert_eq!(a.expect_json(["sync"])["confirmed"], json!([]));
+        }
+        for _ in 0..2 {
+            a.run_json(release).assert_error_code("UNRESOLVED");
+            assert!(pending.with_extension("command").exists());
+            assert_eq!(sandbox.journal_tip(), tip);
+            assert!(keys.iter().all(|key| a.show(key).get("claim").is_some()));
+        }
+    }
+}
+
+#[test]
 fn malformed_attempt_is_inert_as_a_whole() {
     let (_sandbox, a) = crate::tracker("q01-malformed");
     let key = a.create("survivor");

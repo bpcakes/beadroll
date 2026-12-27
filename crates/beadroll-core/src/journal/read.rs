@@ -5,11 +5,13 @@ pub use prepared::{PreparedSegment, SegmentParser, SegmentReader};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::content::{Digest, Digester};
+use super::event::is_current_format;
 use super::{Admitted, Journal, PreparedRecord, Problem};
 use crate::event::{Envelope, checked_attempt};
-use crate::id::EventId;
+use crate::id::{EventId, ReplicaId};
 use crate::journal::JournalOrder;
 use crate::json::{self, ParseError, Value};
+use crate::op::OpName;
 use crate::text::strip_bytes;
 
 fn loads_line(line: &[u8]) -> Result<Value, ParseError> {
@@ -276,6 +278,44 @@ fn scan_unadmitted_attempt(data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<Legac
         }
     }
     out
+}
+
+fn attempt_record(line: &[u8]) -> Option<Envelope> {
+    let event = json::deserialize::<Envelope>(line).ok()?;
+    event.problem().is_none().then_some(event)
+}
+
+/// The first record identifies a complete batch even when its operations are unfamiliar.
+/// A torn batch can still be recovered from another copy.
+pub fn attempt_identity(data: &[u8]) -> Option<(ReplicaId, EventId)> {
+    let mut identity = None;
+    for (_, line) in nonblank_lines(data) {
+        let event = attempt_record(line)?;
+        if identity.is_none() {
+            identity = Some((ReplicaId::parse(event.replica.as_deref()?)?, event.id?));
+        }
+    }
+    identity
+}
+
+/// A pending copy can establish a fork only if its records agree on a writer and
+/// none of the payloads we understand are damaged.
+pub fn pending_attempt_writer(data: &[u8]) -> Option<ReplicaId> {
+    let mut writer = None;
+    for (_, line) in nonblank_lines(data) {
+        let event = attempt_record(line)?;
+        let replica = ReplicaId::parse(event.replica.as_deref()?)?;
+        if *writer.get_or_insert(replica) != replica {
+            return None;
+        }
+        if event.v.as_ref().is_none_or(is_current_format)
+            && OpName::from_name(event.op.as_deref()?).is_some()
+            && event.payload_problem().is_some()
+        {
+            return None;
+        }
+    }
+    writer
 }
 
 pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {

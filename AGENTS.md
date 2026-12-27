@@ -70,6 +70,8 @@ and apply them once upgraded.
   - `<ws>/pending/<id>.json` and `<id>.command`: pending attempt and command receipt. Receipts sign
     `{"actor": …, "args": …, "request": …}` with sorted keys, ASCII escapes, spaced separators, and
     no trailing newline (`parity::receipts` pins the bytes).
+    A receipt answers for a repeated command only if the journal of the replica has nothing else by
+    its actor that came after its attempt, or that may have.
   - `.beadroll.json` (in checkout): `indent=1` + `"\n"`, ASCII-escaped, preserving existing key
     order.
   - Disposable caches (`<ws>/projection`, `<ws>/projection-texts`, `<ws>/history`,
@@ -223,9 +225,9 @@ disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warn
   `BEAD_FAILPOINTS` (fault specs; `ownership.before-publish=exit(98)` and
   `ownership.after-publish-ok=exit(99)` for crash tests), `BEAD_SWEEP=full` / `BEAD_SWEEP_GC=1` /
   `BEAD_SWEEP_CONCURRENT=1` (744-schedule ownership sweep variants), `BEAD_SCHEDULES` (how many
-  generated board exchanges `board_sync::tests_schedules` runs), `RT_HOME` (`roundtrip.py`
-  scratch store), and `BEAD_TEST_REMOTE` / `BEAD_DRIVE_*` / `BEAD_EXPECT_VERSION` (`infra/`
-  drivers; see each script's docstring).
+  schedules `board_sync::tests_schedules` and `ownership::tests_schedules` each generate),
+  `RT_HOME` (`roundtrip.py` scratch store), and `BEAD_TEST_REMOTE` / `BEAD_DRIVE_*` /
+  `BEAD_EXPECT_VERSION` (`infra/` drivers; see each script's docstring).
 - Commit messages state what changed in behavior, in prose.
 
 ## Releasing

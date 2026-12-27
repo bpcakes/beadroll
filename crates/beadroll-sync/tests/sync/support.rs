@@ -5,10 +5,7 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, Endpoint, Workspace, glob_ending, pending_files, read_attempt};
-use beadroll_sync::{
-    Error, Link, Mode, NetworkMode, Synced, Tx, coordinated_for_answer, synchronise,
-    unpublished_count,
-};
+use beadroll_sync::{Error, Link, Mode, NetworkMode, Synced, Tx, synchronise, unpublished_count};
 use beadroll_test_support::events::{claim_data, titled};
 use beadroll_test_support::store::receipt_signature;
 pub(crate) use beadroll_test_support::store::{actor, command_signature, settings, workspace};
@@ -95,7 +92,8 @@ pub(crate) fn coordinated_at(
     signature: &str,
     build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, Error>,
 ) -> Result<Mode, Error> {
-    let done = coordinated_for_answer(ws, actor, NetworkMode::Online, remote, signature, build)?;
+    let done =
+        beadroll_sync::coordinated(ws, actor, NetworkMode::Online, remote, signature, build)?;
     let mode = done.mode();
     if let Some(accepted) = done.into_accepted() {
         accepted.retire()?;

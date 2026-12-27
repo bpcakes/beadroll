@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_store::{Workspace, claim_files, read_attempt};
-use beadroll_sync::{Error, NetworkMode, Synced, Tx, locked};
+use beadroll_store::{Endpoint, Workspace, claim_files, read_attempt};
+use beadroll_sync::{
+    Error, ExchangeOutcome, NetworkMode, SyncFailureKind, Synced, Tx, locked, publish_exchange_to,
+    synchronise_into, unpublished_count,
+};
 use beadroll_test_support::{Machine, Sandbox, git, sync_in_order};
 
 use super::damage_tip;
@@ -131,6 +134,93 @@ fn pending_twin(store: &Path, accepted: &Path) -> PathBuf {
     let twin = pending.join(accepted.file_name().unwrap());
     std::fs::copy(accepted, &twin).unwrap();
     twin
+}
+
+#[test]
+fn a_cleanup_failure_keeps_every_unreported_damaged_twin_for_the_next_sync() {
+    for failed in [0, 1] {
+        let sandbox = sandbox();
+        let (a, _, key) = shared_issue(&sandbox, "pending reports");
+        a.bead(["claim", &key]);
+        a.bead(["release", &key]);
+        a.bead(["create", "local edit", "--offline"]);
+        let gate = Gate::new(&sandbox, "cleanup");
+        let faults = gate.at("publish.before");
+        let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+        let mut twins = Vec::new();
+        for accepted in claim_files(&ws).unwrap().iter() {
+            let twin = pending_twin(&ws.dir, accepted);
+            std::fs::write(&twin, "{").unwrap();
+            twins.push(twin);
+        }
+        twins.sort();
+        assert_eq!(twins.len(), 2);
+        let blocked = &twins[failed];
+        let endpoint = Endpoint::at(sandbox.origin()).unwrap();
+        let (result, met) = alongside(
+            || synchronise_into(&ws, &endpoint),
+            |done| {
+                gate.meet(done, || {
+                    std::fs::remove_file(blocked).unwrap();
+                    std::fs::create_dir(blocked).unwrap();
+                })
+            },
+        );
+        met.expect("reached publication");
+        let error = result
+            .outcome
+            .expect_err("cleanup must report the unlink error");
+        assert!(
+            error.to_string().contains(&blocked.display().to_string()),
+            "{error}"
+        );
+        std::fs::remove_dir(blocked).unwrap();
+        std::fs::write(blocked, "{").unwrap();
+        assert_eq!(result.failure_kind, SyncFailureKind::AfterPublish);
+        assert_eq!(unpublished_count(&ws).unwrap(), Some(0.into()));
+        assert_eq!(std::fs::read(&twins[1 - failed]).unwrap(), b"{");
+        let ids: Vec<_> = twins
+            .iter()
+            .map(|p| p.file_stem().unwrap().to_str().unwrap())
+            .collect();
+        let retry = workspace(&a, sandbox.origin(), &[]);
+        assert_eq!(sync_at(&retry, sandbox.origin()).unwrap().confirmed, ids);
+        assert!(
+            sync_at(&retry, sandbox.origin())
+                .unwrap()
+                .confirmed
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_local_cleanup_failure_does_not_make_an_automatic_push_unpublished() {
+    let sandbox = sandbox();
+    let (a, b, key) = shared_issue(&sandbox, "automatic publication");
+    a.bead(["claim", &key]);
+    let offline = a.create_with("local edit", &["--offline"]);
+    let gate = Gate::new(&sandbox, "automatic");
+    let faults = gate.at("publish.before");
+    let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let twin = pending_twin(&ws.dir, &claim_files(&ws).unwrap()[0]);
+    std::fs::write(&twin, "{").unwrap();
+    let endpoint = Endpoint::at(sandbox.origin()).unwrap();
+    let (result, met) = alongside(
+        || publish_exchange_to(&ws, &endpoint),
+        |done| {
+            gate.meet(done, || {
+                std::fs::remove_file(&twin).unwrap();
+                std::fs::create_dir(&twin).unwrap();
+            })
+        },
+    );
+    met.expect("reached publication");
+    std::fs::remove_dir(&twin).unwrap();
+    b.sync();
+    assert_eq!(text(&b.show(&offline)["title"]), "local edit");
+    assert_eq!(result, ExchangeOutcome::Synchronized);
+    assert_eq!(unpublished_count(&ws).unwrap(), Some(0.into()));
 }
 
 #[test]

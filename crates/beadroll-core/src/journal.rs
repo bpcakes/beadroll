@@ -28,8 +28,9 @@ pub use event::Event;
 pub(crate) use event::Rest;
 pub use read::{
     AttemptEnvelopes, AttemptLine, LegacyDigester, LegacyRecordKind, LegacyRecordMatch,
-    PreparedSegment, SegmentParser, SegmentReader, attempt_envelopes, classify_attempt_line,
-    is_retained_segment_line, read_attempt, read_segment,
+    PreparedSegment, SegmentParser, SegmentReader, attempt_envelopes, attempt_identity,
+    classify_attempt_line, is_retained_segment_line, pending_attempt_writer, read_attempt,
+    read_segment,
 };
 pub use settled::SettledJournal;
 

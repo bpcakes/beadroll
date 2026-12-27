@@ -71,8 +71,8 @@ static TAKEN: LazyLock<Rest> = LazyLock::new(|| Rest {
     counter: 0,
 });
 
-fn same_int(value: &Value, n: i64) -> bool {
-    IntegerField::read(value).is_some_and(|value| value == IntegerField::from(n))
+pub(super) fn is_current_format(value: &Value) -> bool {
+    IntegerField::read(value).is_some_and(|value| value == IntegerField::from(FORMAT))
 }
 
 impl Rest {
@@ -221,7 +221,7 @@ fn future_format(envelope: &mut Envelope) -> Option<PendingTrouble> {
     envelope
         .v
         .take()
-        .filter(|v| !same_int(v, FORMAT))
+        .filter(|v| !is_current_format(v))
         .map(PendingTrouble::FutureFormat)
 }
 
@@ -371,6 +371,16 @@ impl Event {
 
     pub fn origin(&self) -> &str {
         &self.rest().source.origin
+    }
+
+    /// The replica in whose journal this record was found, whichever one it names itself.
+    pub fn found_in(&self) -> &str {
+        &self.rest().source.replica
+    }
+
+    /// Why replay can place this record but cannot apply it.
+    pub fn flaw(&self) -> Option<&str> {
+        self.rest().flaw()
     }
 
     pub(crate) fn problem(&self) -> Option<&str> {

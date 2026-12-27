@@ -1,3 +1,4 @@
+mod attempt;
 mod bootstrap;
 mod types;
 
@@ -47,13 +48,16 @@ fn stem(path: &Path) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PendingCleanup {
     Immediate,
-    Deferred,
+    Sync,
+    Ownership,
 }
 
 struct Merging<'l, 'w, 'b, 'd> {
     link: &'l mut Link<'w>,
     baseline: &'b mut RenameBaseline,
     pending_cleanup: PendingCleanup,
+    /// The files that are pending, by the ids of their attempts, until they are settled.
+    pending: HashMap<String, PathBuf>,
     deferred: &'d Deferred,
     facts: DeferredOwned<'d, MergeFacts>,
     wrote: bool,
@@ -90,7 +94,7 @@ impl Link<'_> {
         baseline: &mut RenameBaseline,
         deferred: &'d Deferred,
     ) -> Result<Merged<'d>, MergeError<'d>> {
-        self.merge_internal(tip, baseline, PendingCleanup::Immediate, deferred)
+        self.merge_internal(tip, baseline, PendingCleanup::Sync, deferred)
     }
 
     pub(crate) fn merge_from<'d>(
@@ -99,7 +103,7 @@ impl Link<'_> {
         deferred: &'d Deferred,
     ) -> Result<Merged<'d>, Error> {
         let mut baseline = RenameBaseline::Skip;
-        self.merge_internal(tip, &mut baseline, PendingCleanup::Deferred, deferred)
+        self.merge_internal(tip, &mut baseline, PendingCleanup::Ownership, deferred)
             .map_err(|failed| failed.error)
     }
 
@@ -114,16 +118,19 @@ impl Link<'_> {
         let (state, pulled) = match merging.run(tip) {
             Ok(done) => done,
             Err(mut failed) => {
-                if merging.wrote || !merging.facts.confirmed.is_empty() {
+                if merging.wrote || !merging.facts.matched.is_empty() {
                     failed.progress = MergeProgress::Merged;
                 }
-                for path in &merging.facts.confirmed_pending {
-                    let _ = beadroll_store::remove(path);
+                // Sync still needs damaged twins to report recovery on its next successful round.
+                if pending_cleanup == PendingCleanup::Ownership {
+                    for path in &merging.facts.confirmed_pending {
+                        let _ = beadroll_store::remove(path);
+                    }
                 }
                 return Err(failed);
             }
         };
-        let progress = if merging.wrote || pulled > 0 || !merging.facts.confirmed.is_empty() {
+        let progress = if merging.wrote || pulled > 0 || !merging.facts.matched.is_empty() {
             MergeProgress::Merged
         } else {
             MergeProgress::Untouched
@@ -148,6 +155,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             link,
             baseline,
             pending_cleanup,
+            pending: HashMap::new(),
             deferred,
             facts: deferred.hold_owned(MergeFacts::default()),
             wrote: false,
@@ -183,12 +191,12 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             None
         };
         let own = replica_id(&self.link.ws.settings).map_err(|e| plain(e.into()))?;
-        let pending: HashMap<String, PathBuf> = pending_files(self.link.ws)
+        self.pending = pending_files(self.link.ws)
             .map_err(|e| plain(e.into()))?
             .into_iter()
             .map(|path| (stem(&path), path))
             .collect();
-        pulled += match self.merge_listing(tip, &pending, own) {
+        pulled += match self.merge_listing(tip, own) {
             Ok(merged) => merged,
             Err(error) => {
                 let unwritten = matches!(error, Error::SyncRepoDamaged(_))
@@ -219,16 +227,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         Ok((merged, pulled))
     }
 
-    fn merge_listing(
-        &mut self,
-        tip: Option<&Oid>,
-        pending: &HashMap<String, PathBuf>,
-        own: Option<ReplicaId>,
-    ) -> Result<i64, Error> {
+    fn merge_listing(&mut self, tip: Option<&Oid>, own: Option<ReplicaId>) -> Result<i64, Error> {
         let mut pulled = 0;
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
-            let listing = self.link.listing(tip)?;
+            let mut listing = self.link.listing(tip)?;
             check_journal_destinations(
                 self.link.ws,
                 listing
@@ -236,9 +239,17 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
                     .filter_map(JournalPath::canonical),
             )?;
-            if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
+            if local.is_empty() && self.pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
+                // Pending files share an id across replicas. Check our copy before a foreign
+                // match can retire the only evidence of a conflicting writer.
+                if let Some(own) = own
+                    && !self.pending.is_empty()
+                {
+                    let prefix = format!("events/{own}/claims/");
+                    listing.sort_by_key(|entry| !entry.path.starts_with(prefix.as_bytes()));
+                }
                 for entry in listing {
                     let Ok(path) = String::from_utf8(entry.path) else {
                         continue;
@@ -248,14 +259,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     };
                     match parsed.kind {
                         JournalOrder::Attempt => {
-                            if self.merge_attempt(
-                                tip,
-                                &path,
-                                parsed.file,
-                                &entry.oid,
-                                &local,
-                                pending,
-                            )? {
+                            if self.merge_attempt(tip, &path, &parsed, &entry.oid, &local, own)? {
                                 pulled += 1;
                             }
                         }
@@ -316,71 +320,6 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
     fn wrote(&mut self, path: &str, target: &Path, data: &[u8], blob: Option<&Oid>) {
         self.wrote = true;
         self.link.memo().wrote(path, target, data, blob);
-    }
-
-    fn retire_pending_twin(&mut self, pending_path: &Path, accepted: &Path) -> Result<(), Error> {
-        beadroll_store::flush_parent(accepted, &self.link.ws.settings.failpoints)?;
-        match self.pending_cleanup {
-            PendingCleanup::Immediate => beadroll_store::remove(pending_path)?,
-            PendingCleanup::Deferred => self
-                .facts
-                .confirmed_pending
-                .push(pending_path.to_path_buf()),
-        }
-        Ok(())
-    }
-
-    fn merge_attempt(
-        &mut self,
-        tip: &Oid,
-        path: &str,
-        file: &str,
-        sha: &Oid,
-        local: &BTreeMap<String, Oid>,
-        pending: &HashMap<String, PathBuf>,
-    ) -> Result<bool, Error> {
-        self.facts.remote_counts.insert(path.to_owned(), 1);
-        let attempt_id = file.strip_suffix(".json").unwrap_or(file).to_owned();
-        let target = self.link.ws.dir.join(path);
-        let ours_pending = pending.get(&attempt_id);
-        if local.get(path) == Some(sha) && ours_pending.is_none() {
-            return Ok(false);
-        }
-        let theirs = self.link.blob(tip, sha)?;
-        if let Some(pending_path) = ours_pending {
-            if read(pending_path)? != theirs {
-                if target.exists() && read(&target)? == theirs {
-                    self.retire_pending_twin(pending_path, &target)?;
-                    return Ok(false);
-                }
-                return Err(Error::AttemptFork(format!(
-                    "{path} on the remote is not the attempt this machine has pending under that \
-                     id: the machine identity is in use somewhere else"
-                )));
-            }
-            if local.get(path) != Some(sha) {
-                self.write_journal(path, &target, &theirs, Some(sha))?;
-                self.link.ws.forget_claims(&target);
-            }
-            self.retire_pending_twin(pending_path, &target)?;
-            self.facts.confirmed.push(attempt_id);
-            return Ok(false);
-        }
-        let new = if target.exists() {
-            write_atomic(
-                &fork_path(self.link, &target),
-                &read(&target)?,
-                FileMode::Private,
-                &self.link.ws.settings.failpoints,
-            )?;
-            self.facts.forks.push(path.to_owned());
-            false
-        } else {
-            true
-        };
-        self.write_journal(path, &target, &theirs, Some(sha))?;
-        self.link.ws.forget_claims(&target);
-        Ok(new)
     }
 
     fn merge_segment(

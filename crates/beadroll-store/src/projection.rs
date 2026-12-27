@@ -23,8 +23,8 @@ use sources::Sources;
 
 use crate::fs::{content_sum, read_keyed};
 use crate::journal::{
-    ContentSums, claim_files_afresh, claim_keys, folder_name, load_journal, load_listed,
-    read_accepted, segment_files, segments_for_read,
+    ContentSums, claim_files_afresh, claim_keys, folder_name, load_listed, read_accepted,
+    segment_files, segments_for_read,
 };
 use crate::layout;
 use crate::listing::{Keys, Stamp};
@@ -62,8 +62,8 @@ pub fn projection_hydrated(ws: &Workspace) -> Result<Sourced, ViewError> {
 
 fn sourced(ws: &Workspace, want: Want) -> Result<Sourced, ViewError> {
     match current(ws, want)? {
-        Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
-        Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
+        Now::Projection(sourced) => Ok(*sourced),
+        Now::State(_) => projection_replayed(ws),
     }
 }
 
@@ -72,7 +72,11 @@ pub fn projection_replayed(ws: &Workspace) -> Result<Sourced, ViewError> {
     let segments = segment_files(ws)?;
     let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
     let sources = Sources::read(ws, &segments, &loaded);
-    Ok(Sourced::new(project(loaded.journal)?, sources))
+    Ok(Sourced::new(
+        project(loaded.journal)?,
+        sources,
+        loaded.attempt_error,
+    ))
 }
 
 pub(crate) fn state(ws: &Workspace) -> Result<State, ViewError> {
@@ -107,14 +111,14 @@ enum Want {
 
 enum Now {
     State(Box<State>),
-    Projection(Box<Projection>, Option<Sources>),
+    Projection(Box<Sourced>),
 }
 
 impl Now {
     fn into_state(self) -> State {
         match self {
             Self::State(state) => *state,
-            Self::Projection(projection, _) => projection.into_state(),
+            Self::Projection(sourced) => sourced.into_projection().into_state(),
         }
     }
 }
@@ -127,7 +131,11 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
         let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
         return Ok(if matches!(want, Want::Projection | Want::Full) {
             let sources = Sources::read(ws, &segments, &loaded);
-            Now::Projection(Box::new(project(loaded.journal)?), sources)
+            Now::Projection(Box::new(Sourced::new(
+                project(loaded.journal)?,
+                sources,
+                loaded.attempt_error,
+            )))
         } else {
             Now::State(Box::new(replay(loaded.journal)?))
         });
@@ -199,7 +207,7 @@ fn from_stored(
     projection.let_go();
     Ok(
         (matches!(want, Want::Projection | Want::Outline) || read_all(ws, projection.state_mut()))
-            .then_some(Now::Projection(projection, sources)),
+            .then(|| Now::Projection(Box::new(Sourced::new(*projection, sources, None)))),
     )
 }
 
@@ -225,7 +233,9 @@ fn unchanged(
     }
     let seen = seen.into_iter().map(|held| (held.path, held.key)).collect();
     let sources = Sources::of(seen, listed.paths, listed.keys, listed.stamp);
-    Some(Now::Projection(Box::new(projection), sources))
+    Some(Now::Projection(Box::new(Sourced::new(
+        projection, sources, None,
+    ))))
 }
 
 fn kept_for(want: Want, tail: u64, size: u64) -> bool {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_core::code::{Code, RetryPolicy};
+use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::{Rename, State};
@@ -78,6 +78,43 @@ impl Failure {
             .with_hint(hint)
     }
 
+    /// The command was accepted, but whatever it did may have been undone since. To send it again
+    /// could then do it a second time, so that is only for whoever wants that.
+    fn after_acceptance(self) -> Failure {
+        const ACCEPTED: &str =
+            "the remote has accepted this command, but it could not be completed";
+        let spec = self.code.spec();
+        let is_sent_again = spec.retryable_by_default();
+        let first = match (self.hint(), self.code) {
+            (_, Code::SyncRepoDamaged) => {
+                "delete the sync.git directory (nothing in it is the sole copy)"
+            }
+            (Some(hint), _) => hint,
+            (None, Code::Io) => "check path permissions or sandbox write rules for the named path",
+            (None, _) if is_sent_again => "run `bead sync` once the remote answers",
+            (None, _) => spec.default_hint,
+        };
+        let hint = format!(
+            "{first}; then see with `bead claims` or `bead show` what stands now, and repeat this \
+             command only if it should be done again"
+        );
+        let raw = self.raw.as_ref().map(|raw| {
+            let context = format!("{ACCEPTED}: ").into_bytes();
+            [context, raw.clone()].concat()
+        });
+        let message = format!("{ACCEPTED}: {}", self.message);
+        let failure = Failure {
+            message,
+            raw,
+            ..self
+        }
+        .with_hint(hint);
+        match is_sent_again {
+            true => failure.with_retryable(Retryability::NotRetryable),
+            false => failure,
+        }
+    }
+
     pub(crate) fn with_details(mut self, details: Value) -> Failure {
         self.meta.get_or_insert_with(Default::default).details = Some(details);
         self
@@ -120,7 +157,7 @@ impl Failure {
         match self.retryable() {
             Some(Retryability::Retryable) => true,
             Some(Retryability::NotRetryable) => false,
-            None => self.code.spec().retryability == RetryPolicy::Always,
+            None => self.code.spec().retryable_by_default(),
         }
     }
 
@@ -269,6 +306,9 @@ impl From<beadroll_sync::Error> for Failure {
             beadroll_sync::Error::IoContext { context, source } => {
                 os_failure(Some(context), &source)
             }
+            beadroll_sync::Error::AfterAcceptance(source) => {
+                Failure::from(*source).after_acceptance()
+            }
             beadroll_sync::Error::WithHint { source, hint } => {
                 Failure::from(*source).with_hint(hint)
             }
@@ -283,6 +323,10 @@ impl From<beadroll_sync::Error> for Failure {
                         code: Code::Unresolved,
                         ..
                     } => Failure::unresolved(UnresolvedKind::PendingSync, error.to_string()),
+                    // It has been made again once already.
+                    beadroll_sync::Error::SyncRepoDamaged(_) => {
+                        Failure::new(code, error.to_string()).with_hint(code.spec().default_hint)
+                    }
                     _ => Failure::new(code, error.to_string()),
                 }
             }

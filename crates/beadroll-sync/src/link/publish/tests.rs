@@ -380,3 +380,15 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
     );
     assert_eq!(sandbox.journal_tip(), legacy_tip);
 }
+
+#[test]
+fn what_is_said_of_a_damaged_sync_repository_leaves_open_what_to_do_about_it() {
+    let sandbox = Sandbox::new(built_bead());
+    let ws = crate::testing::store(&sandbox, "damaged-repository");
+    let said = origin_link(&sandbox, &ws).damage("bad object").to_string();
+    assert!(said.contains("bad object"), "{said}");
+    assert!(
+        !said.contains("run the command") && !said.contains("retry"),
+        "{said}"
+    );
+}

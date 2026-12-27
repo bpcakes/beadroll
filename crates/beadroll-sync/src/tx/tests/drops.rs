@@ -8,7 +8,7 @@ use beadroll_test_support::events::{claim_data, text_field};
 use super::super::materialized::Materialized;
 use super::super::{Tx, locked, with_lock_deferred, writing};
 use super::{DropProbe, Fixture, append_waiting_event, comment};
-use crate::{Error, Mode, NetworkMode, coordinated_for_answer};
+use crate::{Accepted, Error, Mode, NetworkMode, coordinated};
 
 #[derive(Clone, Copy, Debug)]
 enum View {
@@ -30,7 +30,7 @@ impl Fixture {
     ) -> Result<Mode, Error> {
         match write {
             Write::Local => writing(&self.ws, &self.actor, |tx| body(tx, Mode::Local)),
-            Write::Coordinated => coordinated_for_answer(
+            Write::Coordinated => coordinated(
                 &self.ws,
                 &self.actor,
                 NetworkMode::Online,
@@ -41,7 +41,11 @@ impl Fixture {
                     body(tx, mode)
                 },
             )
-            .map(|done| done.mode()),
+            .and_then(|done| {
+                let mode = done.mode();
+                done.into_accepted().map_or(Ok(()), Accepted::retire)?;
+                Ok(mode)
+            }),
         }
     }
 }

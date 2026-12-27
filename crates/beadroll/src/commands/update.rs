@@ -190,10 +190,10 @@ fn load_after_state(
     verified: &mut VerifiedUpdate,
 ) -> Result<(Vec<IssueRef>, State, Option<Accepted>), Failure> {
     match written_targets {
-        WrittenTargets::Built(resolved) => {
+        WrittenTargets::Built(resolved, accepted) => {
             let after = IssueRef::from_uids(&resolved);
             let st = verified.state_for(ctx.ws, &resolved)?;
-            Ok((after, st, None))
+            Ok((after, st, accepted))
         }
         WrittenTargets::Recognized(accepted) => {
             let (after, st) = AnswerTargets::Recognized(accepted.events()).view(
@@ -248,7 +248,7 @@ fn publish_written(
         tracked: &wrote.tracked,
         check_disputed: Some((Field::Status, &wrote.status_changed)),
         hydrate: match &wrote.targets {
-            WrittenTargets::Built(resolved) => resolved,
+            WrittenTargets::Built(resolved, _) => resolved,
             WrittenTargets::Recognized(_) => &[],
         },
     };

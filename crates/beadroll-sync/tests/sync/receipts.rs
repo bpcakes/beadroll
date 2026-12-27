@@ -5,7 +5,7 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{glob_ending, pending_files};
 use beadroll_sync::{
-    Coordinated, Mode, coordinated_until_answered, coordinated_until_answered_with_state,
+    Coordinated, Mode, NetworkMode, coordinated as coordinated_by, coordinated_with_state,
 };
 use beadroll_test_support::events::claim_data;
 use beadroll_test_support::{Sandbox, skipped_as_root};
@@ -23,9 +23,14 @@ fn a_remote_confirmation_and_its_retry_both_require_a_fresh_answer_view() {
     let LocalIssue { a, actor, key, ws } = local_issue(&sandbox, &[]);
     let signature = command_signature(&actor, "takeover");
     let run = |ws| {
-        coordinated_until_answered_with_state(ws, &actor, None, &signature, |tx, mode| {
-            claim(tx, mode, &key)
-        })
+        coordinated_with_state(
+            ws,
+            &actor,
+            NetworkMode::Online,
+            None,
+            &signature,
+            |tx, mode| claim(tx, mode, &key),
+        )
         .unwrap()
     };
     let (first, written) = run(&ws);
@@ -188,11 +193,18 @@ fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_r
     let pending = ws.dir.join("pending");
     let older = write_older_receipt(&ws, &actor);
 
-    let done = coordinated_until_answered(&ws, &actor, None, &signature, |tx, mode| {
-        let issue = tx.state()?.resolve(&key).expect("issue").uid();
-        let data = claim_data(mode.as_str(), 1);
-        tx.emit(OpName::Claim, Some(issue), data, None)
-    })
+    let done = coordinated_by(
+        &ws,
+        &actor,
+        NetworkMode::Online,
+        None,
+        &signature,
+        |tx, mode| {
+            let issue = tx.state()?.resolve(&key).expect("issue").uid();
+            let data = claim_data(mode.as_str(), 1);
+            tx.emit(OpName::Claim, Some(issue), data, None)
+        },
+    )
     .expect("lost-ack recovery returns accepted attempt");
 
     let Coordinated::Confirmed { answer, accepted } = done else {

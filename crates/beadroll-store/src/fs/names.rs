@@ -140,14 +140,14 @@ fn resolve_entry(
 pub(super) fn symlink_directory_error(path: &Path) -> Error {
     Error::io_message(format!(
         "cannot use {}: directories must be real directories, not symbolic links; remove or \
-         replace it and try again",
+         replace it",
         path.display()
     ))
 }
 
 pub(super) fn not_directory_error(path: &Path) -> Error {
     Error::io_message(format!(
-        "cannot use {}: expected a directory, not a file; move or remove it and try again",
+        "cannot use {}: expected a directory, not a file; move or remove it",
         path.display()
     ))
 }
@@ -271,8 +271,7 @@ fn read_dir_names(parent: &Path) -> Result<Option<DirNames>, Error> {
 
 fn case_conflict_error(parent: &Path, expected: &str, other: &str) -> Error {
     Error::io_message(format!(
-        "cannot use {}: {} already holds a case-conflicting entry {}; move or rename it and try \
-         again",
+        "cannot use {}: {} already holds a case-conflicting entry {}; move or rename it",
         parent.join(expected).display(),
         parent.display(),
         other
@@ -282,7 +281,7 @@ fn case_conflict_error(parent: &Path, expected: &str, other: &str) -> Error {
 fn alias_error(parent: &Path, expected: &str) -> Error {
     Error::io_message(format!(
         "cannot use {}: {} already holds an aliasing entry under another spelling; move or rename \
-         it and try again",
+         it",
         parent.join(expected).display(),
         parent.display()
     ))

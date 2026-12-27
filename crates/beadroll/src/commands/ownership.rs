@@ -10,10 +10,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::printed_text;
 use beadroll_store::view_after_write;
-use beadroll_sync::{
-    Coordinated, Mode, NetworkMode, coordinated_for_answer_with_state,
-    coordinated_until_answered_with_state,
-};
+use beadroll_sync::{Coordinated, Mode, NetworkMode, coordinated_with_state};
 
 pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, claim_payload, command_signature, expect_owner,
@@ -75,7 +72,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         takeover: None,
     };
     let signature = command_signature(ctx.actor, &own.asked, None);
-    let (done, written) = coordinated_for_answer_with_state(
+    let (done, written) = coordinated_with_state(
         ctx.ws,
         ctx.actor,
         own.network,
@@ -142,9 +139,10 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         takeover: Some(reason),
     };
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let (done, written) = coordinated_until_answered_with_state(
+    let (done, written) = coordinated_with_state(
         ctx.ws,
         ctx.actor,
+        NetworkMode::Online,
         args.remote.as_deref(),
         &signature,
         |tx, mode| {
@@ -231,7 +229,7 @@ fn taken_over(
 pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let (done, written) = coordinated_for_answer_with_state(
+    let (done, written) = coordinated_with_state(
         ctx.ws,
         ctx.actor,
         args.network,

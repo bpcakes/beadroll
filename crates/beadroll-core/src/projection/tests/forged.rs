@@ -199,6 +199,12 @@ fn an_index_naming_an_event_its_ids_lack_is_refused() {
     let mut forged = projection.clone();
     forged.superseded.insert(stale);
     assert!(refused(forged), "a claim superseded");
+    let mut forged = projection.clone();
+    forged.state_mut().orphans.push(stale);
+    assert!(refused(forged), "an orphan");
+    let mut forged = projection.clone();
+    forged.state_mut().unapplied.insert(stale);
+    assert!(refused(forged), "an ignored event");
     let (encoded, _) = projection.encode(0);
     assert!(Projection::decode(encoded).is_ok(), "as written");
 }

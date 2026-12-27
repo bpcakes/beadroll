@@ -154,6 +154,31 @@ fn claim_next_run_again_after_the_remote_accepted_it_answers_with_the_issue_it_t
     assert_human_retry(&a);
 }
 
+#[test]
+fn a_replacement_replica_cannot_spend_an_unanswered_claim_on_another_issue() {
+    for sync_first in [false, true] {
+        let sandbox = crate::sandbox();
+        let (a, _b) = two_machines(&sandbox, 3);
+        let signed = stopped_after_the_push(&a);
+        let before = sandbox.journal_tip();
+        let replica = a.home().join("replica.json");
+        let saved = std::fs::read(&replica).unwrap();
+        std::fs::remove_file(&replica).unwrap();
+        if sync_first {
+            a.sync();
+        }
+        for _ in 0..2 {
+            a.run_json(["claim", "--next"])
+                .assert_error_code("UNRESOLVED");
+            assert_eq!(signed_receipt(&a), signed);
+            assert_eq!(sandbox.journal_tip(), before);
+            assert_eq!(holder(&a, "ex-2"), None);
+        }
+        std::fs::write(&replica, saved).unwrap();
+        assert_human_retry(&a);
+    }
+}
+
 const BEFORE_THE_ANSWER: &str = "view.before-load-pending=exit(97)";
 
 fn stopped_before_the_answer(machine: &Machine, faults: &[&str]) {

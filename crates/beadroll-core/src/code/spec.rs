@@ -20,6 +20,7 @@ impl RetryPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ErrorGroup {
     Retryable,
+    Sync,
     Unresolved,
     Ownership,
     InputAndEnv,
@@ -27,8 +28,9 @@ pub enum ErrorGroup {
 }
 
 impl ErrorGroup {
-    pub const ALL: [ErrorGroup; 5] = [
+    pub const ALL: [ErrorGroup; 6] = [
         ErrorGroup::Retryable,
+        ErrorGroup::Sync,
         ErrorGroup::Unresolved,
         ErrorGroup::Ownership,
         ErrorGroup::InputAndEnv,
@@ -38,6 +40,7 @@ impl ErrorGroup {
     pub const fn label(self) -> &'static str {
         match self {
             ErrorGroup::Retryable => "Retryable",
+            ErrorGroup::Sync => "Sync",
             ErrorGroup::Unresolved => "Unresolved",
             ErrorGroup::Ownership => "Ownership",
             ErrorGroup::InputAndEnv => "Input & env",
@@ -48,6 +51,10 @@ impl ErrorGroup {
     pub const fn guidance(self) -> &'static str {
         match self {
             ErrorGroup::Retryable => "nothing is lost; retry the same command.",
+            ErrorGroup::Sync => {
+                "check the error's retryable flag and hint. Retry only if retryable is true. \
+                 Repeating an accepted command can apply it twice."
+            }
             ErrorGroup::Unresolved => {
                 "check retryable and hint (`bead sync` when retryable; otherwise follow hint, \
                  e.g. `bead claims` or inspect the damaged attempt file)."
@@ -74,9 +81,22 @@ pub struct CodeSpec {
     pub default_hint: &'static str,
 }
 
+impl CodeSpec {
+    pub const fn retryable_by_default(self) -> bool {
+        matches!(self.retryability, RetryPolicy::Always) || matches!(self.group, ErrorGroup::Sync)
+    }
+
+    pub const fn recovery(self) -> &'static str {
+        match self.group {
+            ErrorGroup::Sync => self.group.guidance(),
+            _ => self.default_hint,
+        }
+    }
+}
+
 const REPORT_TO_HUMAN: &str = "report to a human; retrying will not help";
 
-const fn retryable(
+const fn sync_error(
     code: Code,
     prime_order: u8,
     description: &'static str,
@@ -84,9 +104,9 @@ const fn retryable(
 ) -> CodeSpec {
     CodeSpec {
         code,
-        retryability: RetryPolicy::Always,
+        retryability: RetryPolicy::PerError,
         human_required: false,
-        group: ErrorGroup::Retryable,
+        group: ErrorGroup::Sync,
         prime_order,
         description,
         default_hint,
@@ -175,24 +195,27 @@ const STATUS_CONFLICT: CodeSpec = ownership(
     "two machines set different statuses concurrently",
     "inspect with `bead conflicts` or `bead show ID` and settle with `bead resolve ID`",
 );
-const REMOTE_UNREACHABLE: CodeSpec = retryable(
+const REMOTE_UNREACHABLE: CodeSpec = sync_error(
     Code::RemoteUnreachable,
     0,
     "the coordination remote could not be reached",
     "nothing is lost; retry the same command once online",
 );
-const SYNC_CONFLICT: CodeSpec = retryable(
+const SYNC_CONFLICT: CodeSpec = sync_error(
     Code::SyncConflict,
     1,
     "the remote ref moved concurrently across all retry rounds",
     "retry the command",
 );
-const TIMEOUT: CodeSpec = retryable(
-    Code::Timeout,
-    2,
-    "the operation timed out before completing",
-    "nothing is lost; retry the same command or raise --timeout",
-);
+const TIMEOUT: CodeSpec = CodeSpec {
+    code: Code::Timeout,
+    retryability: RetryPolicy::Always,
+    human_required: false,
+    group: ErrorGroup::Retryable,
+    prime_order: 0,
+    description: "the operation timed out before completing",
+    default_hint: "nothing is lost; retry the same command or raise --timeout",
+};
 const UNRESOLVED: CodeSpec = CodeSpec {
     code: Code::Unresolved,
     retryability: RetryPolicy::PerError,

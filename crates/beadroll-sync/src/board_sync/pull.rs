@@ -10,11 +10,12 @@ use beadroll_store::{
 };
 
 use super::merge::BoardMergeAcc;
-use super::on_store::{LockWait, OnStore, completed, suspended};
+use super::on_store::{LockWait, OnStore};
 use super::protocol::{self, Pulled};
 use super::remote::BoardRemote;
 use super::transport::Transport;
 use super::{BoardValidator, NoopBoardValidator};
+use crate::effects::{completed, suspended};
 use crate::error::Error;
 use crate::link::{Git, MergeProgress, SyncDirection};
 

@@ -150,7 +150,11 @@ fn a_projection_that_cannot_name_its_files_is_not_current() {
     let _guard = ws.lock().unwrap();
     let read = projection_sourced(&ws).unwrap();
     let projection = read.into_projection();
-    assert!(Sourced::new(projection, None).into_current(&ws).is_none());
+    assert!(
+        Sourced::new(projection, None, None)
+            .into_current(&ws)
+            .is_none()
+    );
     let nameless: Keys = Arc::from([None]);
     let (paths, stamp) = (Arc::from([PathBuf::from("a")]), Some(Arc::from([])));
     assert!(Sources::of(Vec::new(), paths, nameless, stamp).is_none());

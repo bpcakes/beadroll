@@ -159,7 +159,7 @@ pub(super) fn apply_event(
         .and_then(Target::id)
         .and_then(|uid| st.issues.get_mut(&uid).map(|issue| (uid, issue)))
     else {
-        st.orphans += 1;
+        st.orphans.push(event.id);
         return Ok(false);
     };
     let comment_seq = if matches!(&event.what.op, Op::Comment { .. }) {

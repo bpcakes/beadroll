@@ -31,7 +31,7 @@ pub(crate) use publish::check_publish_tree_budget_with_extras;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Object;
 use beadroll_git::{
@@ -217,6 +217,11 @@ impl<'a> Link<'a> {
         &self.endpoint
     }
 
+    pub(crate) fn listed_attempt(&self, path: &Path) -> Option<&Oid> {
+        self.known
+            .listed_blob(&beadroll_store::relative(self.ws, path))
+    }
+
     fn git_oid(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<Oid, Error> {
         Self::parse_oid(&self.git(args, input)?)
     }
@@ -255,8 +260,7 @@ impl<'a> Link<'a> {
         Error::SyncRepoDamaged(format!(
             "this machine's sync repository {} is damaged; it holds nothing that is not also in \
              events/ or on the remote, so bead makes it again (the damaged one is kept beside it as \
-             sync.git.damaged-<time>); if this persists, delete it and run the command again. git \
-             said: {said}",
+             sync.git.damaged-<time>). git said: {said}",
             self.git_dir.display()
         ))
     }
@@ -370,9 +374,9 @@ impl<'a> Link<'a> {
         counts::unpublished_with_remote(ws, self.memo(), &merged.facts.remote_counts)
     }
 
-    pub(crate) fn published_counts(&mut self) -> Result<Object, Error> {
+    pub(crate) fn published_counts(&mut self, sent: Option<&Path>) -> Result<Object, Error> {
         let ws = self.ws;
-        counts::published_counts(ws, self.memo())
+        counts::published_counts(ws, self.memo(), sent)
     }
 }
 

@@ -61,6 +61,7 @@ impl Batch {
             pending: _,
             placed_heads: _,
             orphans: _,
+            unapplied,
             comment_count,
             last_by_thread,
             last_by_owner,
@@ -73,6 +74,7 @@ impl Batch {
         self.state.prefix = prefix;
         self.state.name = name;
         self.state.issues = issues;
+        self.state.unapplied.extend(unapplied);
         self.state.by_key = by_key;
         self.state.renames = renames;
         self.state.comment_count = comment_count;
@@ -87,6 +89,7 @@ impl Batch {
 
     pub(crate) fn finish(mut self, knowledge: Knowledge) -> State {
         self.state.knowledge = knowledge;
+        self.state.unapplied.extend(&self.state.pending);
         finish(&mut self.state);
         self.state
     }

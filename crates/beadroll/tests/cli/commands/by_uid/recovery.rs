@@ -8,7 +8,7 @@ use super::fixtures::{
     retry_without_rebuild, two_machines, uid_of,
 };
 use crate::commands::fixtures::{attempt_path, record};
-use crate::fixtures::{crash_after_push, error_message, pending_receipts};
+use crate::fixtures::{crash_after_push, crash_before_push, error_message, pending_receipts};
 
 // Valid UUIDv7 at MAX_MILLIS (2100-01-01) so it passes timestamp checks and sorts after real IDs.
 const LATER_VALID_ID: &str = "03bb2b08-0000-7000-8000-000000000001";
@@ -104,21 +104,35 @@ fn plant_matching_attempt(machine: &Machine, attempt_bytes: &[u8]) -> (PathBuf, 
     (attempt, receipt)
 }
 
-enum KeptEvent<'a> {
-    Claim(&'a str),
-    Release(&'a str),
+fn plant_partial_claim(machine: &Machine, deps: &[&str], uid: &str) -> PathBuf {
+    let receipts = pending_receipts(machine);
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    let replaced = receipts[0].file_stem().and_then(|id| id.to_str());
+    let deps = [deps, &[replaced.expect("the attempt before it")]].concat();
+    let event = Event::claim(LATER_VALID_ID, "online", 1)
+        .issue(uid)
+        .replica(&machine.id())
+        .actor(json!({"agent": "codex", "thread": (machine.default_thread())}))
+        .deps(&deps);
+    let bytes = beadroll_store::encode_events([event.json()]).expect("one event");
+    let (_, receipt) = plant_matching_attempt(machine, &bytes);
+    std::fs::remove_file(&receipts[0]).expect("replace original receipt");
+    receipt
 }
 
-fn plant_partial(machine: &Machine, deps: &[&str], kept: KeptEvent<'_>) -> PathBuf {
-    let event = match kept {
-        KeptEvent::Claim(uid) => Event::claim(LATER_VALID_ID, "online", 1).issue(uid),
-        KeptEvent::Release(uid) => Event::new(LATER_VALID_ID, "release").issue(uid),
-    }
-    .replica(&machine.id())
-    .actor(json!({"agent": "codex", "thread": (machine.default_thread())}))
-    .deps(deps);
-    let bytes = beadroll_store::encode_events([event.json()]).expect("one event");
-    plant_matching_attempt(machine, &bytes).1
+// Pair the requested command with a real, applied release so replay cannot mask a target mismatch.
+fn mismatched_release(machine: &Machine, requested: &[&str], released: &str) -> PathBuf {
+    crash_before_push(machine.cmd(requested));
+    let [original]: [_; 1] = pending_receipts(machine).try_into().unwrap();
+    let signature = std::fs::read(original).unwrap();
+    machine.sync();
+
+    crash_after_push(machine, &["release", released]);
+    machine.sync();
+    assert!(machine.show(released).get("claim").is_none());
+    let [receipt]: [_; 1] = pending_receipts(machine).try_into().unwrap();
+    std::fs::write(&receipt, signature).unwrap();
+    receipt
 }
 
 #[track_caller]
@@ -215,8 +229,8 @@ fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
         let args = pair.interrupt(command);
         pair.b.sync();
 
-        let missing_dep = "01900000-0000-7000-8000-000000000000";
-        let receipt = plant_partial(&pair.b, &[missing_dep], KeptEvent::Claim(&pair.b_uid));
+        // The shifted keys already named the new siblings when this attempt was made.
+        let receipt = plant_partial_claim(&pair.b, &[&pair.x_uid], &pair.b_uid);
         for _ in 0..2 {
             assert_unresolved(&pair.b, &args, &receipt, TARGET_MISMATCH);
         }
@@ -235,9 +249,8 @@ fn damaged_two_issue_release_missing_second_event_returns_unresolved_and_keeps_r
         } else {
             (vec!["release", &a_key, &b_key], TARGET_MISMATCH)
         };
-        crash_after_push(&b, &args);
-        b.sync();
-        let receipt = plant_partial(&b, &[&a_uid, &b_uid], KeptEvent::Release(&a_uid));
+        let receipt = mismatched_release(&b, &args, &a_key);
+        assert!(b.show(&b_key).get("claim").is_some());
         args.insert(0, "--json");
         assert_unresolved(&b, &args, &receipt, expected_msg);
     }
@@ -246,11 +259,9 @@ fn damaged_two_issue_release_missing_second_event_returns_unresolved_and_keeps_r
 #[test]
 fn release_receipt_paired_with_wrong_issue_attempt_returns_unresolved_and_keeps_receipt() {
     let sandbox = crate::sandbox();
-    let (b, [a_key, _], [a_uid, b_uid]) = claimed_pair(&sandbox, ["Issue A", "Issue B"]);
-    crash_after_push(&b, &["release", &a_key]);
-    b.sync();
-
-    let receipt = plant_partial(&b, &[&a_uid, &b_uid], KeptEvent::Release(&b_uid));
+    let (b, [a_key, b_key], _) = claimed_pair(&sandbox, ["Issue A", "Issue B"]);
+    let receipt = mismatched_release(&b, &["release", &a_key], &b_key);
+    assert!(b.show(&a_key).get("claim").is_some());
     assert_unresolved(
         &b,
         &["--json", "release", &a_key],
@@ -272,7 +283,7 @@ fn damaged_update_claim_close_missing_close_event_returns_unresolved_and_keeps_r
     crash_after_push(&b, &args);
     b.sync();
 
-    let receipt = plant_partial(&b, &[&u_uid], KeptEvent::Claim(&u_uid));
+    let receipt = plant_partial_claim(&b, &[&u_uid], &u_uid);
     let mut json_args = vec!["--json"];
     json_args.extend_from_slice(&args);
     assert_unresolved(&b, &json_args, &receipt, UID_MISMATCH);
@@ -338,7 +349,7 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
     std::fs::remove_file(&bad_receipt).expect("remove extra receipt");
 
     // Unreadable attempt path (replaced with a directory after merge_listing, right before
-    // settle_before_build) must fail with IO naming the path and keep the receipt.
+    // settle_receipts) must fail with IO naming the path and keep the receipt.
     let gate = Gate::new(&sandbox, "unreadable-attempt");
     let failpoints = format!("{NO_REBUILD};{}", gate.at("projection.read@nth(1)"));
     let release = setup

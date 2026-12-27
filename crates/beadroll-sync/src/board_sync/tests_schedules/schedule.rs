@@ -9,11 +9,11 @@ use std::task::{Context, Waker};
 use super::super::protocol::{LockBudget, exchange, pull};
 use super::super::pull::SeededTip;
 use super::effects::{Simulated, Task};
-use super::tape::Tape;
 use super::world::{Log, Property, STORES, Shared, Undone, World, take};
 use crate::board_tx::{BoardWriteMode, is_pre_write_pull_fallback};
 use crate::error::Error;
 use crate::synchronise::ROUNDS;
+use crate::testing::tape::Tape;
 
 const COMMANDS: usize = 9;
 const STEPS: usize = 3000;

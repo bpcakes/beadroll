@@ -7,7 +7,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 use beadroll_store::{ensure_replica_id, view_after_write};
 use beadroll_sync::{
-    AttemptDep, Coordinated, Mode, NetworkMode, coordinated_until_answered_with_state, destination,
+    AttemptDep, Coordinated, Mode, NetworkMode, coordinated_with_state, destination,
     publish_soon_at, unpublished_count, writing_state,
 };
 
@@ -223,9 +223,10 @@ pub(super) fn transition(
     let build =
         |tx: &mut beadroll_sync::Tx<'_>, _| build_attempt(tx, ctx, op, args, targets, link, owner);
     let (done, written) = if args.network == NetworkMode::Online {
-        coordinated_until_answered_with_state(
+        coordinated_with_state(
             ctx.ws,
             ctx.actor,
+            NetworkMode::Online,
             args.remote.as_deref(),
             &signature,
             build,

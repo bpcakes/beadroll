@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
-use beadroll_core::code::{Code, RetryPolicy};
+use beadroll_core::code::Code;
 use beadroll_core::json;
 
 use super::{ArgRole, COMMANDS, find};
@@ -187,14 +187,14 @@ fn code_spec_drives_prime_schema_and_report_consistently() {
         );
         assert_eq!(
             schema.get("recovery").and_then(json::Value::as_str),
-            Some(spec.default_hint)
+            Some(spec.recovery())
         );
         let reported =
             json::parse(json_error(&Failure::new(code, "example")).as_bytes()).expect("error json");
         let err = reported.value.get("error").expect("error object");
         assert_eq!(
             err.get("retryable").and_then(json::Value::as_bool),
-            Some(spec.retryability == RetryPolicy::Always)
+            Some(spec.retryable_by_default())
         );
         assert_eq!(
             err.get("hint").and_then(json::Value::as_str),
